@@ -13,12 +13,18 @@ const ADMIN_LINKS = [
   { href: "/admin/employees", label: "Employees" },
 ];
 
+const EMPLOYEE_LINKS = [
+  { href: "/dashboard", label: "Dashboard" },
+  { href: "/salary-details", label: "Salary Details" },
+  { href: "/my-schedule", label: "My Schedule" },
+];
+
 export function AppShell({ children }: { children: ReactNode }) {
   const { user, signOut } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
 
-  const links = user?.role === "admin" ? ADMIN_LINKS : [{ href: "/dashboard", label: "My salary" }];
+  const links = user?.role === "admin" ? ADMIN_LINKS : EMPLOYEE_LINKS;
 
   return (
     <div className="min-h-screen">

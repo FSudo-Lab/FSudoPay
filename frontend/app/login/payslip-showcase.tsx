@@ -22,18 +22,6 @@ function delay(seconds: number): CSSProperties {
   return { "--d": `${seconds}s` } as CSSProperties;
 }
 
-function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
-  useEffect(() => {
-    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
-    setReduced(query.matches);
-    const onChange = () => setReduced(query.matches);
-    query.addEventListener("change", onChange);
-    return () => query.removeEventListener("change", onChange);
-  }, []);
-  return reduced;
-}
-
 /**
  * Counts the amount up by writing straight to the element. React never owns this text,
  * so browser extensions (translate, Grammarly, dark mode) cannot break its re-renders.
@@ -44,15 +32,10 @@ function useCountUp(
   startMs: number,
   durationMs: number,
   runKey: number,
-  enabled: boolean,
 ) {
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (!enabled) {
-      el.textContent = formatPeso(target);
-      return;
-    }
     el.textContent = formatPeso(0);
     const begin = performance.now() + startMs;
     let frame = 0;
@@ -63,18 +46,16 @@ function useCountUp(
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [ref, target, startMs, durationMs, runKey, enabled]);
+  }, [ref, target, startMs, durationMs, runKey]);
 }
 
 export function PayslipShowcase() {
-  const reduced = useReducedMotion();
   const [cycle, setCycle] = useState(0);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const amountRef = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
-    if (reduced) return;
     const id = window.setInterval(() => {
       // Replay every CSS animation from the start. Nothing is unmounted, so the DOM stays untouched.
       rootRef.current?.getAnimations({ subtree: true }).forEach((animation) => {
@@ -84,9 +65,9 @@ export function PayslipShowcase() {
       setCycle((c) => c + 1);
     }, CYCLE_MS);
     return () => window.clearInterval(id);
-  }, [reduced]);
+  }, []);
 
-  useCountUp(amountRef, TOTAL, 2200, 2200, cycle, !reduced);
+  useCountUp(amountRef, TOTAL, 2200, 2200, cycle);
 
   return (
     <div

@@ -1,0 +1,115 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from datetime import date  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import store  # noqa: E402
+from app.main import app  # noqa: E402
+from app.services import payroll  # noqa: E402
+
+client = TestClient(app)
+
+
+def login(email: str, password: str = "demo1234") -> dict:
+    res = client.post("/auth/login", json={"email": email, "password": password})
+    assert res.status_code == 200, res.text
+    return {"Authorization": f"Bearer {res.json()['token']}"}
+
+
+def test_health():
+    assert client.get("/health").json() == {"status": "ok"}
+
+
+def test_login_rejects_bad_password():
+    res = client.post("/auth/login", json={"email": "admin@fsudopay.demo", "password": "nope"})
+    assert res.status_code == 401
+
+
+def test_protected_routes_need_token():
+    assert client.get("/payroll").status_code == 401
+    assert client.get("/me/salary").status_code == 401
+
+
+def test_tampered_token_rejected():
+    headers = login("admin@fsudopay.demo")
+    bad = {"Authorization": headers["Authorization"][:-3] + "abc"}
+    assert client.get("/auth/me", headers=bad).status_code == 401
+
+
+def test_employee_cannot_use_admin_routes():
+    headers = login("employee@fsudopay.demo")
+    assert client.get("/payroll", headers=headers).status_code == 403
+    assert client.get("/employees", headers=headers).status_code == 403
+    res = client.patch("/payroll/e-1/2026-01/paid", json={"paid": True}, headers=headers)
+    assert res.status_code == 403
+
+
+def test_admin_cannot_view_own_salary_without_employee_record():
+    headers = login("admin@fsudopay.demo")
+    assert client.get("/me/salary", headers=headers).status_code == 403
+
+
+def test_employee_sees_only_own_salary():
+    headers = login("employee@fsudopay.demo")
+    res = client.get("/me/salary", headers=headers)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["employee_id"] == "e-1"
+    assert body["total_salary"] == round(body["regular_pay"] + body["ot_pay"], 2)
+
+
+def test_salary_math_regular_and_ot():
+    month = payroll.default_month()
+    emp = store.get_employee("e-1")
+    row = payroll.compute_month(emp, month)
+    fee, mult = emp["per_day_fee"], store.get_ot_multiplier()
+    assert row["regular_pay"] == round(row["regular_days"] * fee, 2)
+    assert row["ot_pay"] == round(row["ot_days"] * fee * mult, 2)
+    assert row["regular_days"] + row["ot_days"] == row["days_worked"]
+    # Every OT date must fall outside the work week (default Saturday/Sunday)
+    for d in row["ot_dates"]:
+        assert date.fromisoformat(d).weekday() in (5, 6)
+
+
+def test_customizing_work_week_moves_days_between_regular_and_ot():
+    admin = login("admin@fsudopay.demo")
+    month = payroll.default_month()
+    before = client.get(f"/payroll?month={month}", headers=admin).json()
+    row_before = next(r for r in before["rows"] if r["employee_id"] == "e-2")
+
+    # Remove Friday from the work week: Fridays worked become OT.
+    res = client.patch("/employees/e-2", json={"work_days": [0, 1, 2, 3]}, headers=admin)
+    assert res.status_code == 200
+    after = client.get(f"/payroll?month={month}", headers=admin).json()
+    row_after = next(r for r in after["rows"] if r["employee_id"] == "e-2")
+
+    assert row_after["days_worked"] == row_before["days_worked"]
+    assert row_after["ot_days"] >= row_before["ot_days"]
+    assert row_after["total_salary"] >= row_before["total_salary"]
+
+    client.patch("/employees/e-2", json={"work_days": [0, 1, 2, 3, 4]}, headers=admin)
+
+
+def test_mark_paid_and_summary_totals():
+    admin = login("admin@fsudopay.demo")
+    month = payroll.default_month()
+    res = client.patch(f"/payroll/e-4/{month}/paid", json={"paid": True}, headers=admin)
+    assert res.status_code == 200
+    summary = client.get(f"/payroll?month={month}", headers=admin).json()
+    assert summary["total_payroll"] == round(summary["total_paid"] + summary["total_unpaid"], 2)
+    assert next(r for r in summary["rows"] if r["employee_id"] == "e-4")["paid"] is True
+    client.patch(f"/payroll/e-4/{month}/paid", json={"paid": False}, headers=admin)
+
+
+def test_validation():
+    admin = login("admin@fsudopay.demo")
+    assert client.get("/payroll?month=2026-13", headers=admin).status_code == 422
+    assert client.patch("/employees/e-1", json={"work_days": []}, headers=admin).status_code == 422
+    assert client.patch("/employees/e-1", json={"work_days": [9]}, headers=admin).status_code == 422
+    assert client.patch("/employees/e-1", json={"per_day_fee": -5}, headers=admin).status_code == 422
+    assert client.patch("/employees/nope", json={"per_day_fee": 900}, headers=admin).status_code == 404
+    assert client.patch("/settings", json={"ot_multiplier": 0.5}, headers=admin).status_code == 422

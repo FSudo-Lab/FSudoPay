@@ -1,11 +1,12 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 
-type Variant = "primary" | "outline" | "ghost";
+type Variant = "primary" | "outline" | "ghost" | "danger";
 
 const VARIANTS: Record<Variant, string> = {
   primary: "bg-navy text-white shadow-lg shadow-navy/20 hover:bg-navy-hover",
   outline: "border border-line bg-white text-heading hover:border-violet/40 hover:text-violet",
   ghost: "text-muted hover:bg-violet/5 hover:text-violet",
+  danger: "bg-red-600 text-white shadow-lg shadow-red-600/20 hover:bg-red-700",
 };
 
 export function Button({
@@ -62,12 +63,12 @@ export function StatusBadge({ paid }: { paid: boolean }) {
   );
 }
 
-export function PageTitle({ eyebrow, title, children }: { eyebrow: string; title: string; children?: ReactNode }) {
+export function PageTitle({ eyebrow, title, children }: { eyebrow?: string; title: string; children?: ReactNode }) {
   return (
     <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
       <div>
-        <p className="text-xs font-semibold uppercase tracking-[0.16em] text-violet">{eyebrow}</p>
-        <h1 className="mt-1 text-3xl font-semibold tracking-tight text-heading">{title}</h1>
+        {eyebrow && <p className="text-xs font-semibold uppercase tracking-[0.16em] text-violet">{eyebrow}</p>}
+        <h1 className={`text-3xl font-semibold tracking-tight text-heading ${eyebrow ? "mt-1" : ""}`}>{title}</h1>
       </div>
       {children}
     </div>

@@ -24,12 +24,16 @@ export interface PayrollRow {
   position: string;
   month: string;
   per_day_fee: number;
-  ot_multiplier: number;
+  ot_hourly_rate: number;
+  ot_hours: number;
+  holiday_day_rate: number;
   regular_days: number;
   ot_days: number;
+  holiday_days: number;
   days_worked: number;
   regular_pay: number;
   ot_pay: number;
+  holiday_pay: number;
   total_salary: number;
   paid: boolean;
 }
@@ -37,6 +41,7 @@ export interface PayrollRow {
 export interface PayrollDetail extends PayrollRow {
   regular_dates: string[];
   ot_dates: string[];
+  holiday_dates: string[];
   work_days: number[];
 }
 
@@ -111,6 +116,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
     throw new ApiError(res.status, message);
   }
+  if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }
 
@@ -130,12 +136,15 @@ export const api = {
       body: JSON.stringify({ paid }),
     }),
   employees: () => request<Employee[]>("/employees"),
+  addEmployee: (body: { name: string; position: string; per_day_fee: number; email: string; password: string }) =>
+    request<Employee>("/employees", { method: "POST", body: JSON.stringify(body) }),
+  removeEmployee: (id: string) => request<null>(`/employees/${id}`, { method: "DELETE" }),
   updateEmployee: (id: string, body: { per_day_fee?: number; work_days?: number[] }) =>
     request<Employee>(`/employees/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
-  settings: () => request<{ ot_multiplier: number }>("/settings"),
-  updateSettings: (ot_multiplier: number) =>
-    request<{ ot_multiplier: number }>("/settings", {
+  settings: () => request<{ ot_hourly_rate: number; holiday_day_rate: number; holidays: string[] }>("/settings"),
+  updateSettings: (body: { ot_hourly_rate: number; holidays: string[] }) =>
+    request<{ ot_hourly_rate: number; holiday_day_rate: number; holidays: string[] }>("/settings", {
       method: "PATCH",
-      body: JSON.stringify({ ot_multiplier }),
+      body: JSON.stringify(body),
     }),
 };

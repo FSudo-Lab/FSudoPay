@@ -68,16 +68,16 @@ def test_employee_sees_only_own_salary():
     assert res.status_code == 200
     body = res.json()
     assert body["employee_id"] == "e-1"
-    assert body["total_salary"] == round(body["regular_pay"] + body["ot_pay"], 2)
+    assert body["total_salary"] == round(body["regular_pay"] + body["ot_pay"] + body["holiday_pay"], 2)
 
 
 def test_salary_math_regular_and_ot():
     month = payroll.default_month()
     emp = store.get_employee("e-1")
     row = payroll.compute_month(emp, month)
-    fee, mult = emp["per_day_fee"], store.get_ot_multiplier()
+    fee, hourly = emp["per_day_fee"], store.get_ot_hourly_rate()
     assert row["regular_pay"] == round(row["regular_days"] * fee, 2)
-    assert row["ot_pay"] == round(row["ot_days"] * fee * mult, 2)
+    assert row["ot_pay"] == round(row["ot_days"] * hourly * row["ot_hours"], 2)
     assert row["regular_days"] + row["ot_days"] == row["days_worked"]
     # Every OT date must fall outside the work week (default Saturday/Sunday)
     for d in row["ot_dates"]:
@@ -114,6 +114,33 @@ def test_mark_paid_and_summary_totals():
     client.patch(f"/payroll/e-4/{month}/paid", json={"paid": False}, headers=admin)
 
 
+def test_add_and_remove_employee():
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "New Hire",
+            "position": "Frontend Developer",
+            "per_day_fee": 800,
+            "email": "new.hire@fsudopay.demo",
+            "password": "demo1234",
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    employee_id = created.json()["id"]
+    assert client.post(
+        "/auth/login",
+        json={"email": "new.hire@fsudopay.demo", "password": "demo1234"},
+    ).status_code == 200
+    names = [row["name"] for row in client.get("/employees", headers=admin).json()]
+    assert "New Hire" in names
+    assert client.delete(f"/employees/{employee_id}", headers=admin).status_code == 204
+    names = [row["name"] for row in client.get("/employees", headers=admin).json()]
+    assert "New Hire" not in names
+    assert client.delete("/employees/missing", headers=admin).status_code == 404
+
+
 def test_validation():
     admin = login("admin@fsudopay.demo")
     assert client.get("/payroll?month=2026-13", headers=admin).status_code == 422
@@ -121,4 +148,4 @@ def test_validation():
     assert client.patch("/employees/e-1", json={"work_days": [9]}, headers=admin).status_code == 422
     assert client.patch("/employees/e-1", json={"per_day_fee": -5}, headers=admin).status_code == 422
     assert client.patch("/employees/nope", json={"per_day_fee": 900}, headers=admin).status_code == 404
-    assert client.patch("/settings", json={"ot_multiplier": 0.5}, headers=admin).status_code == 422
+    assert client.patch("/settings", json={"ot_hourly_rate": 0}, headers=admin).status_code == 422

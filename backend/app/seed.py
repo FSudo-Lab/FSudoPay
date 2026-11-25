@@ -14,7 +14,8 @@ from pathlib import Path
 
 # Python weekday(): Monday = 0 ... Sunday = 6
 DEFAULT_WORK_DAYS = [0, 1, 2, 3, 4]  # Monday to Friday
-DEFAULT_OT_MULTIPLIER = 1.25  # ASSUMPTION: confirm the real OT rate with HR
+DEFAULT_OT_HOURLY_RATE = 200.0  # PHP per hour. An outside-schedule day is this rate × 8 hours.
+DEFAULT_HOLIDAY_DAY_RATE = 2.0  # 2 = double the per day fee on a holiday.
 
 DEMO_PASSWORD = "demo1234"
 
@@ -121,7 +122,11 @@ def to_document(today: date | None = None) -> dict:
             "Local database for FSudoPay. The login page is already filled in "
             "with the admin account below. Both demo passwords are demo1234."
         ),
-        "settings": {"ot_multiplier": DEFAULT_OT_MULTIPLIER},
+        "settings": {
+            "ot_hourly_rate": DEFAULT_OT_HOURLY_RATE,
+            "holiday_day_rate": DEFAULT_HOLIDAY_DAY_RATE,
+            "holidays": [],
+        },
         "users": USERS,
         "employees": [{**emp, "work_days": list(DEFAULT_WORK_DAYS)} for emp in EMPLOYEES],
         "attendance": {

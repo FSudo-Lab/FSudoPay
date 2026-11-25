@@ -33,6 +33,19 @@ def test_health():
     assert client.get("/health").json() == {"status": "ok"}
 
 
+def test_hr_profile_includes_job_and_blank_location():
+    res = client.post("/auth/login", json={"email": "admin@fsudopay.demo", "password": "demo1234"})
+    assert res.status_code == 200
+    user = res.json()["user"]
+    assert user["name"] == "Hannah Reyes"
+    assert user["position"] == "HR"
+    assert user["location"] == ""
+    me = client.get("/auth/me", headers={"Authorization": f"Bearer {res.json()['token']}"})
+    assert me.status_code == 200
+    assert me.json()["position"] == "HR"
+    assert me.json()["location"] == ""
+
+
 def test_login_rejects_bad_password():
     res = client.post("/auth/login", json={"email": "admin@fsudopay.demo", "password": "nope"})
     assert res.status_code == 401
@@ -121,24 +134,86 @@ def test_add_and_remove_employee():
         json={
             "name": "New Hire",
             "position": "Frontend Developer",
+            "department": "IT Department",
             "per_day_fee": 800,
-            "email": "new.hire@fsudopay.demo",
+            "email": "new.hire@gmail.com",
             "password": "demo1234",
         },
         headers=admin,
     )
     assert created.status_code == 201, created.text
+    assert created.json()["department"] == "IT Department"
+    assert created.json()["email"] == "new.hire@gmail.com"
     employee_id = created.json()["id"]
     assert client.post(
         "/auth/login",
-        json={"email": "new.hire@fsudopay.demo", "password": "demo1234"},
+        json={"email": "new.hire@gmail.com", "password": "demo1234"},
     ).status_code == 200
+    rejected = client.post(
+        "/employees",
+        json={
+            "name": "Bad Email",
+            "position": "Frontend Developer",
+            "per_day_fee": 800,
+            "email": "bad.email@fsudopay.demo",
+            "password": "demo1234",
+        },
+        headers=admin,
+    )
+    assert rejected.status_code == 422
     names = [row["name"] for row in client.get("/employees", headers=admin).json()]
     assert "New Hire" in names
     assert client.delete(f"/employees/{employee_id}", headers=admin).status_code == 204
     names = [row["name"] for row in client.get("/employees", headers=admin).json()]
     assert "New Hire" not in names
     assert client.delete("/employees/missing", headers=admin).status_code == 404
+
+
+def test_notifications_and_company_settings():
+    employee = login("employee@fsudopay.demo")
+    assert client.get("/notifications", headers=employee).status_code == 403
+    admin = login("admin@fsudopay.demo")
+    notes = client.get("/notifications", headers=admin)
+    assert notes.status_code == 200
+    assert any(row["title"] == "November payroll is unpaid" for row in notes.json())
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Notice Hire",
+            "position": "QA Engineer",
+            "per_day_fee": 900,
+            "email": "notice.hire@gmail.com",
+            "password": "demo1234",
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    newest = next(row for row in client.get("/notifications", headers=admin).json() if "Notice Hire" in row["message"])
+    assert newest["title"] == "New employee added"
+    assert newest["read"] is False
+    marked = client.patch(f"/notifications/{newest['id']}/read", headers=admin)
+    assert marked.status_code == 200
+    assert marked.json()["read"] is True
+    saved = client.patch("/settings", json={"company_name": "FSudoLab HR"}, headers=admin)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["company_name"] == "FSudoLab HR"
+    assert saved.json()["ot_hourly_rate"] == client.get("/settings", headers=admin).json()["ot_hourly_rate"]
+
+
+def test_payroll_detail_and_reports():
+    employee = login("employee@fsudopay.demo")
+    assert client.get("/payroll/e-1?month=2026-11", headers=employee).status_code == 403
+    assert client.get("/reports", headers=employee).status_code == 403
+    admin = login("admin@fsudopay.demo")
+    detail = client.get("/payroll/e-1?month=2026-11", headers=admin)
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["name"] == "Miguel Santos"
+    assert body["days_worked"] == len(body["regular_dates"]) + len(body["ot_dates"]) + len(body["holiday_dates"])
+    assert client.get("/payroll/missing?month=2026-11", headers=admin).status_code == 404
+    reports = client.get("/reports", headers=admin)
+    assert reports.status_code == 200
+    assert reports.json()[0]["title"] == "November 2026 payroll"
 
 
 def test_validation():

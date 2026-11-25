@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, ApiError, tokenStore, type Role, type User } from "./api";
+import { clearProfilePhotos } from "./profile-photo";
 
 interface AuthState {
   user: User | null;
@@ -47,6 +48,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOut = useCallback(() => {
+    clearProfilePhotos();
     tokenStore.clear();
     setUser(null);
   }, []);

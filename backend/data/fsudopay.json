@@ -3,8 +3,149 @@
   "settings": {
     "ot_hourly_rate": 200.0,
     "holiday_day_rate": 2.0,
-    "holidays": []
+    "holidays": [],
+    "company_name": "FSudoLab"
   },
+  "notifications": [
+    {
+      "id": "n-1",
+      "title": "New employee added",
+      "message": "Bianca Villanueva was added as HR Associate.",
+      "kind": "employee",
+      "created_at": "2026-11-24T09:15:00",
+      "read": false
+    },
+    {
+      "id": "n-2",
+      "title": "November payroll is unpaid",
+      "message": "6 employees are still unpaid for November 2026.",
+      "kind": "payroll",
+      "created_at": "2026-11-25T08:00:00",
+      "read": false
+    },
+    {
+      "id": "n-3",
+      "title": "Employee updated",
+      "message": "Miguel Santos remains a Frontend Developer at \u20b11,200.00 per day.",
+      "kind": "employee",
+      "created_at": "2026-11-18T14:20:00",
+      "read": true
+    },
+    {
+      "id": "n-4",
+      "title": "Holiday pay saved",
+      "message": "Holiday pay stays at 2 \u00d7 the daily fee.",
+      "kind": "settings",
+      "created_at": "2026-11-10T11:00:00",
+      "read": true
+    }
+  ],
+  "reports": [
+    {
+      "id": "r-1",
+      "title": "November 2026 payroll",
+      "period": "November 2026",
+      "summary": "Total payroll for the month, split into paid and unpaid.",
+      "lines": [
+        {
+          "label": "Total payroll",
+          "value": "\u20b1123,550.00"
+        },
+        {
+          "label": "Paid",
+          "value": "\u20b10.00"
+        },
+        {
+          "label": "Unpaid",
+          "value": "\u20b1123,550.00"
+        },
+        {
+          "label": "Employees paid",
+          "value": "0 / 6"
+        }
+      ]
+    },
+    {
+      "id": "r-2",
+      "title": "Unpaid employees",
+      "period": "November 2026",
+      "summary": "Everyone on the November payroll is still unpaid.",
+      "lines": [
+        {
+          "label": "Miguel Santos",
+          "value": "\u20b120,400.00"
+        },
+        {
+          "label": "Andrea Cruz",
+          "value": "\u20b121,600.00"
+        },
+        {
+          "label": "Paolo Mendoza",
+          "value": "\u20b121,900.00"
+        },
+        {
+          "label": "Camille Navarro",
+          "value": "\u20b118,000.00"
+        },
+        {
+          "label": "Joshua Ramos",
+          "value": "\u20b125,500.00"
+        },
+        {
+          "label": "Bianca Villanueva",
+          "value": "\u20b116,150.00"
+        }
+      ]
+    },
+    {
+      "id": "r-3",
+      "title": "Overtime days",
+      "period": "November 2026",
+      "summary": "Days worked outside an employee's schedule.",
+      "lines": [
+        {
+          "label": "Paolo Mendoza",
+          "value": "2 overtime days"
+        },
+        {
+          "label": "Everyone else",
+          "value": "0 overtime days"
+        }
+      ]
+    },
+    {
+      "id": "r-4",
+      "title": "Employees by job",
+      "period": "Current list",
+      "summary": "One person in each job.",
+      "lines": [
+        {
+          "label": "Frontend Developer",
+          "value": "1"
+        },
+        {
+          "label": "Backend Developer",
+          "value": "1"
+        },
+        {
+          "label": "UI/UX Designer",
+          "value": "1"
+        },
+        {
+          "label": "QA Engineer",
+          "value": "1"
+        },
+        {
+          "label": "Project Manager",
+          "value": "1"
+        },
+        {
+          "label": "HR Associate",
+          "value": "1"
+        }
+      ]
+    }
+  ],
   "users": [
     {
       "id": "u-admin",
@@ -12,7 +153,9 @@
       "password": "demo1234",
       "name": "Hannah Reyes",
       "role": "admin",
-      "employee_id": null
+      "employee_id": null,
+      "position": "HR",
+      "location": ""
     },
     {
       "id": "u-emp-1",
@@ -20,7 +163,9 @@
       "password": "demo1234",
       "name": "Miguel Santos",
       "role": "employee",
-      "employee_id": "e-1"
+      "employee_id": "e-1",
+      "position": "Frontend Developer",
+      "location": ""
     }
   ],
   "employees": [
@@ -28,6 +173,7 @@
       "id": "e-1",
       "name": "Miguel Santos",
       "position": "Frontend Developer",
+      "department": "IT Department",
       "per_day_fee": 1200.0,
       "work_days": [
         0,
@@ -41,6 +187,7 @@
       "id": "e-2",
       "name": "Andrea Cruz",
       "position": "Backend Developer",
+      "department": "IT Department",
       "per_day_fee": 1350.0,
       "work_days": [
         0,
@@ -55,6 +202,7 @@
       "id": "e-3",
       "name": "Paolo Mendoza",
       "position": "UI/UX Designer",
+      "department": "Design Department",
       "per_day_fee": 1100.0,
       "work_days": [
         0,
@@ -68,6 +216,7 @@
       "id": "e-4",
       "name": "Camille Navarro",
       "position": "QA Engineer",
+      "department": "IT Department",
       "per_day_fee": 1000.0,
       "work_days": [
         0,
@@ -81,6 +230,7 @@
       "id": "e-5",
       "name": "Joshua Ramos",
       "position": "Project Manager",
+      "department": "Project Management",
       "per_day_fee": 1500.0,
       "work_days": [
         0,
@@ -94,6 +244,7 @@
       "id": "e-6",
       "name": "Bianca Villanueva",
       "position": "HR Associate",
+      "department": "HR",
       "per_day_fee": 950.0,
       "work_days": [
         0,

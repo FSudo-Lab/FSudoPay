@@ -240,7 +240,7 @@ function EmployeeCard({
       />
 
       <p className="mt-5 text-sm font-medium text-heading">Work week</p>
-      <div className="mt-2 flex gap-1.5" role="group" aria-label={`Work days for ${employee.name}`}>
+      <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label={`Work days for ${employee.name}`}>
         {WEEKDAY_LETTER.map((letter, i) => {
           const on = days.includes(i);
           return (

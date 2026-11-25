@@ -1,10 +1,12 @@
 "use client";
 
-import { CircleDollarSign, LayoutDashboard, LogOut, Users, Wallet } from "lucide-react";
+import { Bell, CircleDollarSign, FileText, LayoutDashboard, LogOut, Menu, Settings, User, Users, Wallet, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { PROFILE_PHOTO_EVENT, readProfilePhoto } from "@/lib/profile-photo";
 import { Logo } from "./logo";
 import { Button } from "./ui";
 
@@ -13,6 +15,10 @@ const ADMIN_LINKS = [
   { href: "/admin", label: "Payroll", icon: Wallet },
   { href: "/admin/salary", label: "Salary", icon: CircleDollarSign },
   { href: "/admin/employees", label: "Employees", icon: Users },
+  { href: "/admin/reports", label: "Reports", icon: FileText },
+  { href: "/admin/notifications", label: "Notifications", icon: Bell },
+  { href: "/admin/settings", label: "Settings", icon: Settings },
+  { href: "/admin/profile", label: "Profile", icon: User },
 ];
 
 const EMPLOYEE_LINKS = [
@@ -21,15 +27,143 @@ const EMPLOYEE_LINKS = [
   { href: "/my-schedule", label: "My Schedule" },
 ];
 
+function AdminMenu({
+  pathname,
+  name,
+  photo,
+  unread,
+  onNavigate,
+  onSignOut,
+}: {
+  pathname: string;
+  name?: string;
+  photo: string | null;
+  unread: number;
+  onNavigate: () => void;
+  onSignOut: () => void;
+}) {
+  return (
+    <div className="flex flex-1 flex-col">
+      <p className="px-5 text-[11px] font-semibold uppercase tracking-[0.18em] text-white/45">Menu</p>
+      <nav className="mt-3 flex flex-col gap-2 px-3" aria-label="HR">
+        {ADMIN_LINKS.map((link) => {
+          const active = pathname === link.href;
+          const Icon = link.icon;
+          return (
+            <Link
+              key={link.href}
+              href={link.href}
+              aria-current={active ? "page" : undefined}
+              onClick={onNavigate}
+              className={`inline-flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium transition ${
+                active ? "bg-white text-navy shadow-lg shadow-black/10" : "text-white/75 hover:bg-white/10 hover:text-white"
+              }`}
+            >
+              <span
+                className={`relative grid size-8 place-items-center rounded-xl ${active ? "bg-violet text-white" : "bg-white/10 text-white"}`}
+              >
+                <Icon className="size-4" />
+                {link.href === "/admin/notifications" && unread > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 grid min-w-5 place-items-center rounded-full bg-red-600 px-1 text-[10px] leading-5 font-bold text-white">
+                    {unread > 9 ? "9+" : unread}
+                  </span>
+                )}
+              </span>
+              <span className="flex-1">{link.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+      <div className="mt-4 border-t border-white/10 p-4 lg:mt-auto">
+        <div className="flex items-center gap-3">
+          {photo ? (
+            <img src={photo} alt="" className="size-10 shrink-0 rounded-full object-cover" />
+          ) : (
+            <span className="grid size-10 shrink-0 place-items-center rounded-full bg-violet text-sm font-semibold text-white">
+              {name?.trim().charAt(0).toUpperCase() || "H"}
+            </span>
+          )}
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold text-white">{name}</p>
+            <p className="text-xs text-white/60">HR</p>
+          </div>
+        </div>
+        <Button variant="outline" className="mt-3 w-full" onClick={onSignOut}>
+          <LogOut className="size-4" /> Sign out
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const { user, signOut } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
   const isAdmin = user?.role === "admin";
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [unread, setUnread] = useState(0);
+  const [photo, setPhoto] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let ignore = false;
+    function load() {
+      api
+        .notifications()
+        .then((rows) => {
+          if (!ignore) setUnread(rows.filter((row) => !row.read).length);
+        })
+        .catch(() => {
+          if (!ignore) setUnread(0);
+        });
+    }
+    load();
+    window.addEventListener("fsudopay-notifications", load);
+    return () => {
+      ignore = true;
+      window.removeEventListener("fsudopay-notifications", load);
+    };
+  }, [isAdmin, pathname]);
+
+  useEffect(() => {
+    if (!isAdmin || !user) {
+      setPhoto(null);
+      return;
+    }
+    const load = () => setPhoto(readProfilePhoto(user.id));
+    load();
+    window.addEventListener(PROFILE_PHOTO_EVENT, load);
+    return () => window.removeEventListener(PROFILE_PHOTO_EVENT, load);
+  }, [isAdmin, user]);
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setMenuOpen(false);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = previous;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   function signOutAndLeave() {
     signOut();
     router.replace("/login");
+  }
+
+  function askSignOut() {
+    setMenuOpen(false);
+    setConfirmSignOut(true);
   }
 
   const account = (
@@ -47,54 +181,78 @@ export function AppShell({ children }: { children: ReactNode }) {
   if (isAdmin) {
     return (
       <div className="min-h-screen lg:flex">
-        <aside className="sticky top-0 z-20 bg-navy text-white lg:flex lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col">
-          <div className="flex items-center justify-between gap-4 px-5 py-5">
+        <div className="sticky top-0 z-40 bg-navy text-white lg:hidden">
+          <div className="grid grid-cols-[2.5rem_1fr_2.5rem] items-center px-4 py-3">
+            <button
+              type="button"
+              className="grid size-10 place-items-center rounded-xl hover:bg-white/10"
+              aria-expanded={menuOpen}
+              aria-controls="hr-menu"
+              aria-label={menuOpen ? "Close menu" : "Open menu"}
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              {menuOpen ? <X className="size-5" /> : <Menu className="size-5" />}
+            </button>
+            <Link href="/admin/dashboard" aria-label="FSudoPay HR" className="justify-self-center" onClick={() => setMenuOpen(false)}>
+              <Logo light />
+            </Link>
+          </div>
+          {menuOpen && (
+            <div id="hr-menu" className="max-h-[calc(100dvh-4.5rem)] overflow-y-auto border-t border-white/10 pb-2">
+              <AdminMenu
+                pathname={pathname}
+                name={user?.name}
+                photo={photo}
+                unread={unread}
+                onNavigate={() => setMenuOpen(false)}
+                onSignOut={askSignOut}
+              />
+            </div>
+          )}
+        </div>
+        {menuOpen && (
+          <button
+            type="button"
+            className="fixed inset-0 z-30 bg-navy/40 lg:hidden"
+            aria-label="Close menu"
+            onClick={() => setMenuOpen(false)}
+          />
+        )}
+        <aside className="sticky top-0 z-20 hidden h-screen w-64 shrink-0 flex-col bg-navy text-white lg:flex">
+          <div className="px-5 py-5">
             <Link href="/admin/dashboard" aria-label="FSudoPay HR">
               <Logo light />
             </Link>
           </div>
-          <p className="px-5 text-[11px] font-semibold uppercase tracking-[0.18em] text-white/45">Menu</p>
-          <nav className="mt-3 flex gap-2 overflow-x-auto px-3 pb-4 lg:flex-col lg:pb-0" aria-label="HR">
-            {ADMIN_LINKS.map((link) => {
-              const active = pathname === link.href;
-              const Icon = link.icon;
-              return (
-                <Link
-                  key={link.href}
-                  href={link.href}
-                  aria-current={active ? "page" : undefined}
-                  className={`inline-flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium whitespace-nowrap transition ${
-                    active ? "bg-white text-navy shadow-lg shadow-black/10" : "text-white/75 hover:bg-white/10 hover:text-white"
-                  }`}
-                >
-                  <span
-                    className={`grid size-8 place-items-center rounded-xl ${active ? "bg-violet text-white" : "bg-white/10 text-white"}`}
-                  >
-                    <Icon className="size-4" />
-                  </span>
-                  {link.label}
-                </Link>
-              );
-            })}
-          </nav>
-          <div className="mt-auto border-t border-white/10 p-4">
-            <div className="flex items-center gap-3">
-              <span className="grid size-10 shrink-0 place-items-center rounded-full bg-violet text-sm font-semibold text-white">
-                {user?.name?.trim().charAt(0).toUpperCase() || "H"}
-              </span>
-              <div className="min-w-0">
-                <p className="truncate text-sm font-semibold text-white">{user?.name}</p>
-                <p className="text-xs text-white/60">HR</p>
-              </div>
-            </div>
-            <Button variant="outline" className="mt-3 w-full" onClick={signOutAndLeave}>
-              <LogOut className="size-4" /> Sign out
-            </Button>
-          </div>
+          <AdminMenu pathname={pathname} name={user?.name} photo={photo} unread={unread} onNavigate={() => undefined} onSignOut={askSignOut} />
         </aside>
         <div className="min-w-0 flex-1">
-          <main className="w-full max-w-6xl px-6 py-10">{children}</main>
+          <main className="w-full px-4 py-6 sm:px-6 sm:py-10">{children}</main>
         </div>
+        {confirmSignOut && (
+          <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6" onClick={() => setConfirmSignOut(false)}>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="sign-out-title"
+              className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <p id="sign-out-title" className="text-lg font-semibold text-heading">
+                Sign out?
+              </p>
+              <p className="mt-2 text-sm text-muted">Are you sure you want to sign out?</p>
+              <div className="mt-6 flex justify-end gap-2">
+                <Button variant="outline" onClick={() => setConfirmSignOut(false)}>
+                  Cancel
+                </Button>
+                <Button onClick={signOutAndLeave}>
+                  <LogOut className="size-4" /> Sign out
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

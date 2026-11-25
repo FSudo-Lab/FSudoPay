@@ -28,6 +28,8 @@ USERS = [
         "name": "Hannah Reyes",
         "role": "admin",
         "employee_id": None,
+        "position": "HR",
+        "location": "",
     },
     {
         "id": "u-emp-1",
@@ -36,17 +38,19 @@ USERS = [
         "name": "Miguel Santos",
         "role": "employee",
         "employee_id": "e-1",
+        "position": "Frontend Developer",
+        "location": "",
     },
 ]
 
 # per_day_fee is in PHP
 EMPLOYEES = [
-    {"id": "e-1", "name": "Miguel Santos", "position": "Frontend Developer", "per_day_fee": 1200.0},
-    {"id": "e-2", "name": "Andrea Cruz", "position": "Backend Developer", "per_day_fee": 1350.0},
-    {"id": "e-3", "name": "Paolo Mendoza", "position": "UI/UX Designer", "per_day_fee": 1100.0},
-    {"id": "e-4", "name": "Camille Navarro", "position": "QA Engineer", "per_day_fee": 1000.0},
-    {"id": "e-5", "name": "Joshua Ramos", "position": "Project Manager", "per_day_fee": 1500.0},
-    {"id": "e-6", "name": "Bianca Villanueva", "position": "HR Associate", "per_day_fee": 950.0},
+    {"id": "e-1", "name": "Miguel Santos", "position": "Frontend Developer", "department": "IT Department", "per_day_fee": 1200.0},
+    {"id": "e-2", "name": "Andrea Cruz", "position": "Backend Developer", "department": "IT Department", "per_day_fee": 1350.0},
+    {"id": "e-3", "name": "Paolo Mendoza", "position": "UI/UX Designer", "department": "Design Department", "per_day_fee": 1100.0},
+    {"id": "e-4", "name": "Camille Navarro", "position": "QA Engineer", "department": "IT Department", "per_day_fee": 1000.0},
+    {"id": "e-5", "name": "Joshua Ramos", "position": "Project Manager", "department": "Project Management", "per_day_fee": 1500.0},
+    {"id": "e-6", "name": "Bianca Villanueva", "position": "HR Associate", "department": "HR", "per_day_fee": 950.0},
 ]
 
 
@@ -126,7 +130,94 @@ def to_document(today: date | None = None) -> dict:
             "ot_hourly_rate": DEFAULT_OT_HOURLY_RATE,
             "holiday_day_rate": DEFAULT_HOLIDAY_DAY_RATE,
             "holidays": [],
+            "company_name": "FSudoLab",
         },
+        "notifications": [
+            {
+                "id": "n-1",
+                "title": "New employee added",
+                "message": "Bianca Villanueva was added as HR Associate.",
+                "kind": "employee",
+                "created_at": "2026-11-24T09:15:00",
+                "read": False,
+            },
+            {
+                "id": "n-2",
+                "title": "November payroll is unpaid",
+                "message": "6 employees are still unpaid for November 2026.",
+                "kind": "payroll",
+                "created_at": "2026-11-25T08:00:00",
+                "read": False,
+            },
+            {
+                "id": "n-3",
+                "title": "Employee updated",
+                "message": "Miguel Santos remains a Frontend Developer at ₱1,200.00 per day.",
+                "kind": "employee",
+                "created_at": "2026-11-18T14:20:00",
+                "read": True,
+            },
+            {
+                "id": "n-4",
+                "title": "Holiday pay saved",
+                "message": "Holiday pay stays at 2 × the daily fee.",
+                "kind": "settings",
+                "created_at": "2026-11-10T11:00:00",
+                "read": True,
+            },
+        ],
+        "reports": [
+            {
+                "id": "r-1",
+                "title": "November 2026 payroll",
+                "period": "November 2026",
+                "summary": "Total payroll for the month, split into paid and unpaid.",
+                "lines": [
+                    {"label": "Total payroll", "value": "₱123,550.00"},
+                    {"label": "Paid", "value": "₱0.00"},
+                    {"label": "Unpaid", "value": "₱123,550.00"},
+                    {"label": "Employees paid", "value": "0 / 6"},
+                ],
+            },
+            {
+                "id": "r-2",
+                "title": "Unpaid employees",
+                "period": "November 2026",
+                "summary": "Everyone on the November payroll is still unpaid.",
+                "lines": [
+                    {"label": "Miguel Santos", "value": "₱20,400.00"},
+                    {"label": "Andrea Cruz", "value": "₱21,600.00"},
+                    {"label": "Paolo Mendoza", "value": "₱21,900.00"},
+                    {"label": "Camille Navarro", "value": "₱18,000.00"},
+                    {"label": "Joshua Ramos", "value": "₱25,500.00"},
+                    {"label": "Bianca Villanueva", "value": "₱16,150.00"},
+                ],
+            },
+            {
+                "id": "r-3",
+                "title": "Overtime days",
+                "period": "November 2026",
+                "summary": "Days worked outside an employee's schedule.",
+                "lines": [
+                    {"label": "Paolo Mendoza", "value": "2 overtime days"},
+                    {"label": "Everyone else", "value": "0 overtime days"},
+                ],
+            },
+            {
+                "id": "r-4",
+                "title": "Employees by job",
+                "period": "Current list",
+                "summary": "One person in each job.",
+                "lines": [
+                    {"label": "Frontend Developer", "value": "1"},
+                    {"label": "Backend Developer", "value": "1"},
+                    {"label": "UI/UX Designer", "value": "1"},
+                    {"label": "QA Engineer", "value": "1"},
+                    {"label": "Project Manager", "value": "1"},
+                    {"label": "HR Associate", "value": "1"},
+                ],
+            },
+        ],
         "users": USERS,
         "employees": [{**emp, "work_days": list(DEFAULT_WORK_DAYS)} for emp in EMPLOYEES],
         "attendance": {

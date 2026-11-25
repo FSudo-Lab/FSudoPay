@@ -14,6 +14,8 @@ class UserOut(BaseModel):
     name: str
     role: str
     employee_id: str | None = None
+    position: str = ""
+    location: str = ""
 
 
 class LoginResponse(BaseModel):
@@ -25,6 +27,8 @@ class EmployeeOut(BaseModel):
     id: str
     name: str
     position: str
+    department: str
+    email: str
     per_day_fee: float
     work_days: list[int]  # Monday = 0 ... Sunday = 6
 
@@ -32,6 +36,7 @@ class EmployeeOut(BaseModel):
 class EmployeeCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     position: str = Field(min_length=1, max_length=80)
+    department: str = Field(default="", max_length=80)
     per_day_fee: float = Field(gt=0, le=100000)
     email: str = Field(min_length=3, max_length=120)
     password: str = Field(min_length=4, max_length=80)
@@ -40,6 +45,8 @@ class EmployeeCreate(BaseModel):
 class EmployeeUpdate(BaseModel):
     per_day_fee: float | None = Field(default=None, gt=0, le=100000)
     work_days: list[int] | None = None
+    position: str | None = Field(default=None, min_length=1, max_length=80)
+    department: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class PaidUpdate(BaseModel):
@@ -50,11 +57,22 @@ class SettingsOut(BaseModel):
     ot_hourly_rate: float
     holiday_day_rate: float
     holidays: list[str]
+    company_name: str
 
 
 class SettingsUpdate(BaseModel):
-    ot_hourly_rate: float = Field(gt=0, le=10000)
-    holidays: list[str] = []
+    ot_hourly_rate: float | None = Field(default=None, gt=0, le=10000)
+    holidays: list[str] | None = None
+    company_name: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class NotificationOut(BaseModel):
+    id: str
+    title: str
+    message: str
+    kind: str
+    created_at: str
+    read: bool
 
 
 class PayrollRow(BaseModel):
@@ -82,6 +100,24 @@ class PayrollDetail(PayrollRow):
     ot_dates: list[str]
     holiday_dates: list[str]
     work_days: list[int]
+
+
+class PayrollEmployeeDetail(PayrollDetail):
+    department: str = ""
+    email: str = ""
+
+
+class ReportLine(BaseModel):
+    label: str
+    value: str
+
+
+class ReportOut(BaseModel):
+    id: str
+    title: str
+    period: str
+    summary: str
+    lines: list[ReportLine]
 
 
 class PayrollSummary(BaseModel):

@@ -1,7 +1,9 @@
 {
   "note": "Local database for FSudoPay. The login page is already filled in with the admin account below. Both demo passwords are demo1234.",
   "settings": {
-    "ot_multiplier": 1.25
+    "ot_hourly_rate": 200.0,
+    "holiday_day_rate": 2.0,
+    "holidays": []
   },
   "users": [
     {
@@ -45,7 +47,8 @@
         1,
         2,
         3,
-        4
+        4,
+        5
       ]
     },
     {

@@ -15,6 +15,12 @@ const ADMIN_LINKS = [
   { href: "/admin/employees", label: "Employees", icon: Users },
 ];
 
+const EMPLOYEE_LINKS = [
+  { href: "/dashboard", label: "Dashboard" },
+  { href: "/salary-details", label: "Salary Details" },
+  { href: "/my-schedule", label: "My Schedule" },
+];
+
 export function AppShell({ children }: { children: ReactNode }) {
   const { user, signOut } = useAuth();
   const pathname = usePathname();
@@ -102,15 +108,21 @@ export function AppShell({ children }: { children: ReactNode }) {
               <Logo />
             </Link>
             <nav className="flex items-center gap-1" aria-label="Main">
-              <Link
-                href="/dashboard"
-                aria-current={pathname === "/dashboard" ? "page" : undefined}
-                className={`rounded-full px-4 py-2 text-sm font-medium transition ${
-                  pathname === "/dashboard" ? "bg-violet/10 text-violet" : "text-muted hover:text-violet"
-                }`}
-              >
-                My salary
-              </Link>
+              {EMPLOYEE_LINKS.map((l) => {
+                const active = pathname === l.href;
+                return (
+                  <Link
+                    key={l.href}
+                    href={l.href}
+                    aria-current={active ? "page" : undefined}
+                    className={`rounded-full px-4 py-2 text-sm font-medium transition ${
+                      active ? "bg-violet/10 text-violet" : "text-muted hover:text-violet"
+                    }`}
+                  >
+                    {l.label}
+                  </Link>
+                );
+              })}
             </nav>
           </div>
           {account}

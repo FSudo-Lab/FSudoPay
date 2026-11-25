@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { MonthSelect } from "@/components/month-select";
+import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, PageTitle, StatCard, StatusBadge } from "@/components/ui";
 import { api, ApiError, type PayrollSummary } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
@@ -56,8 +56,8 @@ export default function AdminPayroll() {
 
   return (
     <AppShell>
-      <PageTitle eyebrow="Admin dashboard" title="Payroll">
-        {months.length > 0 && <MonthSelect months={months} value={month} onChange={setMonth} />}
+      <PageTitle title="Payroll">
+        {months.length > 0 && <YearMonthSelect months={months} value={month} onChange={setMonth} />}
       </PageTitle>
 
       {error && (

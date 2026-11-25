@@ -54,7 +54,11 @@ def _apply(doc: dict) -> None:
             for employee_id, months in doc["payments"].items()
             for month, paid in months.items()
         }
-        settings = {"ot_multiplier": float(doc["settings"]["ot_multiplier"])}
+        settings = {
+            "ot_hourly_rate": float(doc["settings"]["ot_hourly_rate"]),
+            "holiday_day_rate": float(doc["settings"]["holiday_day_rate"]),
+            "holidays": {date.fromisoformat(day) for day in doc["settings"].get("holidays", [])},
+        }
         users = deepcopy(doc["users"])
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError(f"Invalid database file: {data_path()}") from exc
@@ -74,7 +78,11 @@ def _document() -> dict:
         payments.setdefault(employee_id, {})[month] = paid
     return {
         "note": _state["note"],
-        "settings": {"ot_multiplier": _state["settings"]["ot_multiplier"]},
+        "settings": {
+            "ot_hourly_rate": _state["settings"]["ot_hourly_rate"],
+            "holiday_day_rate": _state["settings"]["holiday_day_rate"],
+            "holidays": sorted(day.isoformat() for day in _state["settings"]["holidays"]),
+        },
         "users": _state["users"],
         "employees": list(_state["employees"].values()),
         "attendance": {
@@ -129,6 +137,58 @@ def get_employee(employee_id: str) -> dict | None:
         return deepcopy(emp) if emp else None
 
 
+def add_employee(*, name: str, position: str, per_day_fee: float, email: str, password: str) -> dict | None:
+    """Create an employee and a login. Returns None when the email is already used."""
+    with _lock:
+        email = email.strip().lower()
+        if any(user["email"].lower() == email for user in _state["users"]):
+            return None
+        numbers = [int(emp_id[2:]) for emp_id in _state["employees"] if emp_id.startswith("e-") and emp_id[2:].isdigit()]
+        employee_id = f"e-{(max(numbers) if numbers else 0) + 1}"
+        user_numbers = [
+            int(user["id"].removeprefix("u-emp-"))
+            for user in _state["users"]
+            if user["id"].startswith("u-emp-") and user["id"].removeprefix("u-emp-").isdigit()
+        ]
+        employee = {
+            "id": employee_id,
+            "name": name.strip(),
+            "position": position.strip(),
+            "per_day_fee": per_day_fee,
+            "work_days": [0, 1, 2, 3, 4],
+        }
+        _state["employees"][employee_id] = employee
+        _state["attendance"][employee_id] = set()
+        _state["users"].append(
+            {
+                "id": f"u-emp-{(max(user_numbers) if user_numbers else 0) + 1}",
+                "email": email,
+                "password": password,
+                "name": name.strip(),
+                "role": "employee",
+                "employee_id": employee_id,
+            }
+        )
+        _save()
+        return deepcopy(employee)
+
+
+def remove_employee(employee_id: str) -> bool:
+    with _lock:
+        if employee_id not in _state["employees"]:
+            return False
+        del _state["employees"][employee_id]
+        _state["attendance"].pop(employee_id, None)
+        _state["payments"] = {key: paid for key, paid in _state["payments"].items() if key[0] != employee_id}
+        _state["users"] = [
+            user
+            for user in _state["users"]
+            if not (user.get("role") == "employee" and user.get("employee_id") == employee_id)
+        ]
+        _save()
+        return True
+
+
 def update_employee(employee_id: str, *, per_day_fee: float | None, work_days: list[int] | None) -> dict | None:
     with _lock:
         emp = _state["employees"].get(employee_id)
@@ -170,16 +230,36 @@ def set_paid(employee_id: str, month: str, paid: bool) -> None:
 
 
 # ---- settings ------------------------------------------------------------
-def get_ot_multiplier() -> float:
+def get_ot_hourly_rate() -> float:
     with _lock:
-        return _state["settings"]["ot_multiplier"]
+        return _state["settings"]["ot_hourly_rate"]
 
 
-def set_ot_multiplier(value: float) -> float:
+def get_holiday_day_rate() -> float:
+    return 2.0
+
+
+def holiday_dates() -> set[date]:
     with _lock:
-        _state["settings"]["ot_multiplier"] = value
+        return set(_state["settings"]["holidays"])
+
+
+def list_holidays() -> list[str]:
+    with _lock:
+        return sorted(day.isoformat() for day in _state["settings"]["holidays"])
+
+
+def save_rates(*, hourly: float, holidays: list[str]) -> dict:
+    with _lock:
+        _state["settings"]["ot_hourly_rate"] = hourly
+        _state["settings"]["holiday_day_rate"] = 2.0
+        _state["settings"]["holidays"] = {date.fromisoformat(day) for day in holidays}
         _save()
-        return value
+        return {
+            "ot_hourly_rate": hourly,
+            "holiday_day_rate": 2.0,
+            "holidays": sorted(day.isoformat() for day in _state["settings"]["holidays"]),
+        }
 
 
 load()

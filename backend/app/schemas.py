@@ -29,6 +29,14 @@ class EmployeeOut(BaseModel):
     work_days: list[int]  # Monday = 0 ... Sunday = 6
 
 
+class EmployeeCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    position: str = Field(min_length=1, max_length=80)
+    per_day_fee: float = Field(gt=0, le=100000)
+    email: str = Field(min_length=3, max_length=120)
+    password: str = Field(min_length=4, max_length=80)
+
+
 class EmployeeUpdate(BaseModel):
     per_day_fee: float | None = Field(default=None, gt=0, le=100000)
     work_days: list[int] | None = None
@@ -39,11 +47,14 @@ class PaidUpdate(BaseModel):
 
 
 class SettingsOut(BaseModel):
-    ot_multiplier: float
+    ot_hourly_rate: float
+    holiday_day_rate: float
+    holidays: list[str]
 
 
 class SettingsUpdate(BaseModel):
-    ot_multiplier: float = Field(ge=1.0, le=5.0)
+    ot_hourly_rate: float = Field(gt=0, le=10000)
+    holidays: list[str] = []
 
 
 class PayrollRow(BaseModel):
@@ -52,12 +63,16 @@ class PayrollRow(BaseModel):
     position: str
     month: str
     per_day_fee: float
-    ot_multiplier: float
+    ot_hourly_rate: float
+    ot_hours: int
+    holiday_day_rate: float
     regular_days: int
     ot_days: int
+    holiday_days: int
     days_worked: int
     regular_pay: float
     ot_pay: float
+    holiday_pay: float
     total_salary: float
     paid: bool
 
@@ -65,6 +80,7 @@ class PayrollRow(BaseModel):
 class PayrollDetail(PayrollRow):
     regular_dates: list[str]
     ot_dates: list[str]
+    holiday_dates: list[str]
     work_days: list[int]
 
 

@@ -54,7 +54,7 @@ export default function EmployeeDashboard() {
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatCard accent label="Salary this month" value={formatPeso(data.total_salary)} hint={formatMonth(data.month)} />
             <StatCard label="Days worked" value={data.days_worked} hint={`${data.regular_days} regular`} />
-            <StatCard label="Overtime days" value={data.ot_days} hint={`${data.ot_multiplier}x rate`} />
+            <StatCard label="Overtime days" value={data.ot_days} hint={`${formatPeso(data.ot_hourly_rate)} / hour`} />
             <StatCard label="Per day fee" value={formatPeso(data.per_day_fee)} />
           </div>
 
@@ -76,9 +76,15 @@ export default function EmployeeDashboard() {
                 <dl className="space-y-3 text-sm">
                   <Row label={`Regular (${data.regular_days} × ${formatPeso(data.per_day_fee)})`} value={formatPeso(data.regular_pay)} />
                   <Row
-                    label={`Overtime (${data.ot_days} × ${formatPeso(data.per_day_fee)} × ${data.ot_multiplier})`}
+                    label={`Overtime (${data.ot_days} × ${formatPeso(data.ot_hourly_rate)} × ${data.ot_hours} hours)`}
                     value={formatPeso(data.ot_pay)}
                   />
+                  {data.holiday_days > 0 && (
+                    <Row
+                      label={`Holiday (${data.holiday_days} × ${formatPeso(data.per_day_fee)} × ${data.holiday_day_rate})`}
+                      value={formatPeso(data.holiday_pay)}
+                    />
+                  )}
                   <div className="border-t border-line pt-3">
                     <Row strong label="Total" value={formatPeso(data.total_salary)} />
                   </div>

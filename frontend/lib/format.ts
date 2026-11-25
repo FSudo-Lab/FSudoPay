@@ -13,6 +13,11 @@ export function formatMonth(month: string): string {
   return new Date(y, m - 1, 1).toLocaleDateString("en-PH", { month: "long", year: "numeric" });
 }
 
+export function formatMonthName(month: string): string {
+  const [y, m] = month.split("-").map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString("en-PH", { month: "long" });
+}
+
 /** Monday = 0 ... Sunday = 6, matching the backend. */
 export const WEEKDAY_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
 export const WEEKDAY_LETTER = ["M", "T", "W", "T", "F", "S", "S"] as const;

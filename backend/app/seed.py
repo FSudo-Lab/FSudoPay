@@ -1,0 +1,108 @@
+"""Demo data for the FSudoPay MVP.
+
+There is no database yet. Everything lives in memory and is rebuilt on every
+cold start. The rest of the app only talks to `app/store.py`, so when Supabase
+is added later, only the store needs to change.
+
+Demo credentials below are for the demo only. They are not real secrets.
+"""
+
+from __future__ import annotations
+
+import random
+from datetime import date, timedelta
+
+# Python weekday(): Monday = 0 ... Sunday = 6
+DEFAULT_WORK_DAYS = [0, 1, 2, 3, 4]  # Monday to Friday
+DEFAULT_OT_MULTIPLIER = 1.25  # ASSUMPTION: confirm the real OT rate with HR
+
+DEMO_PASSWORD = "demo1234"
+
+# role: "admin" | "employee"
+USERS = [
+    {
+        "id": "u-admin",
+        "email": "admin@fsudopay.demo",
+        "password": DEMO_PASSWORD,
+        "name": "Hannah Reyes",
+        "role": "admin",
+        "employee_id": None,
+    },
+    {
+        "id": "u-emp-1",
+        "email": "employee@fsudopay.demo",
+        "password": DEMO_PASSWORD,
+        "name": "Miguel Santos",
+        "role": "employee",
+        "employee_id": "e-1",
+    },
+]
+
+# per_day_fee is in PHP
+EMPLOYEES = [
+    {"id": "e-1", "name": "Miguel Santos", "position": "Frontend Developer", "per_day_fee": 1200.0},
+    {"id": "e-2", "name": "Andrea Cruz", "position": "Backend Developer", "per_day_fee": 1350.0},
+    {"id": "e-3", "name": "Paolo Mendoza", "position": "UI/UX Designer", "per_day_fee": 1100.0},
+    {"id": "e-4", "name": "Camille Navarro", "position": "QA Engineer", "per_day_fee": 1000.0},
+    {"id": "e-5", "name": "Joshua Ramos", "position": "Project Manager", "per_day_fee": 1500.0},
+    {"id": "e-6", "name": "Bianca Villanueva", "position": "HR Associate", "per_day_fee": 950.0},
+]
+
+
+def month_key(d: date) -> str:
+    return f"{d.year:04d}-{d.month:02d}"
+
+
+def _months_back(today: date, count: int) -> list[date]:
+    """First day of each of the last `count` months, oldest first."""
+    result: list[date] = []
+    y, m = today.year, today.month
+    for _ in range(count):
+        result.append(date(y, m, 1))
+        m -= 1
+        if m == 0:
+            m = 12
+            y -= 1
+    return list(reversed(result))
+
+
+def build_attendance(today: date | None = None) -> dict[str, set[date]]:
+    """Deterministic attendance: employee_id -> set of dates worked.
+
+    Mostly weekdays with a few absences, and the occasional Saturday or
+    Sunday (which the payroll service treats as OT when the day is not part of
+    the employee's work week).
+    """
+    today = today or date.today()
+    attendance: dict[str, set[date]] = {}
+    for emp in EMPLOYEES:
+        rng = random.Random(emp["id"])  # same data every start
+        worked: set[date] = set()
+        for first in _months_back(today, 4):
+            day = first
+            while day.month == first.month and day <= today:
+                wd = day.weekday()
+                if wd < 5:
+                    if rng.random() < 0.92:
+                        worked.add(day)
+                elif rng.random() < 0.12:
+                    worked.add(day)
+                day += timedelta(days=1)
+        attendance[emp["id"]] = worked
+    return attendance
+
+
+def build_paid_status(today: date | None = None) -> dict[tuple[str, str], bool]:
+    """(employee_id, 'YYYY-MM') -> paid. Older months paid, current month unpaid."""
+    today = today or date.today()
+    current = month_key(today)
+    paid: dict[tuple[str, str], bool] = {}
+    for emp in EMPLOYEES:
+        for first in _months_back(today, 4):
+            key = month_key(first)
+            paid[(emp["id"], key)] = key != current
+    # Make the previous month mixed so the admin view has something to click.
+    prev = month_key(_months_back(today, 2)[0])
+    paid[("e-3", prev)] = False
+    paid[("e-5", prev)] = False
+    return paid

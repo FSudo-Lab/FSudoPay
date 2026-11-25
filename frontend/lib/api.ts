@@ -1,0 +1,141 @@
+const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+
+export type Role = "admin" | "employee";
+
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  role: Role;
+  employee_id: string | null;
+}
+
+export interface Employee {
+  id: string;
+  name: string;
+  position: string;
+  per_day_fee: number;
+  work_days: number[];
+}
+
+export interface PayrollRow {
+  employee_id: string;
+  name: string;
+  position: string;
+  month: string;
+  per_day_fee: number;
+  ot_multiplier: number;
+  regular_days: number;
+  ot_days: number;
+  days_worked: number;
+  regular_pay: number;
+  ot_pay: number;
+  total_salary: number;
+  paid: boolean;
+}
+
+export interface PayrollDetail extends PayrollRow {
+  regular_dates: string[];
+  ot_dates: string[];
+  work_days: number[];
+}
+
+export interface PayrollSummary {
+  month: string;
+  total_payroll: number;
+  total_paid: number;
+  total_unpaid: number;
+  employee_count: number;
+  paid_count: number;
+  rows: PayrollRow[];
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const TOKEN_KEY = "fsudopay.token";
+
+export const tokenStore = {
+  get(): string | null {
+    try {
+      return window.localStorage.getItem(TOKEN_KEY);
+    } catch {
+      return null;
+    }
+  },
+  set(token: string) {
+    try {
+      window.localStorage.setItem(TOKEN_KEY, token);
+    } catch {
+      /* storage unavailable: session lasts until reload */
+    }
+  },
+  clear() {
+    try {
+      window.localStorage.removeItem(TOKEN_KEY);
+    } catch {
+      /* ignore */
+    }
+  },
+};
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = tokenStore.get();
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...init.headers,
+      },
+    });
+  } catch {
+    throw new ApiError(0, "Cannot reach the server. Is the backend running?");
+  }
+  if (!res.ok) {
+    let message = res.statusText;
+    try {
+      const data = await res.json();
+      if (typeof data.detail === "string") message = data.detail;
+      else if (Array.isArray(data.detail)) message = "Please check the values you entered.";
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new ApiError(res.status, message);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  login: (email: string, password: string) =>
+    request<{ token: string; user: User }>("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  me: () => request<User>("/auth/me"),
+  months: () => request<string[]>("/months"),
+  mySalary: (month?: string) => request<PayrollDetail>(`/me/salary${month ? `?month=${month}` : ""}`),
+  payroll: (month?: string) => request<PayrollSummary>(`/payroll${month ? `?month=${month}` : ""}`),
+  setPaid: (employeeId: string, month: string, paid: boolean) =>
+    request<{ paid: boolean }>(`/payroll/${employeeId}/${month}/paid`, {
+      method: "PATCH",
+      body: JSON.stringify({ paid }),
+    }),
+  employees: () => request<Employee[]>("/employees"),
+  updateEmployee: (id: string, body: { per_day_fee?: number; work_days?: number[] }) =>
+    request<Employee>(`/employees/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  settings: () => request<{ ot_multiplier: number }>("/settings"),
+  updateSettings: (ot_multiplier: number) =>
+    request<{ ot_multiplier: number }>("/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ ot_multiplier }),
+    }),
+};

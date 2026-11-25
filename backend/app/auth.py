@@ -1,0 +1,83 @@
+"""Demo auth.
+
+Stateless HMAC-signed tokens using only the standard library, so it also
+works on serverless (Vercel) where memory is not shared between invocations.
+
+Replace with Supabase Auth when the real database arrives. Do not ship this
+to production: the demo password is public by design.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import time
+
+from fastapi import Depends, Header, HTTPException, status
+
+from . import store
+
+TOKEN_TTL_SECONDS = 60 * 60 * 8  # 8 hours
+
+
+def _secret() -> bytes:
+    # Set AUTH_SECRET in Vercel. The fallback only exists so the demo runs
+    # locally with zero setup.
+    return os.environ.get("AUTH_SECRET", "dev-only-demo-secret-change-me").encode()
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _unb64(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def create_token(user_id: str) -> str:
+    payload = _b64(json.dumps({"sub": user_id, "exp": int(time.time()) + TOKEN_TTL_SECONDS}).encode())
+    signature = _b64(hmac.new(_secret(), payload.encode(), hashlib.sha256).digest())
+    return f"{payload}.{signature}"
+
+
+def verify_token(token: str) -> str | None:
+    try:
+        payload, signature = token.split(".", 1)
+        expected = _b64(hmac.new(_secret(), payload.encode(), hashlib.sha256).digest())
+        if not hmac.compare_digest(signature, expected):
+            return None
+        data = json.loads(_unb64(payload))
+        if data["exp"] < time.time():
+            return None
+        return data["sub"]
+    except Exception:
+        return None
+
+
+def current_user(authorization: str | None = Header(default=None)) -> dict:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing token")
+    user_id = verify_token(authorization[7:].strip())
+    user = store.find_user_by_id(user_id) if user_id else None
+    if user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token")
+    return user
+
+
+def require_admin(user: dict = Depends(current_user)) -> dict:
+    if user["role"] != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Admins only")
+    return user
+
+
+def public_user(user: dict) -> dict:
+    return {
+        "id": user["id"],
+        "email": user["email"],
+        "name": user["name"],
+        "role": user["role"],
+        "employee_id": user["employee_id"],
+    }

@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+/* FSudoLab palette: navy, violet and magenta on a soft off-white. */
+@theme {
+  --color-ink: #11142f;
+  --color-navy: #27275c;
+  --color-navy-hover: #3b3383;
+  --color-violet: #8b25cf;
+  --color-magenta: #c13ad1;
+  --color-lilac: #f0b7ff;
+  --color-paper: #fbfafc;
+  --color-line: #e5e1ec;
+  --color-muted: #55566e;
+  --color-heading: #242653;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: "Avenir Next", "Century Gothic", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.wordmark {
+  font-weight: 700;
+  letter-spacing: -0.06em;
+}
+
+/* Soft drifting gradient blobs (login hero) */
+.blob {
+  position: absolute;
+  pointer-events: none;
+  will-change: transform, border-radius;
+}
+
+.blob-one {
+  left: -20%;
+  top: -25%;
+  width: 110%;
+  height: 120%;
+  background:
+    radial-gradient(ellipse at 68% 76%, rgba(225, 74, 211, 0.9) 0%, rgba(194, 47, 194, 0.62) 20%, transparent 45%),
+    linear-gradient(160deg, #17264e 0%, #272762 25%, #522b91 58%, #a92bbf 82%, #dc54ce 100%);
+  border-radius: 12% 58% 50% 18% / 26% 17% 72% 70%;
+  filter: blur(12px);
+  animation: drift-one 18s ease-in-out infinite alternate;
+}
+
+.blob-two {
+  left: 10%;
+  bottom: -25%;
+  width: 90%;
+  height: 55%;
+  background: linear-gradient(120deg, rgba(108, 40, 166, 0.56), rgba(224, 91, 207, 0.52), transparent 78%);
+  border-radius: 30% 45% 60% 36% / 65% 52% 35% 48%;
+  filter: blur(28px);
+  animation: drift-two 21s ease-in-out infinite alternate;
+}
+
+@keyframes drift-one {
+  to {
+    transform: translate(5%, 2%) rotate(3deg) scale(1.04);
+    border-radius: 18% 48% 56% 22% / 20% 24% 68% 76%;
+  }
+}
+
+@keyframes drift-two {
+  to {
+    transform: translate(-8%, -10%) rotate(-5deg) scale(1.08);
+    border-radius: 48% 32% 52% 44% / 46% 64% 38% 54%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blob-one,
+  .blob-two {
+    animation: none;
+  }
+}

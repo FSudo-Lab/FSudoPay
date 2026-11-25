@@ -1,7 +1,16 @@
+import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_backend = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_backend))
+
+# Tests write through the JSON database. Use a copy so the sample file stays put.
+_tmp_db = Path(tempfile.mkdtemp(prefix="fsudopay-test-")) / "fsudopay.json"
+shutil.copy(_backend / "data" / "fsudopay.json", _tmp_db)
+os.environ["FSUDOPAY_DATA"] = str(_tmp_db)
 
 from datetime import date  # noqa: E402
 

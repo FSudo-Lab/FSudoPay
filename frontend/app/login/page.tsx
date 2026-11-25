@@ -9,7 +9,7 @@ import { Button, ErrorNote } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import { homeFor, useAuth } from "@/lib/auth";
 
-// Demo accounts. These match backend/app/seed.py and are public on purpose.
+// Demo accounts. These match backend/data/fsudopay.json and are public on purpose.
 const DEMOS = {
   admin: { label: "Admin demo", email: "admin@fsudopay.demo", password: "demo1234" },
   employee: { label: "Employee demo", email: "employee@fsudopay.demo", password: "demo1234" },

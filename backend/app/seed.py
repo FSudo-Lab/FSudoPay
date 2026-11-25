@@ -1,16 +1,16 @@
-"""Demo data for the FSudoPay MVP.
+"""Sample data for the local JSON database.
 
-There is no database yet. Everything lives in memory and is rebuilt on every
-cold start. The rest of the app only talks to `app/store.py`, so when Supabase
-is added later, only the store needs to change.
-
-Demo credentials below are for the demo only. They are not real secrets.
+`store.py` reads and writes `backend/data/fsudopay.json`. This module only
+builds that file when it is missing. Demo credentials below are public on
+purpose and match the accounts already filled in on the login page.
 """
 
 from __future__ import annotations
 
+import json
 import random
 from datetime import date, timedelta
+from pathlib import Path
 
 # Python weekday(): Monday = 0 ... Sunday = 6
 DEFAULT_WORK_DAYS = [0, 1, 2, 3, 4]  # Monday to Friday
@@ -106,3 +106,31 @@ def build_paid_status(today: date | None = None) -> dict[tuple[str, str], bool]:
     paid[("e-3", prev)] = False
     paid[("e-5", prev)] = False
     return paid
+
+
+def to_document(today: date | None = None) -> dict:
+    """JSON-ready sample: accounts, employees, attendance, and payments."""
+    today = today or date.today()
+    attendance = build_attendance(today)
+    paid = build_paid_status(today)
+    payments: dict[str, dict[str, bool]] = {}
+    for (employee_id, month), is_paid in paid.items():
+        payments.setdefault(employee_id, {})[month] = is_paid
+    return {
+        "note": (
+            "Local database for FSudoPay. The login page is already filled in "
+            "with the admin account below. Both demo passwords are demo1234."
+        ),
+        "settings": {"ot_multiplier": DEFAULT_OT_MULTIPLIER},
+        "users": USERS,
+        "employees": [{**emp, "work_days": list(DEFAULT_WORK_DAYS)} for emp in EMPLOYEES],
+        "attendance": {
+            emp["id"]: sorted(d.isoformat() for d in attendance[emp["id"]]) for emp in EMPLOYEES
+        },
+        "payments": {emp["id"]: dict(sorted(payments[emp["id"]].items())) for emp in EMPLOYEES},
+    }
+
+
+def write_sample(path: Path, today: date | None = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(to_document(today), indent=2) + "\n", encoding="utf-8")

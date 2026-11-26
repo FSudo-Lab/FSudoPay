@@ -210,9 +210,12 @@ export default function ReportsPage() {
     const { default: autoTable } = await import("jspdf-autotable");
     const year = annual?.year ?? new Date().getFullYear();
     const doc = new jsPDF();
+    // jsPDF's built-in Helvetica lacks the ₱ glyph — use PHP prefix instead
+    const p = (val: number) => formatPeso(val).replace("₱", "PHP ");
 
     doc.setFontSize(18);
     doc.setFont("helvetica", "bold");
+    doc.setTextColor(26, 26, 46);
     doc.text("Salary Report", 14, 20);
     doc.setFontSize(10);
     doc.setFont("helvetica", "normal");
@@ -223,41 +226,44 @@ export default function ReportsPage() {
       28,
     );
 
+    // Stat boxes with borders
     if (annual) {
       const stats = [
-        ["Year-to-Date", formatPeso(annual.ytd)],
-        ["Monthly Average", formatPeso(annual.avg)],
-        ["Projected Annual", formatPeso(annual.projected)],
+        ["YEAR-TO-DATE", p(annual.ytd)],
+        ["MONTHLY AVERAGE", p(annual.avg)],
+        ["PROJECTED ANNUAL", p(annual.projected)],
       ];
-      doc.setFontSize(9);
-      doc.setTextColor(107, 114, 128);
+      const boxW = 58, boxH = 20, boxY = 33, gap = 4;
       stats.forEach(([label, value], i) => {
-        const x = 14 + i * 62;
-        doc.text(label.toUpperCase(), x, 40);
-        doc.setFontSize(12);
-        doc.setFont("helvetica", "bold");
-        doc.setTextColor(26, 26, 46);
-        doc.text(value, x, 48);
-        doc.setFontSize(9);
+        const x = 14 + i * (boxW + gap);
+        doc.setDrawColor(229, 231, 235);
+        doc.setFillColor(255, 255, 255);
+        doc.roundedRect(x, boxY, boxW, boxH, 2, 2, "S");
+        doc.setFontSize(7.5);
         doc.setFont("helvetica", "normal");
         doc.setTextColor(107, 114, 128);
+        doc.text(label, x + 4, boxY + 6);
+        doc.setFontSize(11);
+        doc.setFont("helvetica", "bold");
+        doc.setTextColor(26, 26, 46);
+        doc.text(value, x + 4, boxY + 15);
       });
     }
 
     doc.setTextColor(0, 0, 0);
     autoTable(doc, {
-      startY: 58,
+      startY: 60,
       head: [["Month", "Regular", "OT", "Days", "Total Salary", "Status"]],
       body: yearData.map((r) => [
         formatMonth(r.month),
         `${r.regular_days}d`,
         `${r.ot_days}d`,
         r.days_worked,
-        formatPeso(r.total_salary),
+        p(r.total_salary),
         r.paid ? "Paid" : "Unpaid",
       ]),
       foot: annual
-        ? [["Year Total", "", "", "", formatPeso(annual.ytd), ""]]
+        ? [["Year Total", "", "", "", p(annual.ytd), ""]]
         : undefined,
       headStyles: { fillColor: [26, 32, 74], textColor: 255, fontSize: 9 },
       footStyles: { fillColor: [240, 242, 255], textColor: [26, 32, 74], fontStyle: "bold" },
@@ -266,7 +272,15 @@ export default function ReportsPage() {
         2: { halign: "right" },
         3: { halign: "right" },
         4: { halign: "right" },
-        5: { textColor: [5, 150, 105] },
+      },
+      didParseCell(data) {
+        if (data.section === "body" && data.column.index === 5) {
+          const paid = yearData[data.row.index]?.paid;
+          data.cell.styles.textColor = paid ? [5, 150, 105] : [217, 119, 6];
+        }
+        if (data.section === "foot" && data.column.index === 4) {
+          data.cell.styles.halign = "right";
+        }
       },
     });
 

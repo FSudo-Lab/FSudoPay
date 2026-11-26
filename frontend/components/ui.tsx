@@ -63,7 +63,7 @@ export function StatusBadge({ paid }: { paid: boolean }) {
   );
 }
 
-export function PageTitle({ eyebrow, title, children }: { eyebrow?: string; title: string; children?: ReactNode }) {
+export function PageTitle({ eyebrow, title, children }: { eyebrow?: ReactNode; title: string; children?: ReactNode }) {
   return (
     <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
       <div>

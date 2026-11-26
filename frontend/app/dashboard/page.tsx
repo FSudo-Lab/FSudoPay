@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
 import { Card, ErrorNote, PageTitle, StatCard, StatusBadge } from "@/components/ui";
@@ -9,8 +9,19 @@ import { api, ApiError, type PayrollDetail } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatPeso } from "@/lib/format";
 
+function useClock() {
+  const [now, setNow] = useState(() => new Date());
+  const ref = useRef<ReturnType<typeof setInterval> | null>(null);
+  useEffect(() => {
+    ref.current = setInterval(() => setNow(new Date()), 1000);
+    return () => { if (ref.current) clearInterval(ref.current); };
+  }, []);
+  return now;
+}
+
 export default function EmployeeDashboard() {
   const { user, ready } = useRequireRole("employee");
+  const now = useClock();
   const [months, setMonths] = useState<string[]>([]);
   const [month, setMonth] = useState<string>("");
   const [data, setData] = useState<PayrollDetail | null>(null);
@@ -54,7 +65,19 @@ export default function EmployeeDashboard() {
 
   return (
     <AppShell>
-      <PageTitle eyebrow="Employee dashboard" title={`Hi, ${user?.name.split(" ")[0]}`}>
+      <PageTitle
+        eyebrow={
+          <span className="flex items-center gap-3">
+            <span>Employee dashboard</span>
+            <span className="text-muted font-normal">
+              {now.toLocaleDateString("en-PH", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
+              {" · "}
+              {now.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+            </span>
+          </span>
+        }
+        title={`Hi, ${user?.name.split(" ")[0]}`}
+      >
         {months.length > 0 && <MonthSelect months={months} value={month} onChange={setMonth} />}
       </PageTitle>
 

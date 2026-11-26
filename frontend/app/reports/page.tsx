@@ -32,7 +32,7 @@ function SalaryLineChart({ data }: { data: PayrollDetail[] }) {
   const [hover, setHover] = useState<{ idx: number; cx: number; cy: number } | null>(null);
   if (data.length < 2) return null;
 
-  const W = 600, H = 180, PL = 52, PR = 16, PT = 24, PB = 36;
+  const W = 600, H = 148, PL = 48, PR = 16, PT = 18, PB = 30;
   const cW = W - PL - PR, cH = H - PT - PB;
   const vals = data.map((d) => d.total_salary);
   const rawMax = Math.max(...vals);
@@ -51,9 +51,9 @@ function SalaryLineChart({ data }: { data: PayrollDetail[] }) {
   const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(2)} ${(PT + cH).toFixed(2)} L ${pts[0].x.toFixed(2)} ${(PT + cH).toFixed(2)} Z`;
 
   const hovPt = hover !== null ? pts[hover.idx] : null;
-  const ttRight = hover ? hover.cx > W * 0.55 : false;
-  const ttX = hover ? (ttRight ? hover.cx - 150 : hover.cx + 14) : 0;
-  const ttY = hover ? Math.max(PT, hover.cy - 70) : 0;
+  const ttRight = hover ? hover.cx > W * 0.6 : false;
+  const ttX = hover ? (ttRight ? hover.cx - 148 : hover.cx + 10) : 0;
+  const ttY = hover ? Math.max(PT, hover.cy - 56) : 0;
 
   return (
     <svg
@@ -72,7 +72,7 @@ function SalaryLineChart({ data }: { data: PayrollDetail[] }) {
     >
       <defs>
         <linearGradient id="rep-sg" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="var(--color-violet)" stopOpacity="0.14" />
+          <stop offset="0%" stopColor="var(--color-violet)" stopOpacity="0.12" />
           <stop offset="100%" stopColor="var(--color-violet)" stopOpacity="0" />
         </linearGradient>
       </defs>
@@ -82,7 +82,7 @@ function SalaryLineChart({ data }: { data: PayrollDetail[] }) {
         return (
           <g key={gi}>
             <line x1={PL} x2={W - PR} y1={y} y2={y} stroke="var(--color-line)" strokeWidth="0.75" strokeDasharray="4 3" />
-            <text x={PL - 5} y={y + 4} fontSize="10" textAnchor="end" fill="var(--color-muted)">
+            <text x={PL - 5} y={y + 4} fontSize="9" textAnchor="end" fill="var(--color-muted)">
               ₱{(val / 1000).toFixed(0)}k
             </text>
           </g>
@@ -91,22 +91,31 @@ function SalaryLineChart({ data }: { data: PayrollDetail[] }) {
       <path d={areaPath} fill="url(#rep-sg)" />
       <path d={linePath} fill="none" stroke="var(--color-violet)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
       {hovPt && (
-        <line x1={hovPt.x} x2={hovPt.x} y1={PT} y2={PT + cH} stroke="var(--color-violet)" strokeWidth="1" strokeDasharray="4 2" opacity="0.25" />
+        <line x1={hovPt.x} x2={hovPt.x} y1={PT} y2={PT + cH} stroke="var(--color-violet)" strokeWidth="0.75" strokeDasharray="4 2" opacity="0.3" />
       )}
+      {/* Data point dots */}
+      {pts.map(({ x, y, d }) => {
+        const isHov = hover !== null && d.month === pts[hover.idx].d.month;
+        return (
+          <circle key={d.month + "-dot"} cx={x} cy={y} r={isHov ? 4.5 : 3}
+            fill="white" stroke="var(--color-violet)" strokeWidth="1.5" />
+        );
+      })}
       {pts.map(({ x, d }) => (
-        <text key={d.month} x={x} y={H - 6} fontSize="11" textAnchor="middle" fill="var(--color-muted)">
+        <text key={d.month} x={x} y={H - 6} fontSize="10" textAnchor="middle" fill="var(--color-muted)">
           {formatMonth(d.month).split(" ")[0].slice(0, 3)}
         </text>
       ))}
+      {/* Compact tooltip */}
       {hovPt && (
         <g
           transform={`translate(${ttX.toFixed(1)}, ${ttY.toFixed(1)})`}
           style={{ filter: "drop-shadow(0 2px 8px rgba(0,0,0,0.10))", transition: "transform 0.07s ease-out" }}
         >
-          <rect x="0" y="0" width="140" height="58" rx="8" fill="white" stroke="var(--color-line)" strokeWidth="1" />
-          <text x="10" y="18" fontSize="11" fontWeight="700" fill="var(--color-heading)">{formatMonth(hovPt.d.month)}</text>
-          <text x="10" y="35" fontSize="13" fontWeight="700" fill="var(--color-violet)">{formatPeso(hovPt.d.total_salary)}</text>
-          <text x="10" y="50" fontSize="10" fill="var(--color-muted)">{hovPt.d.days_worked} days worked</text>
+          <rect x="0" y="0" width="138" height="44" rx="7" fill="white" stroke="var(--color-line)" strokeWidth="1" />
+          <circle cx="10" cy="14" r="3.5" fill="var(--color-violet)" />
+          <text x="18" y="18" fontSize="9.5" fill="var(--color-muted)">{formatMonth(hovPt.d.month)}</text>
+          <text x="10" y="36" fontSize="12" fontWeight="700" fill="var(--color-violet)">{formatPeso(hovPt.d.total_salary)}</text>
         </g>
       )}
     </svg>

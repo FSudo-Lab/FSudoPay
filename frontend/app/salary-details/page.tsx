@@ -226,7 +226,7 @@ function SalaryLineChart({ data, selected }: { data: PayrollDetail[]; selected: 
   const [hover, setHover] = useState<{ idx: number; cx: number; cy: number } | null>(null);
   if (data.length < 2) return null;
 
-  const W = 600, H = 190, PL = 48, PR = 16, PT = 28, PB = 36;
+  const W = 600, H = 148, PL = 48, PR = 16, PT = 18, PB = 30;
   const cW = W - PL - PR, cH = H - PT - PB;
 
   const vals = data.map((d) => d.total_salary);
@@ -246,11 +246,10 @@ function SalaryLineChart({ data, selected }: { data: PayrollDetail[]; selected: 
   const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(2)} ${(PT + cH).toFixed(2)} L ${pts[0].x.toFixed(2)} ${(PT + cH).toFixed(2)} Z`;
   const gradId = "sd-sg";
 
-  // Tooltip follows cursor position
   const hovPt = hover !== null ? pts[hover.idx] : null;
-  const ttRight = hover ? hover.cx > W * 0.55 : false;
-  const ttX = hover ? (ttRight ? hover.cx - 150 : hover.cx + 14) : 0;
-  const ttY = hover ? Math.max(PT, hover.cy - 70) : 0;
+  const ttRight = hover ? hover.cx > W * 0.6 : false;
+  const ttX = hover ? (ttRight ? hover.cx - 148 : hover.cx + 10) : 0;
+  const ttY = hover ? Math.max(PT, hover.cy - 56) : 0;
 
   return (
     <svg
@@ -269,12 +268,12 @@ function SalaryLineChart({ data, selected }: { data: PayrollDetail[]; selected: 
     >
       <defs>
         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="var(--color-violet)" stopOpacity="0.14" />
-          <stop offset="100%" stopColor="var(--color-violet)" stopOpacity="0" />
+          <stop offset="0%" stopColor="var(--color-magenta)" stopOpacity="0.12" />
+          <stop offset="100%" stopColor="var(--color-magenta)" stopOpacity="0" />
         </linearGradient>
       </defs>
 
-      {/* Gridlines — 4 levels, thin dashed */}
+      {/* Gridlines */}
       {[0, 1/3, 2/3, 1].map((t, gi) => {
         const y = PT + t * cH;
         const val = Math.round((yTop - t * yRange) / 1000) * 1000;
@@ -282,7 +281,7 @@ function SalaryLineChart({ data, selected }: { data: PayrollDetail[]; selected: 
           <g key={gi}>
             <line x1={PL} x2={W - PR} y1={y} y2={y}
               stroke="var(--color-line)" strokeWidth="0.75" strokeDasharray="4 3" />
-            <text x={PL - 5} y={y + 4} fontSize="10" textAnchor="end" fill="var(--color-muted)">
+            <text x={PL - 5} y={y + 4} fontSize="9" textAnchor="end" fill="var(--color-muted)">
               ₱{(val / 1000).toFixed(0)}k
             </text>
           </g>
@@ -290,51 +289,51 @@ function SalaryLineChart({ data, selected }: { data: PayrollDetail[]; selected: 
       })}
 
       <path d={areaPath} fill={`url(#${gradId})`} />
-      <path d={linePath} fill="none" stroke="var(--color-violet)" strokeWidth="1.5"
+      <path d={linePath} fill="none" stroke="var(--color-magenta)" strokeWidth="1.5"
         strokeLinecap="round" strokeLinejoin="round" />
 
-      {/* Vertical guideline at nearest data point */}
+      {/* Vertical guideline */}
       {hovPt && (
         <line x1={hovPt.x} x2={hovPt.x} y1={PT} y2={PT + cH}
-          stroke="var(--color-violet)" strokeWidth="1" strokeDasharray="4 2" opacity="0.25" />
+          stroke="var(--color-magenta)" strokeWidth="0.75" strokeDasharray="4 2" opacity="0.3" />
       )}
 
-      {/* X-axis labels + small active value label (no dots) */}
+      {/* Data point dots */}
       {pts.map(({ x, y, d }) => {
+        const isHov = hover !== null && d.month === pts[hover.idx].d.month;
         const active = d.month === selected;
         return (
-          <g key={d.month}>
-            <text x={x} y={H - 6} fontSize="12" textAnchor="middle"
-              fill={active ? "var(--color-heading)" : "var(--color-muted)"}
-              fontWeight={active ? "700" : "400"}>
-              {formatMonth(d.month).split(" ")[0].slice(0, 3)}
-            </text>
-            {active && hover === null && (
-              <text x={x} y={y - 10} fontSize="10" textAnchor="middle"
-                fill="var(--color-heading)" fontWeight="600">
-                {formatPeso(d.total_salary)}
-              </text>
-            )}
-          </g>
+          <circle key={d.month + "-dot"} cx={x} cy={y} r={isHov ? 4.5 : active ? 3.5 : 3}
+            fill="white" stroke="var(--color-magenta)" strokeWidth="1.5" />
         );
       })}
 
-      {/* Cursor-following tooltip */}
+      {/* X-axis labels */}
+      {pts.map(({ x, d }) => {
+        const active = d.month === selected;
+        return (
+          <text key={d.month} x={x} y={H - 6} fontSize="10" textAnchor="middle"
+            fill={active ? "var(--color-heading)" : "var(--color-muted)"}
+            fontWeight={active ? "700" : "400"}>
+            {formatMonth(d.month).split(" ")[0].slice(0, 3)}
+          </text>
+        );
+      })}
+
+      {/* Compact tooltip */}
       {hovPt && (
         <g
           transform={`translate(${ttX.toFixed(1)}, ${ttY.toFixed(1)})`}
           style={{ filter: "drop-shadow(0 2px 8px rgba(0,0,0,0.10))", transition: "transform 0.07s ease-out" }}
         >
-          <rect x="0" y="0" width="140" height="58" rx="8"
+          <rect x="0" y="0" width="138" height="44" rx="7"
             fill="white" stroke="var(--color-line)" strokeWidth="1" />
-          <text x="10" y="18" fontSize="11" fontWeight="700" fill="var(--color-heading)">
+          <circle cx="10" cy="14" r="3.5" fill="var(--color-magenta)" />
+          <text x="18" y="18" fontSize="9.5" fill="var(--color-muted)">
             {formatMonth(hovPt.d.month)}
           </text>
-          <text x="10" y="35" fontSize="13" fontWeight="700" fill="var(--color-magenta)">
+          <text x="10" y="36" fontSize="12" fontWeight="700" fill="var(--color-magenta)">
             {formatPeso(hovPt.d.total_salary)}
-          </text>
-          <text x="10" y="50" fontSize="10" fill="var(--color-muted)">
-            {hovPt.d.days_worked} days worked
           </text>
         </g>
       )}

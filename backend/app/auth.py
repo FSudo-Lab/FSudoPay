@@ -60,8 +60,13 @@ def verify_token(token: str) -> str | None:
 def current_user(authorization: str | None = Header(default=None)) -> dict:
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing token")
-    user_id = verify_token(authorization[7:].strip())
-    user = store.find_user_by_id(user_id) if user_id else None
+    token = authorization[7:].strip()
+    cloud = store._cloud()
+    if cloud is not None:
+        user = cloud.user_from_access_token(token)
+    else:
+        user_id = verify_token(token)
+        user = store.find_user_by_id(user_id) if user_id else None
     if user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token")
     return user

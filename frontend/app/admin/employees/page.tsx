@@ -72,7 +72,7 @@ export default function ManageEmployees() {
       .filter((employee) => jobFilter === "all" || employee.position === jobFilter)
       .filter((employee) => {
         if (!needle) return true;
-        return [employee.name, employee.position, employee.department, employee.email].some((value) =>
+        return [employee.name, employee.position, employee.email].some((value) =>
           value.toLowerCase().includes(needle),
         );
       })
@@ -175,7 +175,7 @@ export default function ManageEmployees() {
         <Card>
           <h2 className="text-lg font-semibold text-heading">Add employee</h2>
           <p className="mt-1 text-sm text-muted">
-            The email and password are this employee&apos;s login. They are saved in the local JSON file.
+            The email and password are this employee&apos;s login.
           </p>
           <form onSubmit={addEmployee} className="mt-4 grid gap-4 sm:grid-cols-2">
             <Field label="Full name">
@@ -303,7 +303,6 @@ export default function ManageEmployees() {
                   <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
                     <th className="px-6 py-4 font-semibold">Employee</th>
                     <th className="px-4 py-4 font-semibold">Position</th>
-                    <th className="px-4 py-4 font-semibold">Department</th>
                     <th className="px-4 py-4 text-right font-semibold">Per day</th>
                     <th className="px-4 py-4 font-semibold">Status</th>
                     <th className="px-6 py-4 text-center font-semibold">Action</th>
@@ -319,7 +318,6 @@ export default function ManageEmployees() {
                         </div>
                       </td>
                       <td className="px-4 py-4 text-heading">{employee.position}</td>
-                      <td className="px-4 py-4 text-muted">{employee.department || "—"}</td>
                       <td className="px-4 py-4 text-right font-semibold text-heading tabular-nums">
                         {formatPeso(employee.per_day_fee)}
                       </td>
@@ -643,6 +641,9 @@ function ProfilePanel({
                   <DetailText label="Daily fee" value={`${formatPeso(employee.per_day_fee)} per day`} />
                 </div>
               )}
+              <div className="mt-4">
+                <DetailText label="Joined" value={formatJoined(employee.created_at)} />
+              </div>
             </section>
             <div className="flex justify-end gap-2">
               {editing ? (
@@ -960,6 +961,12 @@ function MonthFacts({ month, empty, rows }: { month: string; empty: string; rows
       </dl>
     </div>
   );
+}
+
+function formatJoined(iso: string) {
+  const parsed = new Date(iso);
+  if (!iso || Number.isNaN(parsed.getTime())) return "—";
+  return parsed.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
 }
 
 function DetailText({ label, value }: { label: string; value: string }) {

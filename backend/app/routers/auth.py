@@ -8,6 +8,13 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 @router.post("/login", response_model=LoginResponse)
 def login(body: LoginRequest) -> dict:
+    cloud = store._cloud()
+    if cloud is not None:
+        user = cloud.sign_in(body.email, body.password)
+        if user is None:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
+        token = user.pop("token")
+        return {"token": token, "user": auth.public_user(user)}
     user = store.find_user_by_email(body.email)
     if user is None or user["password"] != body.password:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")

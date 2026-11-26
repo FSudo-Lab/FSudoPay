@@ -1,0 +1,16 @@
+# FSudoPay database
+
+SQL for the Supabase project. The local app still reads `backend/data/fsudopay.json` until the API is switched over.
+
+Run these files in the Supabase SQL Editor, in order:
+
+1. `migrations/001_schema.sql` — tables and the new-user profile trigger
+2. `migrations/002_policies.sql` — grants and row level security
+3. `migrations/003_seed.sql` — the six demo employees, leaves, notifications, and reports
+
+Login accounts are not in the seed. Create them under Authentication, after the SQL has run, and set user metadata so the trigger can fill `profiles`:
+
+- Admin: email `admin@fsudopay.demo`, metadata `{"name":"Hannah Reyes","role":"admin","position":"HR"}`
+- Employee: email `employee@fsudopay.demo`, metadata `{"name":"Miguel Santos","role":"employee","position":"Frontend Developer","employee_id":"e-1"}`
+
+Do not commit the database password or the service role key.

@@ -57,7 +57,6 @@ export default function SettingsPage() {
         )}
         <Card>
           <h2 className="text-lg font-semibold text-heading">Company</h2>
-          <p className="mt-1 text-sm text-muted">This name is saved in the local JSON file.</p>
           <form onSubmit={save} className="mt-4 max-w-md">
             <label className="block text-sm font-medium text-heading" htmlFor="company-name">
               Company name

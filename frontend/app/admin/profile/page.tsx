@@ -69,7 +69,7 @@ export default function ProfilePage() {
         </p>
       )}
       <Card className="max-w-2xl">
-        <div className="flex flex-wrap items-center gap-4">
+        <div className="flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-center">
           {photo ? (
             <img src={photo} alt="" className="size-16 shrink-0 rounded-full object-cover" />
           ) : (
@@ -77,8 +77,8 @@ export default function ProfilePage() {
               {initial}
             </span>
           )}
-          <div className="min-w-0 flex-1">
-            <h2 className="truncate text-lg font-semibold text-heading">{user.name}</h2>
+          <div className="min-w-0 sm:flex-1">
+            <h2 className="break-words text-lg font-semibold text-heading">{user.name}</h2>
             <p className="text-sm text-muted">HR</p>
             <p className="mt-1 text-xs text-muted">Press Save to keep this photo for this browser session.</p>
           </div>

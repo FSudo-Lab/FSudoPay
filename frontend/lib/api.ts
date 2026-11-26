@@ -19,6 +19,19 @@ export interface Settings {
   company_name: string;
 }
 
+export interface LeaveRecord {
+  id: string;
+  employee_id: string;
+  name: string;
+  type: string;
+  start_date: string;
+  end_date: string;
+  note: string;
+  status: string;
+  decision_note: string;
+  created_at: string;
+}
+
 export interface NotificationItem {
   id: string;
   title: string;
@@ -40,6 +53,7 @@ export interface Employee {
   email: string;
   per_day_fee: number;
   work_days: number[];
+  created_at: string;
 }
 
 export interface PayrollRow {
@@ -173,12 +187,21 @@ export const api = {
       body: JSON.stringify({ paid }),
     }),
   employees: () => request<Employee[]>("/employees"),
+  leaves: () => request<LeaveRecord[]>("/leaves"),
+  addLeave: (body: { employee_id: string; type: string; start_date: string; end_date: string; note?: string }) =>
+    request<LeaveRecord>("/leaves", { method: "POST", body: JSON.stringify(body) }),
+  setLeaveStatus: (id: string, status: "approved" | "rejected", decisionNote = "") =>
+    request<LeaveRecord>(`/leaves/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status, decision_note: decisionNote }),
+    }),
   addEmployee: (body: {
     name: string;
     position: string;
     per_day_fee: number;
     email: string;
     password: string;
+    work_days: number[];
   }) => request<Employee>("/employees", { method: "POST", body: JSON.stringify(body) }),
   removeEmployee: (id: string) => request<null>(`/employees/${id}`, { method: "DELETE" }),
   updateEmployee: (id: string, body: { per_day_fee?: number; work_days?: number[]; position?: string; department?: string }) =>

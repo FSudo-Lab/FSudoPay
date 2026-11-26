@@ -1,12 +1,13 @@
 "use client";
 
-import { Bell, CircleDollarSign, FileText, LayoutDashboard, LogOut, Menu, Settings, User, Users, Wallet, X } from "lucide-react";
+import { Bell, CalendarOff, CircleDollarSign, FileText, LayoutDashboard, LogOut, Menu, Settings, User, Users, Wallet, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { PROFILE_PHOTO_EVENT, readProfilePhoto } from "@/lib/profile-photo";
+import { unreadSessionRequests } from "@/lib/session-requests";
 import { Logo } from "./logo";
 import { Button } from "./ui";
 
@@ -15,6 +16,7 @@ const ADMIN_LINKS = [
   { href: "/admin", label: "Payroll", icon: Wallet },
   { href: "/admin/salary", label: "Salary", icon: CircleDollarSign },
   { href: "/admin/employees", label: "Employees", icon: Users },
+  { href: "/admin/leave", label: "Leave management", icon: CalendarOff },
   { href: "/admin/reports", label: "Reports", icon: FileText },
   { href: "/admin/notifications", label: "Notifications", icon: Bell },
   { href: "/admin/settings", label: "Settings", icon: Settings },
@@ -113,10 +115,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       api
         .notifications()
         .then((rows) => {
-          if (!ignore) setUnread(rows.filter((row) => !row.read).length);
+          if (!ignore) setUnread(rows.filter((row) => !row.read).length + unreadSessionRequests());
         })
         .catch(() => {
-          if (!ignore) setUnread(0);
+          if (!ignore) setUnread(unreadSessionRequests());
         });
     }
     load();

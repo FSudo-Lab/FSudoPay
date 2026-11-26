@@ -47,7 +47,7 @@ export default function SettingsPage() {
 
   return (
     <AppShell>
-      <PageTitle title="Settings" />
+      <PageTitle center title="Settings" />
       <div className="space-y-6">
         {error && <ErrorNote message={error} />}
         {notice && (

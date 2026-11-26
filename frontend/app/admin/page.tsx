@@ -75,7 +75,7 @@ export default function AdminPayroll() {
 
   return (
     <AppShell>
-      <PageTitle title="Payroll">
+      <PageTitle center title="Payroll">
         {months.length > 0 && <YearMonthSelect months={months} value={month} onChange={setMonth} />}
       </PageTitle>
 
@@ -104,7 +104,7 @@ export default function AdminPayroll() {
                   <th className="px-4 py-4 text-right font-semibold">Per day</th>
                   <th className="px-4 py-4 text-right font-semibold">Salary</th>
                   <th className="px-4 py-4 font-semibold">Status</th>
-                  <th className="px-6 py-4 text-right font-semibold">Action</th>
+                  <th className="px-6 py-4 text-center font-semibold">Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -121,8 +121,8 @@ export default function AdminPayroll() {
                     <td className="px-4 py-4">
                       <StatusBadge paid={r.paid} />
                     </td>
-                    <td className="px-6 py-4 text-right">
-                      <div className="flex flex-wrap justify-end gap-2">
+                    <td className="px-6 py-4 text-center">
+                      <div className="flex flex-wrap justify-center gap-2">
                         <Button variant="outline" onClick={() => { setDetail(null); setDetailId(r.employee_id); }}>
                           View details
                         </Button>

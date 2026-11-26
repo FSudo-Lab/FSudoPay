@@ -43,6 +43,7 @@ def _apply(doc: dict) -> None:
                 "department": str(emp.get("department") or "").strip(),
                 "per_day_fee": float(emp["per_day_fee"]),
                 "work_days": [int(day) for day in emp["work_days"]],
+                "created_at": str(emp.get("created_at") or ""),
             }
             for emp in doc["employees"]
         }
@@ -85,6 +86,20 @@ def _apply(doc: dict) -> None:
             }
             for item in doc.get("reports", [])
         ]
+        leaves = [
+            {
+                "id": str(item["id"]),
+                "employee_id": str(item["employee_id"]),
+                "type": str(item["type"]),
+                "start_date": date.fromisoformat(item["start_date"]).isoformat(),
+                "end_date": date.fromisoformat(item["end_date"]).isoformat(),
+                "note": str(item.get("note") or "").strip(),
+                "status": str(item.get("status") or "pending"),
+                "decision_note": str(item.get("decision_note") or "").strip(),
+                "created_at": str(item.get("created_at") or ""),
+            }
+            for item in doc.get("leaves", [])
+        ]
         users = []
         for user in doc["users"]:
             row = deepcopy(user)
@@ -102,6 +117,7 @@ def _apply(doc: dict) -> None:
         "settings": settings,
         "notifications": notifications,
         "reports": reports,
+        "leaves": leaves,
     }
 
 
@@ -119,6 +135,7 @@ def _document() -> dict:
         },
         "notifications": list(_state["notifications"]),
         "reports": list(_state["reports"]),
+        "leaves": list(_state["leaves"]),
         "users": _state["users"],
         "employees": list(_state["employees"].values()),
         "attendance": {
@@ -188,6 +205,7 @@ def add_employee(
     per_day_fee: float,
     email: str,
     password: str,
+    work_days: list[int],
 ) -> dict | None:
     """Create an employee and a login. Returns None when the email is already used."""
     with _lock:
@@ -207,7 +225,8 @@ def add_employee(
             "position": position.strip(),
             "department": department.strip(),
             "per_day_fee": per_day_fee,
-            "work_days": [0, 1, 2, 3, 4],
+            "work_days": sorted(set(work_days)),
+            "created_at": datetime.now().isoformat(timespec="seconds"),
         }
         _state["employees"][employee_id] = employee
         _state["attendance"][employee_id] = set()
@@ -381,6 +400,76 @@ def mark_all_notifications_read() -> int:
         if pending:
             _save()
         return len(pending)
+
+
+def _public_leave(item: dict) -> dict:
+    employee = _state["employees"].get(item["employee_id"], {})
+    row = deepcopy(item)
+    row["name"] = employee.get("name", "")
+    return row
+
+
+def list_leaves() -> list[dict]:
+    with _lock:
+        rows = [_public_leave(item) for item in _state["leaves"]]
+    return sorted(rows, key=lambda item: item["created_at"], reverse=True)
+
+
+def add_leave(
+    *,
+    employee_id: str,
+    leave_type: str,
+    start_date: str,
+    end_date: str,
+    note: str,
+) -> dict | None:
+    with _lock:
+        employee = _state["employees"].get(employee_id)
+        if employee is None:
+            return None
+        numbers = [
+            int(item["id"][2:])
+            for item in _state["leaves"]
+            if str(item["id"]).startswith("l-") and str(item["id"])[2:].isdigit()
+        ]
+        item = {
+            "id": f"l-{(max(numbers) if numbers else 0) + 1}",
+            "employee_id": employee_id,
+            "type": leave_type,
+            "start_date": start_date,
+            "end_date": end_date,
+            "note": note.strip(),
+            "status": "pending",
+            "decision_note": "",
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+        }
+        _state["leaves"].insert(0, item)
+        _push_notification(
+            "Leave filed",
+            f"{employee['name']} has a {leave_type} leave from {start_date} to {end_date}.",
+            "employee",
+        )
+        _save()
+        return _public_leave(item)
+
+
+def set_leave_status(leave_id: str, status: str, decision_note: str = "") -> dict | None:
+    with _lock:
+        item = next((row for row in _state["leaves"] if row["id"] == leave_id), None)
+        if item is None:
+            return None
+        item["status"] = status
+        item["decision_note"] = decision_note.strip()
+        employee = _state["employees"].get(item["employee_id"], {})
+        name = employee.get("name", "Employee")
+        detail = f" {decision_note.strip()}" if decision_note.strip() else ""
+        _push_notification(
+            "Leave updated",
+            f"{name}'s {item['type']} leave was {status}.{detail}",
+            "employee",
+        )
+        _save()
+        return _public_leave(item)
 
 
 def _push_notification(title: str, message: str, kind: str) -> None:

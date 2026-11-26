@@ -65,21 +65,19 @@ export default function EmployeeDashboard() {
 
   return (
     <AppShell>
-      <PageTitle
-        eyebrow={
-          <span className="flex items-center gap-3">
-            <span>Employee dashboard</span>
-            <span className="text-muted font-normal">
-              {now.toLocaleDateString("en-PH", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
-              {" · "}
-              {now.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-            </span>
-          </span>
-        }
-        title={`Hi, ${user?.name.split(" ")[0]}`}
-      >
+      <PageTitle eyebrow="Employee dashboard" title={`Hi, ${user?.name.split(" ")[0]}`}>
         {months.length > 0 && <MonthSelect months={months} value={month} onChange={setMonth} />}
       </PageTitle>
+
+      {/* Live date & time */}
+      <div className="mb-6 flex flex-wrap items-baseline gap-3">
+        <span className="text-lg font-medium text-muted">
+          {now.toLocaleDateString("en-PH", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
+        </span>
+        <span className="text-2xl font-bold tabular-nums text-heading">
+          {now.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+        </span>
+      </div>
 
       {error && (
         <div className="mb-6">

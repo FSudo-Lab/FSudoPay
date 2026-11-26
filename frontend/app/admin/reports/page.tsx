@@ -3,9 +3,8 @@
 import { jsPDF } from "jspdf";
 import { ChevronDown, Download } from "lucide-react";
 import { useEffect, useState } from "react";
-import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { YearMonthSelect } from "@/components/month-select";
-import { Button, Card, ErrorNote, PageTitle } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
 import { api, ApiError, type PayrollRow, type PayrollSummary } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatMonthName, formatPeso } from "@/lib/format";
@@ -21,6 +20,7 @@ export default function ReportsPage() {
   const [jobMonth, setJobMonth] = useState("");
   const [jobSummary, setJobSummary] = useState<PayrollSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!ready) return;
@@ -30,8 +30,12 @@ export default function ReportsPage() {
         setMonths(rows);
         setMonth(rows[0] ?? "");
         setJobMonth(rows[0] ?? "");
+        if (rows.length === 0) setLoading(false);
       })
-      .catch((e: ApiError) => setError(e.message));
+      .catch((e: ApiError) => {
+        setError(e.message);
+        setLoading(false);
+      });
   }, [ready]);
 
   useEffect(() => {
@@ -42,7 +46,8 @@ export default function ReportsPage() {
         setSummary(row);
         setError(null);
       })
-      .catch((e: ApiError) => setError(e.message));
+      .catch((e: ApiError) => setError(e.message))
+      .finally(() => setLoading(false));
   }, [ready, month]);
 
   useEffect(() => {
@@ -60,20 +65,19 @@ export default function ReportsPage() {
       .catch((e: ApiError) => setError(e.message));
   }, [ready, months]);
 
-  if (!ready) return <FullPageLoading />;
-
   const period = summary ? formatMonth(summary.month) : "";
   const reports = summary ? buildReports(summary, period) : [];
   const exportSummaries = chart === "jobs" ? (jobSummary ? [jobSummary] : []) : trend;
 
   return (
-    <AppShell>
-      <PageTitle center title="Reports" />
+    <>
+      <PageBanner art="reports" title="Reports" subtitle="Payroll totals, unpaid employees, and overtime." />
       {error && (
         <div className="mb-6">
           <ErrorNote message={error} />
         </div>
       )}
+      {loading ? <LoadingState /> : <>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex rounded-full border border-line bg-white p-1" role="tablist" aria-label="Chart">
           <ChartTab current={chart} value="trend" label="Payroll trend" onClick={setChart} />
@@ -159,7 +163,8 @@ export default function ReportsPage() {
           ))}
         </div>
       )}
-    </AppShell>
+      </>}
+    </>
   );
 }
 

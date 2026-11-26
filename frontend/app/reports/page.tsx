@@ -3,7 +3,7 @@
 import { Download } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, ErrorNote, PageTitle, StatCard, StatusBadge } from "@/components/ui";
+import { Button, Card, ErrorNote, PageBanner, StatCard, StatusBadge } from "@/components/ui";
 import { api, ApiError, type PayrollDetail } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatPeso } from "@/lib/format";
@@ -342,11 +342,11 @@ export default function ReportsPage() {
 
   return (
     <AppShell>
-        <PageTitle eyebrow="Employee" title="Reports">
+        <PageBanner art="reports" title="Reports" subtitle="A summary of your salary that you can download.">
           <Button onClick={handleDownload}>
             <Download className="size-4" /> Download PDF
           </Button>
-        </PageTitle>
+        </PageBanner>
 
         {error && (
           <div className="mb-6">

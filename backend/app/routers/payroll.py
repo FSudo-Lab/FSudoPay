@@ -30,7 +30,8 @@ def payroll_summary(
     _: dict = Depends(auth.require_admin),
 ) -> dict:
     month = _valid_month(month)
-    rows = [payroll_service.compute_month(e, month) for e in store.list_employees()]
+    context = store.month_context(month)
+    rows = [payroll_service.compute_month(e, month, context) for e in store.list_employees()]
     total = round(sum(r["total_salary"] for r in rows), 2)
     paid = round(sum(r["total_salary"] for r in rows if r["paid"]), 2)
     return {
@@ -54,7 +55,7 @@ def payroll_employee(
     employee = next((row for row in store.list_employees() if row["id"] == employee_id), None)
     if employee is None:
         raise HTTPException(404, "Employee not found")
-    row = payroll_service.compute_month(employee, month)
+    row = payroll_service.compute_month(employee, month, store.month_context(month))
     row["work_days"] = employee["work_days"]
     row["department"] = employee.get("department", "")
     row["email"] = employee.get("email", "")

@@ -18,22 +18,29 @@ from .. import store
 OT_HOURS_PER_DAY = 8
 
 
-def compute_month(employee: dict, month: str) -> dict:
-    worked = store.get_days_worked(employee["id"], month)
+def compute_month(employee: dict, month: str, context: dict | None = None) -> dict:
+    if context is None:
+        worked = store.get_days_worked(employee["id"], month)
+        holidays = store.holiday_dates()
+        hourly = store.get_ot_hourly_rate()
+        holiday_rate = store.get_holiday_day_rate()
+        paid = store.is_paid(employee["id"], month)
+    else:
+        worked = context["days"].get(employee["id"], [])
+        holidays = context["holidays"]
+        hourly = context["hourly"]
+        holiday_rate = context["holiday_rate"]
+        paid = bool(context["paid"].get(employee["id"], False))
     work_days = set(employee["work_days"])
-    holidays = store.holiday_dates()
 
-    holiday_dates = [d for d in worked if d in holidays]
+    holiday_worked = [d for d in worked if d in holidays]
     regular_dates = [d for d in worked if d not in holidays and d.weekday() in work_days]
     ot_dates = [d for d in worked if d not in holidays and d.weekday() not in work_days]
 
     fee = float(employee["per_day_fee"])
-    hourly = store.get_ot_hourly_rate()
-    holiday_rate = store.get_holiday_day_rate()
-
     regular_pay = round(len(regular_dates) * fee, 2)
     ot_pay = round(len(ot_dates) * hourly * OT_HOURS_PER_DAY, 2)
-    holiday_pay = round(len(holiday_dates) * fee * holiday_rate, 2)
+    holiday_pay = round(len(holiday_worked) * fee * holiday_rate, 2)
 
     return {
         "employee_id": employee["id"],
@@ -46,16 +53,16 @@ def compute_month(employee: dict, month: str) -> dict:
         "holiday_day_rate": holiday_rate,
         "regular_days": len(regular_dates),
         "ot_days": len(ot_dates),
-        "holiday_days": len(holiday_dates),
+        "holiday_days": len(holiday_worked),
         "days_worked": len(worked),
         "regular_pay": regular_pay,
         "ot_pay": ot_pay,
         "holiday_pay": holiday_pay,
         "total_salary": round(regular_pay + ot_pay + holiday_pay, 2),
-        "paid": store.is_paid(employee["id"], month),
+        "paid": paid,
         "regular_dates": [d.isoformat() for d in regular_dates],
         "ot_dates": [d.isoformat() for d in ot_dates],
-        "holiday_dates": [d.isoformat() for d in holiday_dates],
+        "holiday_dates": [d.isoformat() for d in holiday_worked],
     }
 
 

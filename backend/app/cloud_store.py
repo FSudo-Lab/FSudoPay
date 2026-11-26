@@ -1,0 +1,538 @@
+"""Supabase-backed data access. Used when the API is started with Supabase keys.
+
+Tests set FSUDOPAY_DATA and keep using the JSON file instead.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import threading
+import time
+from datetime import date, datetime
+
+from supabase import Client, create_client
+
+
+class CloudStore:
+    def __init__(self, url: str, secret_key: str, publishable_key: str) -> None:
+        self.secret: Client = create_client(url, secret_key)
+        self.auth_client: Client = create_client(url, publishable_key or secret_key)
+        self._lock = threading.Lock()
+        self._cache: dict[str, tuple[float, object]] = {}
+        self._inflight: dict[str, threading.Event] = {}
+
+    def _once(self, key: str, ttl: float, loader):
+        """Share one Supabase read across overlapping requests, then reuse it briefly."""
+        now = time.monotonic()
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit and hit[0] > now:
+                return hit[1]
+            event = self._inflight.get(key)
+            leader = event is None
+            if leader:
+                event = threading.Event()
+                self._inflight[key] = event
+        if not leader:
+            event.wait(20)
+            with self._lock:
+                hit = self._cache.get(key)
+                if hit and hit[0] > time.monotonic():
+                    return hit[1]
+            return loader()
+        try:
+            value = loader()
+            with self._lock:
+                self._cache[key] = (time.monotonic() + ttl, value)
+            return value
+        finally:
+            with self._lock:
+                self._inflight.pop(key, None)
+            event.set()
+
+    def _forget(self, prefix: str) -> None:
+        with self._lock:
+            for key in [key for key in self._cache if key.startswith(prefix)]:
+                del self._cache[key]
+
+    def sign_in(self, email: str, password: str) -> dict | None:
+        try:
+            result = self.auth_client.auth.sign_in_with_password(
+                {"email": email.strip().lower(), "password": password}
+            )
+        except Exception:
+            return None
+        if result.session is None or result.user is None:
+            return None
+        user = self._account(result.user.id, result.user.email or email, result.user.user_metadata or {})
+        user["token"] = result.session.access_token
+        return user
+
+    def user_from_access_token(self, token: str) -> dict | None:
+        ttl = _token_ttl(token)
+        key = "user:" + hashlib.sha256(token.encode()).hexdigest()
+        if ttl <= 0:
+            return self._user_from_access_token(token)
+        try:
+            user = self._once(key, ttl, lambda: self._load_user(token))
+        except LookupError:
+            return None
+        return dict(user)
+
+    def _load_user(self, token: str) -> dict:
+        user = self._user_from_access_token(token)
+        if user is None:
+            raise LookupError
+        return user
+
+    def _user_from_access_token(self, token: str) -> dict | None:
+        try:
+            result = self.secret.auth.get_user(token)
+        except Exception:
+            return None
+        auth_user = result.user
+        if auth_user is None:
+            return None
+        return self._account(auth_user.id, auth_user.email or "", auth_user.user_metadata or {})
+
+    def _account(self, user_id: str, email: str, metadata: dict) -> dict:
+        profile = (
+            self.secret.table("profiles")
+            .select("name, role, employee_id, position, location")
+            .eq("id", user_id)
+            .limit(1)
+            .execute()
+            .data
+        )
+        row = profile[0] if profile else {}
+        return {
+            "id": user_id,
+            "email": email,
+            "name": row.get("name") or metadata.get("name") or email,
+            "role": row.get("role") or metadata.get("role") or "employee",
+            "employee_id": row.get("employee_id") or metadata.get("employee_id") or None,
+            "position": row.get("position") or metadata.get("position") or "",
+            "location": row.get("location") or "",
+        }
+
+    def _accounts_by_employee(self) -> dict[str, dict]:
+        return {key: dict(value) for key, value in self._once("emails", 60, self._load_accounts).items()}
+
+    def _load_accounts(self) -> dict[str, dict]:
+        try:
+            profiles = (
+                self.secret.table("profiles").select("id, employee_id, location, phone").execute().data or []
+            )
+        except Exception:
+            profiles = self.secret.table("profiles").select("id, employee_id, location").execute().data or []
+        listed = self.secret.auth.admin.list_users()
+        users = listed if isinstance(listed, list) else getattr(listed, "users", []) or []
+        email_by_id = {user.id: user.email or "" for user in users}
+        return {
+            row["employee_id"]: {
+                "email": email_by_id.get(row["id"], ""),
+                "location": row.get("location") or "",
+                "phone": row.get("phone") or "",
+            }
+            for row in profiles
+            if row.get("employee_id")
+        }
+
+    def _employee(self, row: dict, account: dict | None = None) -> dict:
+        created = row.get("created_at") or ""
+        account = account or {}
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "position": row["position"],
+            "department": row.get("department") or "",
+            "email": account.get("email") or "",
+            "location": account.get("location") or "",
+            "phone": account.get("phone") or "",
+            "per_day_fee": float(row["per_day_fee"]),
+            "work_days": [int(day) for day in row.get("work_days") or []],
+            "created_at": str(created),
+        }
+
+    def list_employees(self) -> list[dict]:
+        rows = self.secret.table("employees").select("*").order("id").execute().data or []
+        accounts = self._accounts_by_employee()
+        return [self._employee(row, accounts.get(row["id"])) for row in rows]
+
+    def get_employee(self, employee_id: str) -> dict | None:
+        rows = self.secret.table("employees").select("*").eq("id", employee_id).limit(1).execute().data or []
+        if not rows:
+            return None
+        return self._employee(rows[0], self._accounts_by_employee().get(employee_id))
+
+    def add_employee(
+        self,
+        *,
+        name: str,
+        position: str,
+        department: str,
+        per_day_fee: float,
+        email: str,
+        password: str,
+        work_days: list[int],
+    ) -> dict | None:
+        email = email.strip().lower()
+        listed = self.secret.auth.admin.list_users()
+        users = listed if isinstance(listed, list) else getattr(listed, "users", []) or []
+        if any((user.email or "").lower() == email for user in users):
+            return None
+        rows = self.secret.table("employees").select("id").execute().data or []
+        numbers = [int(row["id"][2:]) for row in rows if str(row["id"]).startswith("e-") and str(row["id"])[2:].isdigit()]
+        employee_id = f"e-{(max(numbers) if numbers else 0) + 1}"
+        employee = {
+            "id": employee_id,
+            "name": name.strip(),
+            "position": position.strip(),
+            "department": department.strip(),
+            "per_day_fee": per_day_fee,
+            "work_days": sorted(set(work_days)),
+            "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+        self.secret.table("employees").insert(employee).execute()
+        try:
+            self.secret.auth.admin.create_user(
+                {
+                    "email": email,
+                    "password": password,
+                    "email_confirm": True,
+                    "user_metadata": {
+                        "name": employee["name"],
+                        "role": "employee",
+                        "position": employee["position"],
+                        "employee_id": employee_id,
+                    },
+                }
+            )
+        except Exception:
+            self.secret.table("employees").delete().eq("id", employee_id).execute()
+            return None
+        self._forget("emails")
+        self._forget("month:")
+        self._notify("New employee added", f"{employee['name']} was added as {employee['position']}.", "employee")
+        employee["email"] = email
+        return employee
+
+    def remove_employee(self, employee_id: str) -> bool:
+        rows = self.secret.table("employees").select("id, name").eq("id", employee_id).limit(1).execute().data or []
+        if not rows:
+            return False
+        profiles = (
+            self.secret.table("profiles").select("id").eq("employee_id", employee_id).execute().data or []
+        )
+        for profile in profiles:
+            try:
+                self.secret.auth.admin.delete_user(profile["id"])
+            except Exception:
+                pass
+        self.secret.table("employees").delete().eq("id", employee_id).execute()
+        self._forget("emails")
+        self._forget("month:")
+        self._notify("Employee removed", f"{rows[0]['name']} was removed from the employee list.", "employee")
+        return True
+
+    def update_employee(
+        self,
+        employee_id: str,
+        *,
+        per_day_fee: float | None,
+        work_days: list[int] | None,
+        position: str | None = None,
+        department: str | None = None,
+    ) -> dict | None:
+        current = self.get_employee(employee_id)
+        if current is None:
+            return None
+        changes: dict = {}
+        if per_day_fee is not None:
+            changes["per_day_fee"] = per_day_fee
+        if work_days is not None:
+            changes["work_days"] = sorted(set(work_days))
+        if position is not None:
+            changes["position"] = position.strip()
+        if department is not None:
+            changes["department"] = department.strip()
+        if changes:
+            self.secret.table("employees").update(changes).eq("id", employee_id).execute()
+            if position is not None:
+                self.secret.table("profiles").update({"position": position.strip()}).eq("employee_id", employee_id).execute()
+            self._forget("month:")
+        return self.get_employee(employee_id)
+
+    def get_days_worked(self, employee_id: str, month: str) -> list[date]:
+        start, end = _month_bounds(month)
+        rows = (
+            self.secret.table("attendance")
+            .select("work_date")
+            .eq("employee_id", employee_id)
+            .gte("work_date", start)
+            .lt("work_date", end)
+            .execute()
+            .data
+            or []
+        )
+        return sorted(date.fromisoformat(row["work_date"]) for row in rows)
+
+    def available_months(self) -> list[str]:
+        return list(self._once("months", 30, self._load_months))
+
+    def _load_months(self) -> list[str]:
+        rows = self.secret.table("attendance").select("work_date").execute().data or []
+        months = {str(row["work_date"])[:7] for row in rows}
+        return sorted(months, reverse=True)
+
+    def month_context(self, month: str) -> dict:
+        raw = self._once(f"month:{month}", 15, lambda: self._load_month(month))
+        return {
+            "days": {employee_id: list(dates) for employee_id, dates in raw["days"].items()},
+            "paid": dict(raw["paid"]),
+            "holidays": set(raw["holidays"]),
+            "hourly": raw["hourly"],
+            "holiday_rate": raw["holiday_rate"],
+        }
+
+    def _load_month(self, month: str) -> dict:
+        start, end = _month_bounds(month)
+        attendance = (
+            self.secret.table("attendance")
+            .select("employee_id, work_date")
+            .gte("work_date", start)
+            .lt("work_date", end)
+            .execute()
+            .data
+            or []
+        )
+        payments = (
+            self.secret.table("payments").select("employee_id, paid").eq("month", month).execute().data or []
+        )
+        days: dict[str, list[date]] = {}
+        for row in attendance:
+            days.setdefault(row["employee_id"], []).append(date.fromisoformat(str(row["work_date"])[:10]))
+        for dates in days.values():
+            dates.sort()
+        settings = self.get_settings()
+        return {
+            "days": days,
+            "paid": {row["employee_id"]: bool(row["paid"]) for row in payments},
+            "holidays": {date.fromisoformat(day) for day in settings["holidays"]},
+            "hourly": float(settings["ot_hourly_rate"]),
+            "holiday_rate": 2.0,
+        }
+
+    def is_paid(self, employee_id: str, month: str) -> bool:
+        rows = (
+            self.secret.table("payments")
+            .select("paid")
+            .eq("employee_id", employee_id)
+            .eq("month", month)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        return bool(rows and rows[0]["paid"])
+
+    def set_paid(self, employee_id: str, month: str, paid: bool) -> None:
+        self.secret.table("payments").upsert(
+            {"employee_id": employee_id, "month": month, "paid": paid},
+            on_conflict="employee_id,month",
+        ).execute()
+        self._forget(f"month:{month}")
+
+    def get_ot_hourly_rate(self) -> float:
+        return float(self.get_settings()["ot_hourly_rate"])
+
+    def holiday_dates(self) -> set[date]:
+        return set(self._once("holidays", 60, self._load_holidays))
+
+    def _load_holidays(self) -> set[date]:
+        rows = self.secret.table("holidays").select("holiday_date").execute().data or []
+        return {date.fromisoformat(str(row["holiday_date"])[:10]) for row in rows}
+
+    def list_holidays(self) -> list[str]:
+        return sorted(day.isoformat() for day in self.holiday_dates())
+
+    def get_settings(self) -> dict:
+        raw = self._once("settings", 60, self._load_settings)
+        return {**raw, "holidays": list(raw["holidays"])}
+
+    def _load_settings(self) -> dict:
+        rows = self.secret.table("company_settings").select("*").limit(1).execute().data or []
+        row = rows[0] if rows else {}
+        return {
+            "ot_hourly_rate": float(row.get("ot_hourly_rate") or 0),
+            "holiday_day_rate": 2.0,
+            "holidays": self.list_holidays(),
+            "company_name": row.get("company_name") or "FSudoLab",
+        }
+
+    def save_rates(
+        self,
+        *,
+        hourly: float | None = None,
+        holidays: list[str] | None = None,
+        company_name: str | None = None,
+    ) -> dict:
+        changes: dict = {"holiday_day_rate": 2.0}
+        if hourly is not None:
+            changes["ot_hourly_rate"] = hourly
+        if company_name is not None:
+            changes["company_name"] = company_name.strip()
+        self.secret.table("company_settings").update(changes).eq("id", True).execute()
+        if holidays is not None:
+            self.secret.table("holidays").delete().neq("holiday_date", "0001-01-01").execute()
+            if holidays:
+                self.secret.table("holidays").insert([{"holiday_date": day} for day in holidays]).execute()
+        self._forget("settings")
+        self._forget("holidays")
+        self._forget("month:")
+        return self.get_settings()
+
+    def list_reports(self) -> list[dict]:
+        reports = self.secret.table("reports").select("*").order("id").execute().data or []
+        lines = self.secret.table("report_lines").select("*").order("sort_order").execute().data or []
+        grouped: dict[str, list[dict]] = {}
+        for line in lines:
+            grouped.setdefault(line["report_id"], []).append({"label": line["label"], "value": line["value"]})
+        return [
+            {
+                "id": report["id"],
+                "title": report["title"],
+                "period": report["period"],
+                "summary": report.get("summary") or "",
+                "lines": grouped.get(report["id"], []),
+            }
+            for report in reports
+        ]
+
+    def list_notifications(self) -> list[dict]:
+        rows = self.secret.table("notifications").select("*").order("created_at", desc=True).execute().data or []
+        return [self._notification(row) for row in rows]
+
+    def mark_notification_read(self, notification_id: str) -> dict | None:
+        rows = (
+            self.secret.table("notifications")
+            .update({"read": True})
+            .eq("id", notification_id)
+            .execute()
+            .data
+            or []
+        )
+        return self._notification(rows[0]) if rows else None
+
+    def mark_all_notifications_read(self) -> int:
+        pending = self.secret.table("notifications").select("id").eq("read", False).execute().data or []
+        if pending:
+            self.secret.table("notifications").update({"read": True}).eq("read", False).execute()
+        return len(pending)
+
+    def list_leaves(self) -> list[dict]:
+        rows = self.secret.table("leaves").select("*").order("created_at", desc=True).execute().data or []
+        names = {row["id"]: row["name"] for row in (self.secret.table("employees").select("id, name").execute().data or [])}
+        return [self._leave(row, names.get(row["employee_id"], "")) for row in rows]
+
+    def add_leave(self, *, employee_id: str, leave_type: str, start_date: str, end_date: str, note: str) -> dict | None:
+        employee = self.get_employee(employee_id)
+        if employee is None:
+            return None
+        rows = self.secret.table("leaves").select("id").execute().data or []
+        numbers = [int(row["id"][2:]) for row in rows if str(row["id"]).startswith("l-") and str(row["id"])[2:].isdigit()]
+        item = {
+            "id": f"l-{(max(numbers) if numbers else 0) + 1}",
+            "employee_id": employee_id,
+            "type": leave_type,
+            "start_date": start_date,
+            "end_date": end_date,
+            "note": note.strip(),
+            "status": "pending",
+            "decision_note": "",
+            "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+        self.secret.table("leaves").insert(item).execute()
+        self._notify(
+            "Leave filed",
+            f"{employee['name']} has a {leave_type} leave from {start_date} to {end_date}.",
+            "employee",
+        )
+        item["name"] = employee["name"]
+        return item
+
+    def set_leave_status(self, leave_id: str, status: str, decision_note: str = "") -> dict | None:
+        rows = self.secret.table("leaves").select("*").eq("id", leave_id).limit(1).execute().data or []
+        if not rows:
+            return None
+        updated = (
+            self.secret.table("leaves")
+            .update({"status": status, "decision_note": decision_note.strip()})
+            .eq("id", leave_id)
+            .execute()
+            .data
+            or []
+        )
+        item = updated[0] if updated else rows[0]
+        employee = self.get_employee(item["employee_id"])
+        name = employee["name"] if employee else "Employee"
+        detail = f" {decision_note.strip()}" if decision_note.strip() else ""
+        self._notify("Leave updated", f"{name}'s {item['type']} leave was {status}.{detail}", "employee")
+        return self._leave(item, name)
+
+    def _notify(self, title: str, message: str, kind: str) -> None:
+        rows = self.secret.table("notifications").select("id").execute().data or []
+        numbers = [int(row["id"][2:]) for row in rows if str(row["id"]).startswith("n-") and str(row["id"])[2:].isdigit()]
+        self.secret.table("notifications").insert(
+            {
+                "id": f"n-{(max(numbers) if numbers else 0) + 1}",
+                "title": title,
+                "message": message,
+                "kind": kind,
+                "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "read": False,
+            }
+        ).execute()
+
+    def _notification(self, row: dict) -> dict:
+        return {
+            "id": row["id"],
+            "title": row["title"],
+            "message": row["message"],
+            "kind": row.get("kind") or "info",
+            "created_at": str(row.get("created_at") or ""),
+            "read": bool(row.get("read", False)),
+        }
+
+    def _leave(self, row: dict, name: str) -> dict:
+        return {
+            "id": row["id"],
+            "employee_id": row["employee_id"],
+            "name": name,
+            "type": row["type"],
+            "start_date": str(row["start_date"]),
+            "end_date": str(row["end_date"]),
+            "note": row.get("note") or "",
+            "status": row.get("status") or "pending",
+            "decision_note": row.get("decision_note") or "",
+            "created_at": str(row.get("created_at") or ""),
+        }
+
+
+def _token_ttl(token: str) -> float:
+    try:
+        payload = token.split(".")[1]
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        remaining = float(data.get("exp", 0)) - time.time()
+    except Exception:
+        return 45
+    return max(0.0, min(45.0, remaining))
+
+
+def _month_bounds(month: str) -> tuple[str, str]:
+    year, month_number = (int(part) for part in month.split("-"))
+    if month_number == 12:
+        return f"{year:04d}-12-01", f"{year + 1:04d}-01-01"
+    return f"{year:04d}-{month_number:02d}-01", f"{year:04d}-{month_number + 1:02d}-01"

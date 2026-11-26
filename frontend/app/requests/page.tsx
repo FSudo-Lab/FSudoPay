@@ -3,7 +3,7 @@
 import { CheckCircle2, Clock, Paperclip, XCircle } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, ErrorNote, PageTitle } from "@/components/ui";
+import { Button, Card, ErrorNote, PageBanner } from "@/components/ui";
 import { api, type NotificationItem } from "@/lib/api";
 import { useAuth, useRequireRole } from "@/lib/auth";
 
@@ -147,7 +147,7 @@ export default function RequestsPage() {
 
   return (
     <AppShell>
-      <PageTitle eyebrow="Employee" title="Requests" />
+      <PageBanner art="requests" title="Requests" subtitle="Leave and overtime requests you have sent." />
 
       {/* Tabs */}
       <div className="mb-6 flex gap-1 rounded-2xl border border-line bg-white p-1 w-fit">

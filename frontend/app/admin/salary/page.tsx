@@ -2,8 +2,7 @@
 
 import { ChevronDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, ErrorNote, PageTitle } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
 import { api, ApiError, type Employee } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatPeso } from "@/lib/format";
@@ -17,6 +16,7 @@ export default function AdminSalary() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [job, setJob] = useState("all");
+  const [loading, setLoading] = useState(true);
 
   const jobs = useMemo(
     () => [...new Set(employees.map((employee) => employee.position))].sort((a, b) => a.localeCompare(b)),
@@ -36,7 +36,8 @@ export default function AdminSalary() {
         setHourlyRate(String(s.ot_hourly_rate));
         setHolidays(s.holidays);
       })
-      .catch((e: ApiError) => setError(e.message));
+      .catch((e: ApiError) => setError(e.message))
+      .finally(() => setLoading(false));
   }, [ready]);
 
   async function saveSettings() {
@@ -55,13 +56,11 @@ export default function AdminSalary() {
     }
   }
 
-  if (!ready) return <FullPageLoading />;
-
   return (
-    <AppShell>
-      <PageTitle center title="Salary" />
+    <>
+      <PageBanner art="salary" title="Salary" subtitle="Daily fees, work weeks, and the overtime rate." />
 
-      <div className="space-y-6">
+      {loading ? <LoadingState /> : <div className="space-y-6">
         {error && <ErrorNote message={error} />}
         {notice && (
           <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
@@ -196,8 +195,8 @@ export default function AdminSalary() {
             </div>
           )}
         </Card>
-      </div>
-    </AppShell>
+      </div>}
+    </>
   );
 }
 

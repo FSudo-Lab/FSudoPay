@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
-import { Card, ErrorNote, PageTitle, StatCard } from "@/components/ui";
+import { Card, ErrorNote, PageBanner, StatCard } from "@/components/ui";
 import { api, ApiError, type PayrollDetail } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatWorkWeek, WEEKDAY_SHORT } from "@/lib/format";
@@ -74,9 +74,9 @@ export default function MySchedule() {
 
   return (
     <AppShell>
-      <PageTitle eyebrow="Employee dashboard" title="My Schedule">
+      <PageBanner art="schedule" title="My Schedule" subtitle="The days you worked and your regular work week.">
         {months.length > 0 && <MonthSelect months={months} value={month} onChange={setMonth} />}
-      </PageTitle>
+      </PageBanner>
 
       {error && <div className="mb-6"><ErrorNote message={error} /></div>}
 

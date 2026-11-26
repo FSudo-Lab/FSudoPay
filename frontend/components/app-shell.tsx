@@ -37,6 +37,7 @@ function AdminMenu({
   name,
   photo,
   unread,
+  onIntent,
   onNavigate,
   onSignOut,
 }: {
@@ -44,7 +45,8 @@ function AdminMenu({
   name?: string;
   photo: string | null;
   unread: number;
-  onNavigate: () => void;
+  onIntent: (href: string) => void;
+  onNavigate: (href: string) => void;
   onSignOut: () => void;
 }) {
   return (
@@ -58,8 +60,16 @@ function AdminMenu({
             <Link
               key={link.href}
               href={link.href}
+              prefetch
               aria-current={active ? "page" : undefined}
-              onClick={onNavigate}
+              onPointerDown={(event) => {
+                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                onIntent(link.href);
+              }}
+              onClick={(event) => {
+                onNavigate(link.href);
+                if (event.detail !== 0) event.preventDefault();
+              }}
               className={`inline-flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium transition ${
                 active ? "bg-white text-navy shadow-lg shadow-black/10" : "text-white/75 hover:bg-white/10 hover:text-white"
               }`}
@@ -163,6 +173,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const isAdmin = user?.role === "admin";
   const [menuOpen, setMenuOpen] = useState(false);
+  const [pendingPath, setPendingPath] = useState<string | null>(null);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [unread, setUnread] = useState(0);
   const [photo, setPhoto] = useState<string | null>(null);
@@ -201,7 +212,13 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setMenuOpen(false);
+    setPendingPath(null);
   }, [pathname]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    for (const link of ADMIN_LINKS) router.prefetch(link.href);
+  }, [isAdmin, router]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -225,6 +242,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   function askSignOut() {
     setMenuOpen(false);
     setConfirmSignOut(true);
+  }
+
+  function beginNavigate(href: string) {
+    setPendingPath(href);
+    if (href !== pathname) router.push(href);
   }
 
   if (isAdmin) {
@@ -279,24 +301,36 @@ export function AppShell({ children }: { children: ReactNode }) {
             </button>
           </div>
           <AdminMenu
-            pathname={pathname}
+            pathname={pendingPath ?? pathname}
             name={user?.name}
             photo={photo}
             unread={unread}
-            onNavigate={() => setMenuOpen(false)}
+            onIntent={beginNavigate}
+            onNavigate={(href) => {
+              setPendingPath(href);
+              setMenuOpen(false);
+            }}
             onSignOut={askSignOut}
           />
         </div>
         </div>
-        <aside className="sticky top-0 z-20 hidden h-screen w-64 shrink-0 flex-col bg-navy text-white lg:flex">
+        <aside className="fixed inset-y-0 left-0 z-20 hidden h-screen w-64 flex-col bg-navy text-white lg:flex">
           <div className="px-5 py-5">
             <Link href="/admin/dashboard" aria-label="FSudoPay HR">
               <Logo light />
             </Link>
           </div>
-          <AdminMenu pathname={pathname} name={user?.name} photo={photo} unread={unread} onNavigate={() => undefined} onSignOut={askSignOut} />
+          <AdminMenu
+            pathname={pendingPath ?? pathname}
+            name={user?.name}
+            photo={photo}
+            unread={unread}
+            onIntent={beginNavigate}
+            onNavigate={setPendingPath}
+            onSignOut={askSignOut}
+          />
         </aside>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 lg:pl-64">
           <main className="w-full px-4 py-6 sm:px-6 sm:py-10">{children}</main>
         </div>
         {confirmSignOut && (

@@ -19,6 +19,30 @@ from . import seed
 
 _lock = threading.Lock()
 _state: dict
+_cloud_store = None
+_cloud_checked = False
+
+
+def _cloud():
+    """The Supabase store, or None when this process is using the JSON file."""
+    global _cloud_store, _cloud_checked
+    if os.environ.get("FSUDOPAY_DATA"):
+        return None
+    if not _cloud_checked:
+        _cloud_checked = True
+        from dotenv import load_dotenv
+
+        root = Path(__file__).resolve().parents[2]
+        load_dotenv(root / "backend" / ".env")
+        load_dotenv(root / "frontend" / ".env.local")
+        url = os.environ.get("SUPABASE_URL", "").strip()
+        secret = os.environ.get("SUPABASE_SECRET_KEY", "").strip()
+        publishable = os.environ.get("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY", "").strip()
+        if url and secret:
+            from .cloud_store import CloudStore
+
+            _cloud_store = CloudStore(url, secret, publishable)
+    return _cloud_store
 
 
 def data_path() -> Path:
@@ -156,6 +180,8 @@ def _save() -> None:
 
 def load() -> None:
     """Read the JSON database, creating the sample file if it is missing."""
+    if _cloud() is not None:
+        return
     path = data_path()
     if not path.exists():
         seed.write_sample(path)
@@ -180,18 +206,24 @@ def find_user_by_id(user_id: str) -> dict | None:
 
 # ---- employees -----------------------------------------------------------
 def _public_employee(emp: dict) -> dict:
-    email = next((user["email"] for user in _state["users"] if user.get("employee_id") == emp["id"]), "")
+    user = next((row for row in _state["users"] if row.get("employee_id") == emp["id"]), None)
     viewed = deepcopy(emp)
-    viewed["email"] = email
+    viewed["email"] = user["email"] if user else ""
+    viewed["location"] = str(user.get("location") or "") if user else ""
+    viewed["phone"] = str(user.get("phone") or "") if user else ""
     return viewed
 
 
 def list_employees() -> list[dict]:
+    if (cloud := _cloud()) is not None:
+        return cloud.list_employees()
     with _lock:
         return [_public_employee(emp) for emp in _state["employees"].values()]
 
 
 def get_employee(employee_id: str) -> dict | None:
+    if (cloud := _cloud()) is not None:
+        return cloud.get_employee(employee_id)
     with _lock:
         emp = _state["employees"].get(employee_id)
         return deepcopy(emp) if emp else None
@@ -208,6 +240,16 @@ def add_employee(
     work_days: list[int],
 ) -> dict | None:
     """Create an employee and a login. Returns None when the email is already used."""
+    if (cloud := _cloud()) is not None:
+        return cloud.add_employee(
+            name=name,
+            position=position,
+            department=department,
+            per_day_fee=per_day_fee,
+            email=email,
+            password=password,
+            work_days=work_days,
+        )
     with _lock:
         email = email.strip().lower()
         if any(user["email"].lower() == email for user in _state["users"]):
@@ -252,6 +294,8 @@ def add_employee(
 
 
 def remove_employee(employee_id: str) -> bool:
+    if (cloud := _cloud()) is not None:
+        return cloud.remove_employee(employee_id)
     with _lock:
         emp = _state["employees"].get(employee_id)
         if emp is None:
@@ -278,6 +322,14 @@ def update_employee(
     position: str | None = None,
     department: str | None = None,
 ) -> dict | None:
+    if (cloud := _cloud()) is not None:
+        return cloud.update_employee(
+            employee_id,
+            per_day_fee=per_day_fee,
+            work_days=work_days,
+            position=position,
+            department=department,
+        )
     with _lock:
         emp = _state["employees"].get(employee_id)
         if emp is None:
@@ -297,24 +349,56 @@ def update_employee(
 # ---- attendance ----------------------------------------------------------
 def get_days_worked(employee_id: str, month: str) -> list[date]:
     """Dates worked by the employee in 'YYYY-MM', sorted."""
+    if (cloud := _cloud()) is not None:
+        return cloud.get_days_worked(employee_id, month)
     with _lock:
         days = _state["attendance"].get(employee_id, set())
         return sorted(day for day in days if _month_key(day) == month)
 
 
 def available_months() -> list[str]:
+    if (cloud := _cloud()) is not None:
+        return cloud.available_months()
     with _lock:
         months = {_month_key(day) for days in _state["attendance"].values() for day in days}
         return sorted(months, reverse=True)
 
 
+def month_context(month: str) -> dict:
+    """Attendance, pay flags, and rates for one month, loaded together."""
+    if (cloud := _cloud()) is not None:
+        return cloud.month_context(month)
+    with _lock:
+        days = {
+            employee_id: sorted(day for day in dates if _month_key(day) == month)
+            for employee_id, dates in _state["attendance"].items()
+        }
+        paid = {
+            employee_id: flag
+            for (employee_id, paid_month), flag in _state["payments"].items()
+            if paid_month == month
+        }
+        return {
+            "days": days,
+            "paid": paid,
+            "holidays": set(_state["settings"]["holidays"]),
+            "hourly": float(_state["settings"]["ot_hourly_rate"]),
+            "holiday_rate": 2.0,
+        }
+
+
 # ---- payment status ------------------------------------------------------
 def is_paid(employee_id: str, month: str) -> bool:
+    if (cloud := _cloud()) is not None:
+        return cloud.is_paid(employee_id, month)
     with _lock:
         return _state["payments"].get((employee_id, month), False)
 
 
 def set_paid(employee_id: str, month: str, paid: bool) -> None:
+    if (cloud := _cloud()) is not None:
+        cloud.set_paid(employee_id, month, paid)
+        return
     with _lock:
         _state["payments"][(employee_id, month)] = paid
         _save()
@@ -322,6 +406,8 @@ def set_paid(employee_id: str, month: str, paid: bool) -> None:
 
 # ---- settings ------------------------------------------------------------
 def get_ot_hourly_rate() -> float:
+    if (cloud := _cloud()) is not None:
+        return cloud.get_ot_hourly_rate()
     with _lock:
         return _state["settings"]["ot_hourly_rate"]
 
@@ -331,11 +417,15 @@ def get_holiday_day_rate() -> float:
 
 
 def holiday_dates() -> set[date]:
+    if (cloud := _cloud()) is not None:
+        return cloud.holiday_dates()
     with _lock:
         return set(_state["settings"]["holidays"])
 
 
 def list_holidays() -> list[str]:
+    if (cloud := _cloud()) is not None:
+        return cloud.list_holidays()
     with _lock:
         return sorted(day.isoformat() for day in _state["settings"]["holidays"])
 
@@ -346,6 +436,8 @@ def save_rates(
     holidays: list[str] | None = None,
     company_name: str | None = None,
 ) -> dict:
+    if (cloud := _cloud()) is not None:
+        return cloud.save_rates(hourly=hourly, holidays=holidays, company_name=company_name)
     with _lock:
         if hourly is not None:
             _state["settings"]["ot_hourly_rate"] = hourly
@@ -368,21 +460,29 @@ def _settings_view() -> dict:
 
 
 def get_settings() -> dict:
+    if (cloud := _cloud()) is not None:
+        return cloud.get_settings()
     with _lock:
         return _settings_view()
 
 
 def list_reports() -> list[dict]:
+    if (cloud := _cloud()) is not None:
+        return cloud.list_reports()
     with _lock:
         return deepcopy(_state["reports"])
 
 
 def list_notifications() -> list[dict]:
+    if (cloud := _cloud()) is not None:
+        return cloud.list_notifications()
     with _lock:
         return sorted(deepcopy(_state["notifications"]), key=lambda item: item["created_at"], reverse=True)
 
 
 def mark_notification_read(notification_id: str) -> dict | None:
+    if (cloud := _cloud()) is not None:
+        return cloud.mark_notification_read(notification_id)
     with _lock:
         item = next((row for row in _state["notifications"] if row["id"] == notification_id), None)
         if item is None:
@@ -393,6 +493,8 @@ def mark_notification_read(notification_id: str) -> dict | None:
 
 
 def mark_all_notifications_read() -> int:
+    if (cloud := _cloud()) is not None:
+        return cloud.mark_all_notifications_read()
     with _lock:
         pending = [row for row in _state["notifications"] if not row["read"]]
         for row in pending:
@@ -410,6 +512,8 @@ def _public_leave(item: dict) -> dict:
 
 
 def list_leaves() -> list[dict]:
+    if (cloud := _cloud()) is not None:
+        return cloud.list_leaves()
     with _lock:
         rows = [_public_leave(item) for item in _state["leaves"]]
     return sorted(rows, key=lambda item: item["created_at"], reverse=True)
@@ -423,6 +527,14 @@ def add_leave(
     end_date: str,
     note: str,
 ) -> dict | None:
+    if (cloud := _cloud()) is not None:
+        return cloud.add_leave(
+            employee_id=employee_id,
+            leave_type=leave_type,
+            start_date=start_date,
+            end_date=end_date,
+            note=note,
+        )
     with _lock:
         employee = _state["employees"].get(employee_id)
         if employee is None:
@@ -454,6 +566,8 @@ def add_leave(
 
 
 def set_leave_status(leave_id: str, status: str, decision_note: str = "") -> dict | None:
+    if (cloud := _cloud()) is not None:
+        return cloud.set_leave_status(leave_id, status, decision_note)
     with _lock:
         item = next((row for row in _state["leaves"] if row["id"] == leave_id), None)
         if item is None:

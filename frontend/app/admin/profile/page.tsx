@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, ErrorNote, PageTitle } from "@/components/ui";
+import { Button, Card, ErrorNote, PageBanner } from "@/components/ui";
 import { useRequireRole } from "@/lib/auth";
 import { photoFromFile, readProfilePhoto, saveProfilePhoto, clearProfilePhotos } from "@/lib/profile-photo";
 
@@ -12,7 +11,7 @@ function detail(value: string) {
 }
 
 export default function ProfilePage() {
-  const { ready, user } = useRequireRole("admin");
+  const { user } = useRequireRole("admin");
   const fileRef = useRef<HTMLInputElement>(null);
   const [photo, setPhoto] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
@@ -26,7 +25,7 @@ export default function ProfilePage() {
     setSaved(stored);
   }, [user]);
 
-  if (!ready || !user) return <FullPageLoading />;
+  if (!user) return null;
 
   const initial = user.name.trim().charAt(0).toUpperCase() || "H";
 
@@ -56,8 +55,8 @@ export default function ProfilePage() {
   }
 
   return (
-    <AppShell>
-      <PageTitle center title="Profile" />
+    <>
+      <PageBanner art="profile" title="Profile" subtitle="Your photo and HR account details." />
       {error && (
         <div className="mb-6 max-w-2xl">
           <ErrorNote message={error} />
@@ -113,7 +112,7 @@ export default function ProfilePage() {
             <dd className="text-right font-medium text-heading">{detail(user.position ?? "")}</dd>
           </div>
           <div className="flex items-center justify-between gap-4 rounded-xl border border-line bg-paper/70 px-3 py-2.5">
-            <dt className="text-muted">Location</dt>
+            <dt className="text-muted">Address</dt>
             <dd className="text-right font-medium text-heading">{detail(user.location ?? "")}</dd>
           </div>
           <div className="flex items-center justify-between gap-4 rounded-xl border border-line bg-paper/70 px-3 py-2.5">
@@ -125,6 +124,6 @@ export default function ProfilePage() {
           Save
         </Button>
       </Card>
-    </AppShell>
+    </>
   );
 }

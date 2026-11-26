@@ -3,7 +3,7 @@
 import { Building2, CalendarDays, Mail, MapPin, Shield, User } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Card, ErrorNote, PageTitle, StatCard } from "@/components/ui";
+import { Card, ErrorNote, PageBanner, StatCard } from "@/components/ui";
 import { api, ApiError, type PayrollDetail } from "@/lib/api";
 import { useAuth, useRequireRole } from "@/lib/auth";
 import { formatPeso } from "@/lib/format";
@@ -69,7 +69,7 @@ export default function ProfilePage() {
 
   return (
     <AppShell>
-      <PageTitle eyebrow="Employee" title="My Profile" />
+      <PageBanner art="profile" title="My Profile" subtitle="Manage your personal information and account settings." />
 
       {error && (
         <div className="mb-6">
@@ -153,7 +153,7 @@ export default function ProfilePage() {
               />
               <InfoRow
                 icon={<MapPin className="size-4" />}
-                label="Location"
+                label="Address"
                 value={user?.location ?? "—"}
               />
               {user?.employee_id && (

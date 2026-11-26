@@ -2,9 +2,8 @@
 
 import { X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { YearMonthSelect } from "@/components/month-select";
-import { Button, Card, ErrorNote, PageTitle, StatCard, StatusBadge } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadingState, PageBanner, StatCard, StatusBadge } from "@/components/ui";
 import { api, ApiError, type PayrollDetail, type PayrollSummary } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatPeso, formatWorkWeek } from "@/lib/format";
@@ -15,6 +14,7 @@ export default function AdminPayroll() {
   const [month, setMonth] = useState<string>("");
   const [summary, setSummary] = useState<PayrollSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [detail, setDetail] = useState<PayrollDetail | null>(null);
@@ -25,17 +25,24 @@ export default function AdminPayroll() {
       .months()
       .then((m) => {
         setMonths(m);
-        setMonth(m[0] ?? "");
+        if (m[0]) setMonth(m[0]);
+        else setLoading(false);
       })
-      .catch((e: ApiError) => setError(e.message));
+      .catch((e: ApiError) => {
+        setError(e.message);
+        setLoading(false);
+      });
   }, [ready]);
 
-  const load = useCallback(async (m: string) => {
+  const load = useCallback(async (m: string, quiet = false) => {
+    if (!quiet) setLoading(true);
     try {
       setSummary(await api.payroll(m));
       setError(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not load payroll.");
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -63,7 +70,7 @@ export default function AdminPayroll() {
     setBusyId(employeeId);
     try {
       await api.setPaid(employeeId, month, paid);
-      await load(month); // re-read so the totals come from the server
+      await load(month, true); // re-read so the totals come from the server
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not update payment status.");
     } finally {
@@ -71,13 +78,11 @@ export default function AdminPayroll() {
     }
   }
 
-  if (!ready) return <FullPageLoading />;
-
   return (
-    <AppShell>
-      <PageTitle center title="Payroll">
+    <>
+      <PageBanner art="payroll" title="Payroll" subtitle="Monthly pay, overtime, and who is still unpaid.">
         {months.length > 0 && <YearMonthSelect months={months} value={month} onChange={setMonth} />}
-      </PageTitle>
+      </PageBanner>
 
       {error && (
         <div className="mb-6">
@@ -85,7 +90,7 @@ export default function AdminPayroll() {
         </div>
       )}
 
-      {summary && (
+      {loading ? <LoadingState /> : summary && (
         <div className="space-y-6">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatCard accent label="Total payroll" value={formatPeso(summary.total_payroll)} hint={formatMonth(summary.month)} />
@@ -151,7 +156,7 @@ export default function AdminPayroll() {
           }}
         />
       )}
-    </AppShell>
+    </>
   );
 }
 

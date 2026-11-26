@@ -5,6 +5,11 @@ Tests set FSUDOPAY_DATA and keep using the JSON file instead.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
+import threading
+import time
 from datetime import date, datetime
 
 from supabase import Client, create_client
@@ -14,6 +19,43 @@ class CloudStore:
     def __init__(self, url: str, secret_key: str, publishable_key: str) -> None:
         self.secret: Client = create_client(url, secret_key)
         self.auth_client: Client = create_client(url, publishable_key or secret_key)
+        self._lock = threading.Lock()
+        self._cache: dict[str, tuple[float, object]] = {}
+        self._inflight: dict[str, threading.Event] = {}
+
+    def _once(self, key: str, ttl: float, loader):
+        """Share one Supabase read across overlapping requests, then reuse it briefly."""
+        now = time.monotonic()
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit and hit[0] > now:
+                return hit[1]
+            event = self._inflight.get(key)
+            leader = event is None
+            if leader:
+                event = threading.Event()
+                self._inflight[key] = event
+        if not leader:
+            event.wait(20)
+            with self._lock:
+                hit = self._cache.get(key)
+                if hit and hit[0] > time.monotonic():
+                    return hit[1]
+            return loader()
+        try:
+            value = loader()
+            with self._lock:
+                self._cache[key] = (time.monotonic() + ttl, value)
+            return value
+        finally:
+            with self._lock:
+                self._inflight.pop(key, None)
+            event.set()
+
+    def _forget(self, prefix: str) -> None:
+        with self._lock:
+            for key in [key for key in self._cache if key.startswith(prefix)]:
+                del self._cache[key]
 
     def sign_in(self, email: str, password: str) -> dict | None:
         try:
@@ -29,6 +71,23 @@ class CloudStore:
         return user
 
     def user_from_access_token(self, token: str) -> dict | None:
+        ttl = _token_ttl(token)
+        key = "user:" + hashlib.sha256(token.encode()).hexdigest()
+        if ttl <= 0:
+            return self._user_from_access_token(token)
+        try:
+            user = self._once(key, ttl, lambda: self._load_user(token))
+        except LookupError:
+            return None
+        return dict(user)
+
+    def _load_user(self, token: str) -> dict:
+        user = self._user_from_access_token(token)
+        if user is None:
+            raise LookupError
+        return user
+
+    def _user_from_access_token(self, token: str) -> dict | None:
         try:
             result = self.secret.auth.get_user(token)
         except Exception:
@@ -58,25 +117,40 @@ class CloudStore:
             "location": row.get("location") or "",
         }
 
-    def _emails_by_employee(self) -> dict[str, str]:
-        profiles = self.secret.table("profiles").select("id, employee_id").execute().data or []
+    def _accounts_by_employee(self) -> dict[str, dict]:
+        return {key: dict(value) for key, value in self._once("emails", 60, self._load_accounts).items()}
+
+    def _load_accounts(self) -> dict[str, dict]:
+        try:
+            profiles = (
+                self.secret.table("profiles").select("id, employee_id, location, phone").execute().data or []
+            )
+        except Exception:
+            profiles = self.secret.table("profiles").select("id, employee_id, location").execute().data or []
         listed = self.secret.auth.admin.list_users()
         users = listed if isinstance(listed, list) else getattr(listed, "users", []) or []
         email_by_id = {user.id: user.email or "" for user in users}
         return {
-            row["employee_id"]: email_by_id.get(row["id"], "")
+            row["employee_id"]: {
+                "email": email_by_id.get(row["id"], ""),
+                "location": row.get("location") or "",
+                "phone": row.get("phone") or "",
+            }
             for row in profiles
             if row.get("employee_id")
         }
 
-    def _employee(self, row: dict, email: str = "") -> dict:
+    def _employee(self, row: dict, account: dict | None = None) -> dict:
         created = row.get("created_at") or ""
+        account = account or {}
         return {
             "id": row["id"],
             "name": row["name"],
             "position": row["position"],
             "department": row.get("department") or "",
-            "email": email,
+            "email": account.get("email") or "",
+            "location": account.get("location") or "",
+            "phone": account.get("phone") or "",
             "per_day_fee": float(row["per_day_fee"]),
             "work_days": [int(day) for day in row.get("work_days") or []],
             "created_at": str(created),
@@ -84,14 +158,14 @@ class CloudStore:
 
     def list_employees(self) -> list[dict]:
         rows = self.secret.table("employees").select("*").order("id").execute().data or []
-        emails = self._emails_by_employee()
-        return [self._employee(row, emails.get(row["id"], "")) for row in rows]
+        accounts = self._accounts_by_employee()
+        return [self._employee(row, accounts.get(row["id"])) for row in rows]
 
     def get_employee(self, employee_id: str) -> dict | None:
         rows = self.secret.table("employees").select("*").eq("id", employee_id).limit(1).execute().data or []
         if not rows:
             return None
-        return self._employee(rows[0], self._emails_by_employee().get(employee_id, ""))
+        return self._employee(rows[0], self._accounts_by_employee().get(employee_id))
 
     def add_employee(
         self,
@@ -139,6 +213,8 @@ class CloudStore:
         except Exception:
             self.secret.table("employees").delete().eq("id", employee_id).execute()
             return None
+        self._forget("emails")
+        self._forget("month:")
         self._notify("New employee added", f"{employee['name']} was added as {employee['position']}.", "employee")
         employee["email"] = email
         return employee
@@ -156,6 +232,8 @@ class CloudStore:
             except Exception:
                 pass
         self.secret.table("employees").delete().eq("id", employee_id).execute()
+        self._forget("emails")
+        self._forget("month:")
         self._notify("Employee removed", f"{rows[0]['name']} was removed from the employee list.", "employee")
         return True
 
@@ -184,6 +262,7 @@ class CloudStore:
             self.secret.table("employees").update(changes).eq("id", employee_id).execute()
             if position is not None:
                 self.secret.table("profiles").update({"position": position.strip()}).eq("employee_id", employee_id).execute()
+            self._forget("month:")
         return self.get_employee(employee_id)
 
     def get_days_worked(self, employee_id: str, month: str) -> list[date]:
@@ -201,9 +280,50 @@ class CloudStore:
         return sorted(date.fromisoformat(row["work_date"]) for row in rows)
 
     def available_months(self) -> list[str]:
+        return list(self._once("months", 30, self._load_months))
+
+    def _load_months(self) -> list[str]:
         rows = self.secret.table("attendance").select("work_date").execute().data or []
-        months = {row["work_date"][:7] for row in rows}
+        months = {str(row["work_date"])[:7] for row in rows}
         return sorted(months, reverse=True)
+
+    def month_context(self, month: str) -> dict:
+        raw = self._once(f"month:{month}", 15, lambda: self._load_month(month))
+        return {
+            "days": {employee_id: list(dates) for employee_id, dates in raw["days"].items()},
+            "paid": dict(raw["paid"]),
+            "holidays": set(raw["holidays"]),
+            "hourly": raw["hourly"],
+            "holiday_rate": raw["holiday_rate"],
+        }
+
+    def _load_month(self, month: str) -> dict:
+        start, end = _month_bounds(month)
+        attendance = (
+            self.secret.table("attendance")
+            .select("employee_id, work_date")
+            .gte("work_date", start)
+            .lt("work_date", end)
+            .execute()
+            .data
+            or []
+        )
+        payments = (
+            self.secret.table("payments").select("employee_id, paid").eq("month", month).execute().data or []
+        )
+        days: dict[str, list[date]] = {}
+        for row in attendance:
+            days.setdefault(row["employee_id"], []).append(date.fromisoformat(str(row["work_date"])[:10]))
+        for dates in days.values():
+            dates.sort()
+        settings = self.get_settings()
+        return {
+            "days": days,
+            "paid": {row["employee_id"]: bool(row["paid"]) for row in payments},
+            "holidays": {date.fromisoformat(day) for day in settings["holidays"]},
+            "hourly": float(settings["ot_hourly_rate"]),
+            "holiday_rate": 2.0,
+        }
 
     def is_paid(self, employee_id: str, month: str) -> bool:
         rows = (
@@ -223,18 +343,26 @@ class CloudStore:
             {"employee_id": employee_id, "month": month, "paid": paid},
             on_conflict="employee_id,month",
         ).execute()
+        self._forget(f"month:{month}")
 
     def get_ot_hourly_rate(self) -> float:
         return float(self.get_settings()["ot_hourly_rate"])
 
     def holiday_dates(self) -> set[date]:
+        return set(self._once("holidays", 60, self._load_holidays))
+
+    def _load_holidays(self) -> set[date]:
         rows = self.secret.table("holidays").select("holiday_date").execute().data or []
-        return {date.fromisoformat(row["holiday_date"]) for row in rows}
+        return {date.fromisoformat(str(row["holiday_date"])[:10]) for row in rows}
 
     def list_holidays(self) -> list[str]:
         return sorted(day.isoformat() for day in self.holiday_dates())
 
     def get_settings(self) -> dict:
+        raw = self._once("settings", 60, self._load_settings)
+        return {**raw, "holidays": list(raw["holidays"])}
+
+    def _load_settings(self) -> dict:
         rows = self.secret.table("company_settings").select("*").limit(1).execute().data or []
         row = rows[0] if rows else {}
         return {
@@ -261,6 +389,9 @@ class CloudStore:
             self.secret.table("holidays").delete().neq("holiday_date", "0001-01-01").execute()
             if holidays:
                 self.secret.table("holidays").insert([{"holiday_date": day} for day in holidays]).execute()
+        self._forget("settings")
+        self._forget("holidays")
+        self._forget("month:")
         return self.get_settings()
 
     def list_reports(self) -> list[dict]:
@@ -388,6 +519,16 @@ class CloudStore:
             "decision_note": row.get("decision_note") or "",
             "created_at": str(row.get("created_at") or ""),
         }
+
+
+def _token_ttl(token: str) -> float:
+    try:
+        payload = token.split(".")[1]
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        remaining = float(data.get("exp", 0)) - time.time()
+    except Exception:
+        return 45
+    return max(0.0, min(45.0, remaining))
 
 
 def _month_bounds(month: str) -> tuple[str, str]:

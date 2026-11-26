@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
-import { Card, ErrorNote, PageTitle, StatCard, StatusBadge } from "@/components/ui";
+import { Card, ErrorNote, PageBanner, StatCard, StatusBadge } from "@/components/ui";
 import { api, ApiError, type PayrollDetail } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatPeso } from "@/lib/format";
@@ -65,9 +65,9 @@ export default function EmployeeDashboard() {
 
   return (
     <AppShell>
-      <PageTitle eyebrow="Employee dashboard" title={`Hi, ${user?.name.split(" ")[0]}`}>
+      <PageBanner art="dashboard" title={`Hi, ${user?.name.split(" ")[0]}`} subtitle="Your salary, attendance, and requests for this month.">
         {months.length > 0 && <MonthSelect months={months} value={month} onChange={setMonth} />}
-      </PageTitle>
+      </PageBanner>
 
       {/* Live date & time */}
       <div className="mb-6 flex flex-wrap items-baseline gap-3">

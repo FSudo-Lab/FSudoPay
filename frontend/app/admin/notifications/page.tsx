@@ -2,8 +2,7 @@
 
 import { Bell, CircleDollarSign, Settings, UserRound } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, ErrorNote, PageTitle } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
 import { api, ApiError, notifyNotificationsChanged, type NotificationItem } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import {
@@ -24,6 +23,7 @@ export default function NotificationsPage() {
   const [rows, setRows] = useState<NotificationItem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!ready) return;
@@ -31,7 +31,8 @@ export default function NotificationsPage() {
       api
         .notifications()
         .then((items) => setRows(mergeRequests(items)))
-        .catch((e: ApiError) => setError(e.message));
+        .catch((e: ApiError) => setError(e.message))
+        .finally(() => setLoading(false));
     }
     load();
     window.addEventListener("fsudopay-notifications", load);
@@ -69,23 +70,23 @@ export default function NotificationsPage() {
     }
   }
 
-  if (!ready) return <FullPageLoading />;
-
   const unread = rows.filter((row) => !row.read).length;
 
   return (
-    <AppShell>
-      <PageTitle center title="Notifications">
+    <>
+      <PageBanner art="notifications" title="Notifications" subtitle="Updates about employees, leave, and payroll.">
         <Button variant="outline" disabled={busy || unread === 0} onClick={markAll}>
           Mark all as read
         </Button>
-      </PageTitle>
+      </PageBanner>
       {error && (
         <div className="mb-6">
           <ErrorNote message={error} />
         </div>
       )}
-      {rows.length === 0 ? (
+      {loading ? (
+        <LoadingState />
+      ) : rows.length === 0 ? (
         <Card>
           <p className="text-sm text-muted">No notifications yet.</p>
         </Card>
@@ -116,7 +117,7 @@ export default function NotificationsPage() {
           ))}
         </ul>
       )}
-    </AppShell>
+    </>
   );
 }
 

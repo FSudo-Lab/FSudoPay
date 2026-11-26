@@ -1,5 +1,18 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 
+export type PageArt =
+  | "profile"
+  | "payroll"
+  | "salary"
+  | "people"
+  | "leave"
+  | "reports"
+  | "notifications"
+  | "settings"
+  | "schedule"
+  | "requests"
+  | "dashboard";
+
 type Variant = "primary" | "outline" | "ghost" | "danger";
 
 const VARIANTS: Record<Variant, string> = {
@@ -19,6 +32,15 @@ export function Button({
       {...props}
       className={`inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 disabled:cursor-not-allowed disabled:opacity-50 ${VARIANTS[variant]} ${className}`}
     />
+  );
+}
+
+export function LoadingState({ label = "Loading" }: { label?: string }) {
+  return (
+    <div className="flex min-h-64 flex-col items-center justify-center gap-3 text-sm font-medium text-muted" role="status">
+      <span className="size-8 animate-spin rounded-full border-2 border-violet/20 border-t-violet" aria-hidden />
+      {label}
+    </div>
   );
 }
 
@@ -60,6 +82,148 @@ export function StatusBadge({ paid }: { paid: boolean }) {
       <span className={`size-1.5 rounded-full ${paid ? "bg-emerald-500" : "bg-amber-500"}`} />
       {paid ? "Paid" : "Unpaid"}
     </span>
+  );
+}
+
+export function PageBanner({
+  title,
+  subtitle,
+  art,
+  children,
+}: {
+  title: string;
+  subtitle: string;
+  art: PageArt;
+  children?: ReactNode;
+}) {
+  return (
+    <section className="relative mb-8 overflow-hidden rounded-3xl border border-violet/10 bg-linear-to-r from-violet/15 via-lilac/40 to-white">
+      <span className="absolute top-4 bottom-4 left-0 w-1 rounded-r-full bg-violet" aria-hidden />
+      <svg className="pointer-events-none absolute inset-y-0 right-0 h-full w-2/3 text-violet/15" viewBox="0 0 480 160" preserveAspectRatio="none" aria-hidden>
+        <path fill="currentColor" d="M80 160c40-50 80-50 140-20s90 10 150-30 90-20 110 10v40H80z" />
+        <path fill="currentColor" opacity="0.7" d="M140 160c50-70 120-60 180-20s80 10 160-40v60H140z" />
+      </svg>
+      <div className="relative flex items-center justify-between gap-4 px-6 py-6 sm:px-8">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold tracking-tight text-heading sm:text-3xl">{title}</h1>
+          <p className="mt-1 max-w-xl text-sm text-muted">{subtitle}</p>
+          {children ? <div className="mt-4 flex flex-wrap items-center gap-3">{children}</div> : null}
+        </div>
+        <BannerArt art={art} />
+      </div>
+    </section>
+  );
+}
+
+function BannerArt({ art }: { art: PageArt }) {
+  return (
+    <svg className="hidden h-28 w-44 shrink-0 sm:block" viewBox="0 0 176 112" aria-hidden>
+      <Sparkle x={18} y={22} />
+      <Sparkle x={150} y={86} small />
+      {art === "payroll" || art === "salary" ? <MoneyArt /> : null}
+      {art === "profile" ? <ProfileArt /> : null}
+      {art === "people" ? <PeopleArt /> : null}
+      {art === "leave" || art === "schedule" ? <CalendarArt /> : null}
+      {art === "reports" || art === "requests" ? <PaperArt /> : null}
+      {art === "notifications" ? <BellArt /> : null}
+      {art === "settings" ? <GearArt /> : null}
+      {art === "dashboard" ? <ChartArt /> : null}
+    </svg>
+  );
+}
+
+function Sparkle({ x, y, small = false }: { x: number; y: number; small?: boolean }) {
+  const s = small ? 5 : 8;
+  return <path fill="#c13ad1" d={`M${x} ${y - s}l${s / 4} ${s * 0.7}h${s * 0.75}l-${s * 0.6} ${s * 0.45}l${s * 0.22} ${s * 0.75}l-${s * 0.62}-${s * 0.45}l-${s * 0.62} ${s * 0.45}l${s * 0.22}-${s * 0.75}l-${s * 0.6}-${s * 0.45}h${s * 0.75}z`} />;
+}
+
+function ProfileArt() {
+  return (
+    <g>
+      <rect x="38" y="18" width="78" height="58" rx="12" fill="#fff" stroke="#8b25cf" strokeWidth="2" transform="rotate(-8 77 47)" />
+      <circle cx="62" cy="40" r="9" fill="#f0b7ff" transform="rotate(-8 77 47)" />
+      <path d="M48 62c4-8 10-12 14-12s10 4 14 12" fill="none" stroke="#8b25cf" strokeWidth="2" transform="rotate(-8 77 47)" />
+      <rect x="84" y="32" width="22" height="4" rx="2" fill="#e4d4ff" transform="rotate(-8 77 47)" />
+      <rect x="84" y="42" width="16" height="4" rx="2" fill="#e4d4ff" transform="rotate(-8 77 47)" />
+      <circle cx="112" cy="72" r="16" fill="#8b25cf" />
+      <circle cx="112" cy="72" r="6" fill="none" stroke="#fff" strokeWidth="2" />
+      <path d="M112 60v4M112 80v4M100 72h4M120 72h4M103.5 63.5l2.8 2.8M117.7 77.7l2.8 2.8M103.5 80.5l2.8-2.8M117.7 66.3l2.8-2.8" stroke="#fff" strokeWidth="2" />
+    </g>
+  );
+}
+
+function MoneyArt() {
+  return (
+    <g>
+      <rect x="34" y="28" width="86" height="52" rx="10" fill="#fff" stroke="#8b25cf" strokeWidth="2" transform="rotate(-8 77 54)" />
+      <circle cx="77" cy="54" r="12" fill="#f0b7ff" transform="rotate(-8 77 54)" />
+      <path d="M77 46v16M73 50h6a4 4 0 0 1 0 8h-6" fill="none" stroke="#8b25cf" strokeWidth="2" transform="rotate(-8 77 54)" />
+      <circle cx="118" cy="74" r="16" fill="#c13ad1" />
+      <circle cx="118" cy="74" r="10" fill="none" stroke="#fff" strokeWidth="2" />
+      <circle cx="128" cy="40" r="10" fill="#8b25cf" />
+    </g>
+  );
+}
+
+function PeopleArt() {
+  return (
+    <g>
+      <circle cx="58" cy="40" r="14" fill="#f0b7ff" />
+      <path d="M36 78c6-16 16-22 22-22s16 6 22 22" fill="#8b25cf" />
+      <circle cx="104" cy="46" r="12" fill="#e4d4ff" />
+      <path d="M86 80c5-14 13-18 18-18s13 4 18 18" fill="#c13ad1" />
+    </g>
+  );
+}
+
+function CalendarArt() {
+  return (
+    <g transform="rotate(-8 88 56)">
+      <rect x="48" y="28" width="72" height="62" rx="12" fill="#fff" stroke="#8b25cf" strokeWidth="2" />
+      <path d="M48 46h72" stroke="#8b25cf" strokeWidth="2" />
+      <path d="M68 22v12M100 22v12" stroke="#c13ad1" strokeWidth="3" strokeLinecap="round" />
+      <circle cx="68" cy="64" r="4" fill="#8b25cf" />
+      <circle cx="84" cy="64" r="4" fill="#f0b7ff" />
+      <circle cx="100" cy="64" r="4" fill="#c13ad1" />
+    </g>
+  );
+}
+
+function PaperArt() {
+  return (
+    <g transform="rotate(-8 88 56)">
+      <rect x="50" y="20" width="64" height="76" rx="10" fill="#fff" stroke="#8b25cf" strokeWidth="2" />
+      <path d="M66 40h32M66 52h32M66 64h20" stroke="#c13ad1" strokeWidth="3" strokeLinecap="round" />
+    </g>
+  );
+}
+
+function BellArt() {
+  return (
+    <g>
+      <path d="M88 24a28 28 0 0 0-28 28v16l-8 10h72l-8-10V52a28 28 0 0 0-28-28z" fill="#fff" stroke="#8b25cf" strokeWidth="2" />
+      <circle cx="88" cy="86" r="6" fill="#c13ad1" />
+      <circle cx="112" cy="30" r="8" fill="#8b25cf" />
+    </g>
+  );
+}
+
+function GearArt() {
+  return (
+    <g>
+      <circle cx="88" cy="56" r="18" fill="#fff" stroke="#8b25cf" strokeWidth="8" strokeDasharray="8 7" />
+      <circle cx="88" cy="56" r="8" fill="#c13ad1" />
+    </g>
+  );
+}
+
+function ChartArt() {
+  return (
+    <g>
+      <rect x="36" y="58" width="22" height="32" rx="6" fill="#c13ad1" />
+      <rect x="68" y="36" width="22" height="54" rx="6" fill="#8b25cf" />
+      <rect x="100" y="48" width="22" height="42" rx="6" fill="#f0b7ff" />
+    </g>
   );
 }
 

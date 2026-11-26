@@ -2,8 +2,7 @@
 
 import { ChevronDown, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, ErrorNote, PageTitle } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
 import { api, ApiError, notifyNotificationsChanged, type Employee, type LeaveRecord } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 
@@ -24,6 +23,7 @@ export default function LeaveManagement() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!ready) return;
@@ -32,7 +32,8 @@ export default function LeaveManagement() {
         setLeaves(rows);
         setEmployees(people);
       })
-      .catch((e: ApiError) => setError(e.message));
+      .catch((e: ApiError) => setError(e.message))
+      .finally(() => setLoading(false));
   }, [ready]);
 
   const visible = useMemo(() => {
@@ -79,13 +80,12 @@ export default function LeaveManagement() {
 
   const person = employees.find((employee) => employee.id === selected?.employee_id);
 
-  if (!ready) return <FullPageLoading />;
-
   return (
-    <AppShell>
-      <PageTitle center title="Leave management" />
+    <>
+      <PageBanner art="leave" title="Leave management" subtitle="Review each request, then approve or reject it." />
       <div className="space-y-6">
         {error && !selected && <ErrorNote message={error} />}
+        {loading ? <LoadingState /> : <>
         {notice && (
           <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
             {notice}
@@ -122,8 +122,8 @@ export default function LeaveManagement() {
                     <th className="px-6 py-4">Employee</th>
                     <th className="px-4 py-4">Type</th>
                     <th className="px-4 py-4">Dates</th>
-                    <th className="px-4 py-4 text-right">Days</th>
-                    <th className="px-4 py-4">Status</th>
+                    <th className="py-4 pl-4 pr-14 text-right">Days</th>
+                    <th className="py-4 pl-14 pr-4">Status</th>
                     <th className="px-6 py-4 text-center">Action</th>
                   </tr>
                 </thead>
@@ -135,8 +135,8 @@ export default function LeaveManagement() {
                       <td className="px-4 py-4 text-heading">
                         {formatLeaveDate(row.start_date)} – {formatLeaveDate(row.end_date)}
                       </td>
-                      <td className="px-4 py-4 text-right font-semibold text-heading tabular-nums">{leaveDays(row.start_date, row.end_date)}</td>
-                      <td className="px-4 py-4">
+                      <td className="py-4 pl-4 pr-14 text-right font-semibold text-heading tabular-nums">{leaveDays(row.start_date, row.end_date)}</td>
+                      <td className="py-4 pl-14 pr-4">
                         <StatusPill status={row.status} />
                       </td>
                       <td className="px-6 py-4 text-center">
@@ -151,6 +151,7 @@ export default function LeaveManagement() {
             </div>
           )}
         </Card>
+        </>}
       </div>
 
       {selected && (
@@ -226,7 +227,7 @@ export default function LeaveManagement() {
           </div>
         </div>
       )}
-    </AppShell>
+    </>
   );
 }
 

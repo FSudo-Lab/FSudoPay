@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Card, ErrorNote, StatCard } from "@/components/ui";
+import { Card, ErrorNote, LoadingState, PageBanner, StatCard } from "@/components/ui";
 import { api, ApiError, type Employee, type PayrollSummary } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatPeso } from "@/lib/format";
@@ -16,20 +15,22 @@ export default function HrDashboard() {
   const [hourlyRate, setHourlyRate] = useState<number | null>(null);
   const [holidayCount, setHolidayCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!ready) return;
-    Promise.all([api.employees(), api.settings(), api.months()])
-      .then(async ([rows, settings, months]) => {
+    setLoading(true);
+    const summaryPromise = api.months().then((months) => (months[0] ? api.payroll(months[0]) : null));
+    Promise.all([api.employees(), api.settings(), summaryPromise])
+      .then(([rows, settings, summary]) => {
         setEmployees(rows);
         setHourlyRate(settings.ot_hourly_rate);
         setHolidayCount(settings.holidays.length);
-        if (months[0]) setSummary(await api.payroll(months[0]));
+        setSummary(summary);
       })
-      .catch((e: ApiError) => setError(e.message));
+      .catch((e: ApiError) => setError(e.message))
+      .finally(() => setLoading(false));
   }, [ready]);
-
-  if (!ready) return <FullPageLoading />;
 
   const jobs = new Map<string, number>();
   for (const employee of employees) {
@@ -43,19 +44,14 @@ export default function HrDashboard() {
   const holidayDays = summary?.rows.reduce((total, row) => total + row.holiday_days, 0) ?? 0;
 
   return (
-    <AppShell>
-      <div className="mb-8 grid items-start gap-3 sm:grid-cols-[1fr_auto_1fr]">
-        <div>
-          <p className="text-lg font-medium text-violet">
-            {greeting}
-            {user?.name ? `, ${user.name}` : ""}
-          </p>
-          <p className="mt-1 text-2xl font-semibold tracking-tight text-heading tabular-nums">{formatManilaClock(now)}</p>
-          <p className="mt-1 text-sm text-muted">{formatToday(now)}</p>
-        </div>
-        <h1 className="text-center text-3xl font-semibold tracking-tight text-heading sm:pt-1">Dashboard</h1>
-        <div className="hidden sm:block" aria-hidden="true" />
-      </div>
+    <>
+      <PageBanner
+        art="dashboard"
+        title="Dashboard"
+        subtitle={`${greeting}${user?.name ? `, ${user.name}` : ""}. ${formatToday(now)}`}
+      >
+        <p className="text-2xl font-semibold tracking-tight text-heading tabular-nums">{formatManilaClock(now)}</p>
+      </PageBanner>
 
       {error && (
         <div className="mb-6">
@@ -63,7 +59,7 @@ export default function HrDashboard() {
         </div>
       )}
 
-      <div className="space-y-6">
+      {loading ? <LoadingState /> : <div className="space-y-6">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard accent label="Employees" value={employees.length} hint={`${jobRows.length} jobs`} />
           <StatCard
@@ -133,8 +129,8 @@ export default function HrDashboard() {
             </ul>
           )}
         </Card>
-      </div>
-    </AppShell>
+      </div>}
+    </>
   );
 }
 

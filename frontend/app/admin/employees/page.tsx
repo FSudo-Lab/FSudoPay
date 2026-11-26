@@ -1,10 +1,9 @@
 "use client";
 
-import { CalendarDays, ChevronDown, Eye, EyeOff, Search, Trash2, UserRound, Wallet, X } from "lucide-react";
+import { CalendarDays, ChevronDown, Eye, EyeOff, Mail, MapPin, Phone, Search, Trash2, UserRound, Wallet, X } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { YearMonthSelect } from "@/components/month-select";
-import { Button, Card, ErrorNote, PageTitle } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
 import { api, ApiError, notifyNotificationsChanged, type Employee, type PayrollDetail, type PayrollRow, type PayrollSummary } from "@/lib/api";
 import { useAuth, useRequireRole } from "@/lib/auth";
 import { addSessionRequest, findSessionRequest, requestLengthLabel } from "@/lib/session-requests";
@@ -43,7 +42,17 @@ export default function ManageEmployees() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pendingRemove, setPendingRemove] = useState<Employee | null>(null);
+  const [pendingAdd, setPendingAdd] = useState<{
+    name: string;
+    email: string;
+    position: string;
+    perDayFee: number;
+    password: string;
+    workDays: number[];
+  } | null>(null);
+  const [adding, setAdding] = useState(false);
   const [profileId, setProfileId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!notice) return;
@@ -51,17 +60,54 @@ export default function ManageEmployees() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  useEffect(() => {
+    if (!profileId) return;
+    const scrollY = window.scrollY;
+    const body = document.body;
+    const previous = {
+      position: body.style.position,
+      top: body.style.top,
+      left: body.style.left,
+      right: body.style.right,
+      width: body.style.width,
+      overflow: body.style.overflow,
+    };
+    body.style.position = "fixed";
+    body.style.top = `-${scrollY}px`;
+    body.style.left = "0";
+    body.style.right = "0";
+    body.style.width = "100%";
+    body.style.overflow = "hidden";
+    return () => {
+      body.style.position = previous.position;
+      body.style.top = previous.top;
+      body.style.left = previous.left;
+      body.style.right = previous.right;
+      body.style.width = previous.width;
+      body.style.overflow = previous.overflow;
+      window.scrollTo(0, scrollY);
+    };
+  }, [profileId]);
+
   const jobs = useMemo(
     () => [...new Set(employees.map((employee) => employee.position))].sort((a, b) => a.localeCompare(b)),
     [employees],
   );
   useEffect(() => {
     if (!ready) return;
-    Promise.all([api.employees(), api.months()])
-      .then(async ([rows, months]) => {
-        setEmployees(rows);
+    api
+      .employees()
+      .then(setEmployees)
+      .catch((e: ApiError) => setError(e.message))
+      .finally(() => setLoading(false));
+    api
+      .months()
+      .then((months) => {
         setAvailableMonths(months);
-        if (months[0]) setPayroll(await api.payroll(months[0]));
+        return months[0] ? api.payroll(months[0]) : null;
+      })
+      .then((summary) => {
+        if (summary) setPayroll(summary);
       })
       .catch((e: ApiError) => setError(e.message));
   }, [ready]);
@@ -102,14 +148,29 @@ export default function ManageEmployees() {
       setError("Choose at least one work day.");
       return;
     }
+    setError(null);
+    setPendingAdd({
+      name: name.trim(),
+      email: email.trim(),
+      position: jobTitle,
+      perDayFee,
+      password,
+      workDays: [...addDays],
+    });
+  }
+
+  async function confirmAdd() {
+    if (!pendingAdd) return;
+    setAdding(true);
+    setNotice(null);
     try {
       const created = await api.addEmployee({
-        name: name.trim(),
-        position: jobTitle,
-        per_day_fee: perDayFee,
-        email: email.trim(),
-        password,
-        work_days: addDays,
+        name: pendingAdd.name,
+        position: pendingAdd.position,
+        per_day_fee: pendingAdd.perDayFee,
+        email: pendingAdd.email,
+        password: pendingAdd.password,
+        work_days: pendingAdd.workDays,
       });
       setEmployees((current) => [...current, created]);
       setName("");
@@ -122,8 +183,12 @@ export default function ManageEmployees() {
       setError(null);
       setNotice(`${created.name} was added. They can sign in with the email and password you entered.`);
       notifyNotificationsChanged();
+      setPendingAdd(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not add employee.");
+      setPendingAdd(null);
+    } finally {
+      setAdding(false);
     }
   }
 
@@ -163,14 +228,13 @@ export default function ManageEmployees() {
     setPayroll(await api.payroll(payroll.month));
   }
 
-  if (!ready) return <FullPageLoading />;
-
   return (
-    <AppShell>
-      <PageTitle center title="Employees" />
+    <>
+      <PageBanner art="people" title="Employees" subtitle="Add people, update their details, and review attendance." />
 
       <div className="space-y-6">
         {error && <ErrorNote message={error} />}
+        {loading ? <LoadingState /> : <>
 
         <Card>
           <h2 className="text-lg font-semibold text-heading">Add employee</h2>
@@ -354,14 +418,16 @@ export default function ManageEmployees() {
             </div>
           )}
         </Card>
+        </>}
       </div>
 
       {profile && (
         <div
-          className="fixed inset-y-0 right-0 left-0 z-30 overflow-y-auto bg-navy/40 px-4 py-8 max-lg:pt-24 lg:left-64"
+          className="fixed inset-0 z-50 overflow-y-auto bg-navy/40 px-4 py-8"
           onClick={closeProfile}
         >
-          <div className="mx-auto w-full max-w-2xl space-y-4" onClick={(event) => event.stopPropagation()}>
+          <div className="mx-auto flex min-h-full w-full max-w-2xl items-center">
+          <div className="w-full space-y-4" onClick={(event) => event.stopPropagation()}>
             {error && <ErrorNote message={error} />}
             <ProfilePanel
               employee={profile}
@@ -375,6 +441,7 @@ export default function ManageEmployees() {
               onError={setError}
             />
           </div>
+          </div>
         </div>
       )}
 
@@ -383,6 +450,51 @@ export default function ManageEmployees() {
           <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700 shadow-lg">
             {notice}
           </p>
+        </div>
+      )}
+
+      {pendingAdd && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6" onClick={() => !adding && setPendingAdd(null)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-title"
+            className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <p id="add-title" className="text-lg font-semibold text-heading">Add this employee?</p>
+            <p className="mt-2 text-sm text-muted">Check the details before creating their login.</p>
+            <dl className="mt-4 space-y-3 text-sm">
+              <div>
+                <dt className="text-muted">Full name</dt>
+                <dd className="mt-0.5 font-medium text-heading">{pendingAdd.name}</dd>
+              </div>
+              <div>
+                <dt className="text-muted">Email</dt>
+                <dd className="mt-0.5 font-medium text-heading">{pendingAdd.email}</dd>
+              </div>
+              <div>
+                <dt className="text-muted">Position</dt>
+                <dd className="mt-0.5 font-medium text-heading">{pendingAdd.position}</dd>
+              </div>
+              <div>
+                <dt className="text-muted">Per day</dt>
+                <dd className="mt-0.5 font-medium text-heading">{formatPeso(pendingAdd.perDayFee)}</dd>
+              </div>
+              <div>
+                <dt className="text-muted">Work days</dt>
+                <dd className="mt-0.5 font-medium text-heading">{formatWorkWeek(pendingAdd.workDays)}</dd>
+              </div>
+            </dl>
+            <div className="mt-6 flex justify-end gap-2">
+              <Button variant="outline" disabled={adding} onClick={() => setPendingAdd(null)}>
+                Cancel
+              </Button>
+              <Button disabled={adding} onClick={confirmAdd}>
+                {adding ? "Adding…" : "Confirm"}
+              </Button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -418,7 +530,7 @@ export default function ManageEmployees() {
           </div>
         </div>
       )}
-    </AppShell>
+    </>
   );
 }
 
@@ -588,25 +700,23 @@ function ProfilePanel({
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="profile-title">
     <Card>
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <Avatar name={employee.name} createdAt={employee.created_at} />
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 id="profile-title" className="truncate text-lg font-semibold text-heading">
-                  {employee.name}
-                </h2>
-                <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">Active</span>
-              </div>
-              <p className="text-sm text-muted">{employee.position}</p>
-            </div>
-          </div>
-          <button type="button" className="rounded-full p-1 text-muted hover:text-violet" aria-label="Close profile" onClick={onClose}>
+        <div className="relative">
+          <button type="button" className="absolute top-0 right-0 rounded-full p-1 text-muted hover:text-violet" aria-label="Close profile" onClick={onClose}>
             <X className="size-5" />
           </button>
+          <div className="flex flex-col items-center px-8 text-center">
+            <Avatar name={employee.name} createdAt={employee.created_at} large />
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <h2 id="profile-title" className="text-lg font-semibold text-heading">
+                {employee.name}
+              </h2>
+              <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">Active</span>
+            </div>
+            <p className="text-sm text-muted">{employee.position}</p>
+          </div>
         </div>
 
-        <div className="mt-6 grid max-w-xl grid-cols-3 gap-1 rounded-2xl bg-paper p-1 max-[400px]:[&_svg]:hidden sm:flex sm:gap-2" role="tablist">
+        <div className="mx-auto mt-6 flex w-fit max-w-full gap-1 rounded-2xl bg-paper p-1 max-[400px]:[&_svg]:hidden" role="tablist">
           <TabButton current={tab} value="profile" icon={<UserRound className="size-4" />} label="Profile" onClick={setTab} />
           <TabButton current={tab} value="attendance" icon={<CalendarDays className="size-4" />} label="Attendance" onClick={setTab} />
           <TabButton current={tab} value="payroll" icon={<Wallet className="size-4" />} label="Payroll" onClick={setTab} />
@@ -617,8 +727,9 @@ function ProfilePanel({
             <section>
               <h3 className="text-sm font-semibold text-heading">Personal information</h3>
               <div className="mt-3 space-y-4">
-                <DetailText label="Full name" value={employee.name} />
-                <DetailText label="Email" value={employee.email || "No login yet"} />
+                <DetailText label="Email" icon={<Mail className="size-4" />} value={employee.email || "No login yet"} />
+                <DetailText label="Contact number" icon={<Phone className="size-4" />} value={employee.phone || "—"} />
+                <DetailText label="Address" icon={<MapPin className="size-4" />} value={employee.location || "—"} />
               </div>
             </section>
             <section>
@@ -656,7 +767,7 @@ function ProfilePanel({
                   </Button>
                 </>
               ) : (
-                <Button variant="outline" onClick={() => setEditing(true)}>
+                <Button onClick={() => setEditing(true)}>
                   Edit profile
                 </Button>
               )}
@@ -969,7 +1080,17 @@ function formatJoined(iso: string) {
   return parsed.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
 }
 
-function DetailText({ label, value }: { label: string; value: string }) {
+function DetailText({ label, value, icon }: { label: string; value: string; icon?: ReactNode }) {
+  if (icon) {
+    return (
+      <div className="flex items-center gap-3">
+        <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-violet/10 text-violet" title={label} aria-label={label}>
+          {icon}
+        </span>
+        <p className="text-sm font-medium text-heading">{value}</p>
+      </div>
+    );
+  }
   return (
     <div>
       <p className="text-sm text-muted">{label}</p>
@@ -1026,15 +1147,19 @@ function isNewHire(createdAt: string | undefined) {
   return new Date() < threeMonthsLater;
 }
 
-function Avatar({ name, createdAt }: { name: string; createdAt?: string }) {
+function Avatar({ name, createdAt, large = false }: { name: string; createdAt?: string; large?: boolean }) {
   return (
-    <span className="relative grid size-10 shrink-0 place-items-center">
+    <span className={`relative grid shrink-0 place-items-center ${large ? "size-24" : "size-10"}`}>
       {isNewHire(createdAt) && (
         <span className="absolute -top-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-violet px-1.5 text-[9px] leading-4 font-bold tracking-wide text-white uppercase">
           New
         </span>
       )}
-      <span className="grid size-10 place-items-center rounded-full bg-violet/15 text-sm font-semibold text-violet">
+      <span
+        className={`grid place-items-center rounded-full bg-violet/15 font-semibold text-violet ${
+          large ? "size-24 text-3xl" : "size-10 text-sm"
+        }`}
+      >
         {name.trim().charAt(0).toUpperCase() || "?"}
       </span>
     </span>

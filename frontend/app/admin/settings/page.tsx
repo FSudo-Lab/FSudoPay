@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, ErrorNote, PageTitle } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 
@@ -12,13 +11,15 @@ export default function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!ready) return;
     api
       .settings()
       .then((settings) => setCompanyName(settings.company_name))
-      .catch((e: ApiError) => setError(e.message));
+      .catch((e: ApiError) => setError(e.message))
+      .finally(() => setLoading(false));
   }, [ready]);
 
   async function save(event: FormEvent) {
@@ -43,12 +44,10 @@ export default function SettingsPage() {
     }
   }
 
-  if (!ready) return <FullPageLoading />;
-
   return (
-    <AppShell>
-      <PageTitle center title="Settings" />
-      <div className="space-y-6">
+    <>
+      <PageBanner art="settings" title="Settings" subtitle="Company name, overtime pay, and holidays." />
+      {loading ? <LoadingState /> : <div className="space-y-6">
         {error && <ErrorNote message={error} />}
         {notice && (
           <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
@@ -89,7 +88,7 @@ export default function SettingsPage() {
             </div>
           </dl>
         </Card>
-      </div>
-    </AppShell>
+      </div>}
+    </>
   );
 }

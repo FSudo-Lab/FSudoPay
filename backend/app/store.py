@@ -206,9 +206,11 @@ def find_user_by_id(user_id: str) -> dict | None:
 
 # ---- employees -----------------------------------------------------------
 def _public_employee(emp: dict) -> dict:
-    email = next((user["email"] for user in _state["users"] if user.get("employee_id") == emp["id"]), "")
+    user = next((row for row in _state["users"] if row.get("employee_id") == emp["id"]), None)
     viewed = deepcopy(emp)
-    viewed["email"] = email
+    viewed["email"] = user["email"] if user else ""
+    viewed["location"] = str(user.get("location") or "") if user else ""
+    viewed["phone"] = str(user.get("phone") or "") if user else ""
     return viewed
 
 
@@ -360,6 +362,29 @@ def available_months() -> list[str]:
     with _lock:
         months = {_month_key(day) for days in _state["attendance"].values() for day in days}
         return sorted(months, reverse=True)
+
+
+def month_context(month: str) -> dict:
+    """Attendance, pay flags, and rates for one month, loaded together."""
+    if (cloud := _cloud()) is not None:
+        return cloud.month_context(month)
+    with _lock:
+        days = {
+            employee_id: sorted(day for day in dates if _month_key(day) == month)
+            for employee_id, dates in _state["attendance"].items()
+        }
+        paid = {
+            employee_id: flag
+            for (employee_id, paid_month), flag in _state["payments"].items()
+            if paid_month == month
+        }
+        return {
+            "days": days,
+            "paid": paid,
+            "holidays": set(_state["settings"]["holidays"]),
+            "hourly": float(_state["settings"]["ot_hourly_rate"]),
+            "holiday_rate": 2.0,
+        }
 
 
 # ---- payment status ------------------------------------------------------

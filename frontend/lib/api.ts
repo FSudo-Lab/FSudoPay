@@ -51,6 +51,8 @@ export interface Employee {
   position: string;
   department: string;
   email: string;
+  location?: string;
+  phone?: string;
   per_day_fee: number;
   work_days: number[];
   created_at: string;

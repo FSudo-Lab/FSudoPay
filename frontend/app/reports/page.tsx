@@ -1,7 +1,7 @@
 "use client";
 
 import { Download } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { Button, Card, ErrorNote, PageTitle, StatCard, StatusBadge } from "@/components/ui";
 import { api, ApiError, type PayrollDetail } from "@/lib/api";
@@ -171,7 +171,6 @@ export default function ReportsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
-  const printRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!ready) return;
@@ -206,91 +205,78 @@ export default function ReportsPage() {
   const totalPages = Math.max(1, Math.ceil(yearData.length / PAGE_SIZE));
   const paged = yearData.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
-  function handleDownload() {
-    window.print();
+  async function handleDownload() {
+    const { default: jsPDF } = await import("jspdf");
+    const { default: autoTable } = await import("jspdf-autotable");
+    const year = annual?.year ?? new Date().getFullYear();
+    const doc = new jsPDF();
+
+    doc.setFontSize(18);
+    doc.setFont("helvetica", "bold");
+    doc.text("Salary Report", 14, 20);
+    doc.setFontSize(10);
+    doc.setFont("helvetica", "normal");
+    doc.setTextColor(107, 114, 128);
+    doc.text(
+      `${year} Year-to-Date — Generated ${new Date().toLocaleDateString("en-PH", { dateStyle: "long" })}`,
+      14,
+      28,
+    );
+
+    if (annual) {
+      const stats = [
+        ["Year-to-Date", formatPeso(annual.ytd)],
+        ["Monthly Average", formatPeso(annual.avg)],
+        ["Projected Annual", formatPeso(annual.projected)],
+      ];
+      doc.setFontSize(9);
+      doc.setTextColor(107, 114, 128);
+      stats.forEach(([label, value], i) => {
+        const x = 14 + i * 62;
+        doc.text(label.toUpperCase(), x, 40);
+        doc.setFontSize(12);
+        doc.setFont("helvetica", "bold");
+        doc.setTextColor(26, 26, 46);
+        doc.text(value, x, 48);
+        doc.setFontSize(9);
+        doc.setFont("helvetica", "normal");
+        doc.setTextColor(107, 114, 128);
+      });
+    }
+
+    doc.setTextColor(0, 0, 0);
+    autoTable(doc, {
+      startY: 58,
+      head: [["Month", "Regular", "OT", "Days", "Total Salary", "Status"]],
+      body: yearData.map((r) => [
+        formatMonth(r.month),
+        `${r.regular_days}d`,
+        `${r.ot_days}d`,
+        r.days_worked,
+        formatPeso(r.total_salary),
+        r.paid ? "Paid" : "Unpaid",
+      ]),
+      foot: annual
+        ? [["Year Total", "", "", "", formatPeso(annual.ytd), ""]]
+        : undefined,
+      headStyles: { fillColor: [26, 32, 74], textColor: 255, fontSize: 9 },
+      footStyles: { fillColor: [240, 242, 255], textColor: [26, 32, 74], fontStyle: "bold" },
+      columnStyles: {
+        1: { halign: "right" },
+        2: { halign: "right" },
+        3: { halign: "right" },
+        4: { halign: "right" },
+        5: { textColor: [5, 150, 105] },
+      },
+    });
+
+    doc.save(`salary-report-${year}.pdf`);
   }
 
   if (!ready || loading) return <FullPageLoading />;
 
   return (
-    <>
-      {/* Print-only styles */}
-      <style>{`
-        @media print {
-          body > * { display: none !important; }
-          #print-report { display: block !important; }
-          @page { margin: 1.5cm; size: A4; }
-          .print-page-break { page-break-after: always; }
-        }
-      `}</style>
-
-      {/* Hidden print area */}
-      <div id="print-report" style={{ display: "none" }} ref={printRef}>
-        <div style={{ fontFamily: "sans-serif", fontSize: "13px", color: "#1a1a2e" }}>
-          <h1 style={{ fontSize: "20px", fontWeight: 700, marginBottom: "4px" }}>Salary Report</h1>
-          <p style={{ color: "#6b7280", marginBottom: "24px" }}>
-            {annual?.year} Year-to-Date — Generated {new Date().toLocaleDateString("en-PH", { dateStyle: "long" })}
-          </p>
-          {annual && (
-            <div style={{ display: "flex", gap: "24px", marginBottom: "24px" }}>
-              <div style={{ border: "1px solid #e5e7eb", borderRadius: "8px", padding: "12px 16px", flex: 1 }}>
-                <p style={{ fontSize: "11px", color: "#6b7280", textTransform: "uppercase", letterSpacing: "0.1em" }}>Year-to-Date</p>
-                <p style={{ fontSize: "18px", fontWeight: 700, marginTop: "4px" }}>{formatPeso(annual.ytd)}</p>
-              </div>
-              <div style={{ border: "1px solid #e5e7eb", borderRadius: "8px", padding: "12px 16px", flex: 1 }}>
-                <p style={{ fontSize: "11px", color: "#6b7280", textTransform: "uppercase", letterSpacing: "0.1em" }}>Monthly Average</p>
-                <p style={{ fontSize: "18px", fontWeight: 700, marginTop: "4px" }}>{formatPeso(annual.avg)}</p>
-              </div>
-              <div style={{ border: "1px solid #e5e7eb", borderRadius: "8px", padding: "12px 16px", flex: 1 }}>
-                <p style={{ fontSize: "11px", color: "#6b7280", textTransform: "uppercase", letterSpacing: "0.1em" }}>Projected Annual</p>
-                <p style={{ fontSize: "18px", fontWeight: 700, marginTop: "4px" }}>{formatPeso(annual.projected)}</p>
-              </div>
-            </div>
-          )}
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
-            <thead>
-              <tr style={{ borderBottom: "2px solid #e5e7eb" }}>
-                <th style={{ textAlign: "left", paddingBottom: "8px", fontWeight: 600 }}>Month</th>
-                <th style={{ textAlign: "right", paddingBottom: "8px", fontWeight: 600 }}>Regular</th>
-                <th style={{ textAlign: "right", paddingBottom: "8px", fontWeight: 600 }}>OT</th>
-                <th style={{ textAlign: "right", paddingBottom: "8px", fontWeight: 600 }}>Days</th>
-                <th style={{ textAlign: "right", paddingBottom: "8px", fontWeight: 600 }}>Total</th>
-                <th style={{ textAlign: "left", paddingBottom: "8px", paddingLeft: "12px", fontWeight: 600 }}>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {yearData.map((r, i) => (
-                <tr key={r.month} style={{ borderBottom: "1px solid #f3f4f6", pageBreakInside: "avoid" }}>
-                  <td style={{ padding: "8px 0", fontWeight: 500 }}>{formatMonth(r.month)}</td>
-                  <td style={{ padding: "8px 0", textAlign: "right", color: "#6b7280" }}>{r.regular_days}d</td>
-                  <td style={{ padding: "8px 0", textAlign: "right", color: "#6b7280" }}>{r.ot_days}d</td>
-                  <td style={{ padding: "8px 0", textAlign: "right", color: "#6b7280" }}>{r.days_worked}</td>
-                  <td style={{ padding: "8px 0", textAlign: "right", fontWeight: 600 }}>{formatPeso(r.total_salary)}</td>
-                  <td style={{ padding: "8px 0", paddingLeft: "12px", color: r.paid ? "#059669" : "#d97706" }}>
-                    {r.paid ? "Paid" : "Unpaid"}
-                  </td>
-                  {/* Page break every 15 rows */}
-                  {(i + 1) % 15 === 0 && i < yearData.length - 1 && (
-                    <td colSpan={6} className="print-page-break" style={{ padding: 0, border: "none" }} />
-                  )}
-                </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr style={{ borderTop: "2px solid #e5e7eb" }}>
-                <td colSpan={4} style={{ padding: "10px 0", fontWeight: 700 }}>Year Total</td>
-                <td style={{ padding: "10px 0", textAlign: "right", fontWeight: 700 }}>
-                  {annual ? formatPeso(annual.ytd) : "—"}
-                </td>
-                <td />
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-      </div>
-
-      {/* Screen view */}
-      <AppShell>
+    <AppShell>
         <PageTitle eyebrow="Employee" title="Reports">
           <Button onClick={handleDownload}>
             <Download className="size-4" /> Download PDF
@@ -414,6 +400,5 @@ export default function ReportsPage() {
           </Card>
         )}
       </AppShell>
-    </>
   );
 }

@@ -8,6 +8,17 @@ export interface User {
   name: string;
   role: Role;
   employee_id: string | null;
+  position?: string;
+  location?: string;
+}
+
+export interface NotificationItem {
+  id: string;
+  title: string;
+  message: string;
+  kind: string;
+  created_at: string;
+  read: boolean;
 }
 
 export interface Employee {
@@ -147,4 +158,5 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
+  notifications: () => request<NotificationItem[]>("/notifications"),
 };

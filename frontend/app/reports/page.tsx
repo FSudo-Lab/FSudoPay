@@ -166,11 +166,13 @@ function SalaryBarChart({ data }: { data: PayrollDetail[] }) {
 // ── Main page ─────────────────────────────────────────────────────────────────
 export default function ReportsPage() {
   const { ready } = useRequireRole("employee");
-  const [months, setMonths] = useState<string[]>([]);
-  const [yearData, setYearData] = useState<PayrollDetail[]>([]);
+  const [months, setMonths] = useState<string[]>([]); // all months, newest-first
+  const [allData, setAllData] = useState<PayrollDetail[]>([]); // all loaded, oldest-first
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
+  const [fromMonth, setFromMonth] = useState<string>("");
+  const [toMonth, setToMonth] = useState<string>("");
 
   useEffect(() => {
     if (!ready) return;
@@ -178,16 +180,35 @@ export default function ReportsPage() {
       .months()
       .then((m) => {
         setMonths(m);
+        if (m.length === 0) { setLoading(false); return; }
+        // Default range: current year (or all months if none match current year)
         const year = new Date().getFullYear();
         const ym = m.filter((x) => x.startsWith(`${year}-`));
-        if (ym.length === 0) { setLoading(false); return; }
-        return Promise.all(ym.map((x) => api.mySalary(x))).then((rows) => {
-          setYearData([...rows].reverse());
+        const rangeMonths = ym.length > 0 ? ym : m;
+        setFromMonth(rangeMonths[rangeMonths.length - 1]); // oldest in range
+        setToMonth(rangeMonths[0]);                        // newest in range
+        // Load ALL months' data upfront
+        return Promise.all(m.map((x) => api.mySalary(x))).then((rows) => {
+          setAllData([...rows].reverse()); // oldest-first
           setLoading(false);
         });
       })
       .catch((e: ApiError) => { setError(e.message); setLoading(false); });
   }, [ready]);
+
+  // month options for selects — oldest-first for natural from→to ordering
+  const monthOptions = useMemo(() => [...months].reverse(), [months]);
+
+  // Apply from/to filter (always oldest ≤ newest regardless of user pick order)
+  const yearData = useMemo(() => {
+    if (!fromMonth || !toMonth) return allData;
+    const from = fromMonth <= toMonth ? fromMonth : toMonth;
+    const to   = fromMonth <= toMonth ? toMonth   : fromMonth;
+    return allData.filter((d) => d.month >= from && d.month <= to);
+  }, [allData, fromMonth, toMonth]);
+
+  // Reset to page 1 whenever the filter changes
+  useEffect(() => { setPage(1); }, [fromMonth, toMonth]);
 
   const annual = useMemo(() => {
     if (yearData.length === 0) return null;
@@ -197,9 +218,31 @@ export default function ReportsPage() {
       ytd,
       avg: Math.round(avg * 100) / 100,
       projected: Math.round(avg * 12 * 100) / 100,
-      year: new Date().getFullYear(),
+      from: fromMonth,
+      to: toMonth,
     };
-  }, [yearData]);
+  }, [yearData, fromMonth, toMonth]);
+
+  // Quick-filter helpers
+  function setThisYear() {
+    const year = new Date().getFullYear();
+    const ym = months.filter((x) => x.startsWith(`${year}-`));
+    if (ym.length === 0) return;
+    setFromMonth(ym[ym.length - 1]);
+    setToMonth(ym[0]);
+  }
+  function setLast6() {
+    const sorted = [...months].reverse(); // oldest-first
+    const slice = sorted.slice(Math.max(0, sorted.length - 6));
+    if (slice.length === 0) return;
+    setFromMonth(slice[0]);
+    setToMonth(slice[slice.length - 1]);
+  }
+  function setAllTime() {
+    if (months.length === 0) return;
+    setFromMonth(months[months.length - 1]); // oldest
+    setToMonth(months[0]);                   // newest
+  }
 
   // Pagination
   const totalPages = Math.max(1, Math.ceil(yearData.length / PAGE_SIZE));
@@ -208,10 +251,18 @@ export default function ReportsPage() {
   async function handleDownload() {
     const { default: jsPDF } = await import("jspdf");
     const { default: autoTable } = await import("jspdf-autotable");
-    const year = annual?.year ?? new Date().getFullYear();
     const doc = new jsPDF();
     // jsPDF's built-in Helvetica lacks the ₱ glyph — use PHP prefix instead
     const p = (val: number) => formatPeso(val).replace("₱", "PHP ");
+
+    const rangeLabel = fromMonth && toMonth
+      ? fromMonth === toMonth
+        ? formatMonth(fromMonth)
+        : `${formatMonth(fromMonth <= toMonth ? fromMonth : toMonth)} – ${formatMonth(fromMonth <= toMonth ? toMonth : fromMonth)}`
+      : "All Time";
+    const fileSlug = fromMonth && toMonth
+      ? `${fromMonth <= toMonth ? fromMonth : toMonth}_${fromMonth <= toMonth ? toMonth : fromMonth}`
+      : "all";
 
     doc.setFontSize(18);
     doc.setFont("helvetica", "bold");
@@ -221,7 +272,7 @@ export default function ReportsPage() {
     doc.setFont("helvetica", "normal");
     doc.setTextColor(107, 114, 128);
     doc.text(
-      `${year} Year-to-Date — Generated ${new Date().toLocaleDateString("en-PH", { dateStyle: "long" })}`,
+      `${rangeLabel} — Generated ${new Date().toLocaleDateString("en-PH", { dateStyle: "long" })}`,
       14,
       28,
     );
@@ -263,7 +314,7 @@ export default function ReportsPage() {
         r.paid ? "Paid" : "Unpaid",
       ]),
       foot: annual
-        ? [["Year Total", "", "", "", p(annual.ytd), ""]]
+        ? [["Total", "", "", "", p(annual.ytd), ""]]
         : undefined,
       headStyles: { fillColor: [26, 32, 74], textColor: 255, fontSize: 9 },
       footStyles: { fillColor: [240, 242, 255], textColor: [26, 32, 74], fontStyle: "bold" },
@@ -284,7 +335,7 @@ export default function ReportsPage() {
       },
     });
 
-    doc.save(`salary-report-${year}.pdf`);
+    doc.save(`salary-report-${fileSlug}.pdf`);
   }
 
   if (!ready || loading) return <FullPageLoading />;
@@ -303,9 +354,57 @@ export default function ReportsPage() {
           </div>
         )}
 
+        {/* Date range filter */}
+        {monthOptions.length > 0 && (
+          <Card className="mb-6">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-sm font-semibold text-heading">Date Range</span>
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-muted">From</label>
+                <select
+                  value={fromMonth}
+                  onChange={(e) => setFromMonth(e.target.value)}
+                  className="rounded-xl border border-line bg-white px-3 py-1.5 text-sm text-heading focus:border-violet focus:outline-none"
+                >
+                  {monthOptions.map((m) => (
+                    <option key={m} value={m}>{formatMonth(m)}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-muted">To</label>
+                <select
+                  value={toMonth}
+                  onChange={(e) => setToMonth(e.target.value)}
+                  className="rounded-xl border border-line bg-white px-3 py-1.5 text-sm text-heading focus:border-violet focus:outline-none"
+                >
+                  {monthOptions.map((m) => (
+                    <option key={m} value={m}>{formatMonth(m)}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex gap-2 sm:ml-auto">
+                {["This Year", "Last 6 Months", "All Time"].map((label, i) => {
+                  const fn = [setThisYear, setLast6, setAllTime][i];
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={fn}
+                      className="rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-muted transition hover:border-violet/40 hover:text-violet"
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </Card>
+        )}
+
         {annual && (
           <div className="grid gap-4 sm:grid-cols-3 mb-6">
-            <StatCard accent label="Year-to-date earned" value={formatPeso(annual.ytd)} hint={`${yearData.length} months of data`} />
+            <StatCard accent label="Total earned" value={formatPeso(annual.ytd)} hint={`${yearData.length} month${yearData.length !== 1 ? "s" : ""}`} />
             <StatCard label="Monthly average" value={formatPeso(annual.avg)} />
             <StatCard label="Projected annual" value={formatPeso(annual.projected)} hint="Based on monthly average" />
           </div>

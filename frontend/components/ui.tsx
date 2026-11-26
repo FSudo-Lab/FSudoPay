@@ -63,14 +63,37 @@ export function StatusBadge({ paid }: { paid: boolean }) {
   );
 }
 
-export function PageTitle({ eyebrow, title, children }: { eyebrow?: ReactNode; title: string; children?: ReactNode }) {
-  return (
-    <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-      <div>
-        {eyebrow && <p className="text-xs font-semibold uppercase tracking-[0.16em] text-violet">{eyebrow}</p>}
-        <h1 className={`text-3xl font-semibold tracking-tight text-heading ${eyebrow ? "mt-1" : ""}`}>{title}</h1>
+export function PageTitle({
+  eyebrow,
+  title,
+  children,
+  center = false,
+}: {
+  eyebrow?: ReactNode;
+  title: string;
+  children?: ReactNode;
+  center?: boolean;
+}) {
+  const heading = (
+    <div className={center ? "text-center" : undefined}>
+      {eyebrow && <p className="text-xs font-semibold uppercase tracking-[0.16em] text-violet">{eyebrow}</p>}
+      <h1 className={`text-3xl font-semibold tracking-tight text-heading ${eyebrow ? "mt-1" : ""}`}>{title}</h1>
+    </div>
+  );
+
+  if (!center) {
+    return (
+      <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+        {heading}
+        {children}
       </div>
-      {children}
+    );
+  }
+
+  return (
+    <div className="relative mb-8">
+      {heading}
+      {children ? <div className="mt-4 flex justify-center sm:absolute sm:top-0 sm:right-0 sm:mt-0">{children}</div> : null}
     </div>
   );
 }

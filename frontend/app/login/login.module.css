@@ -1,8 +1,10 @@
 /* Animations for the login / sign-up page only. Scoped to this page by CSS Modules. */
 
-/* One full payslip story lasts 9s; the page remounts the card to loop it. */
+/* One full payslip story lasts 9s. The card's own fade in/out loops in pure CSS (infinite),
+   so it can never get stuck invisible if the JS timer is late or throttled.
+   The page only replays the inner pieces (count-up, Unpaid -> Paid) on each loop. */
 .cycle {
-  animation: cycle 9s linear both;
+  animation: cycle 9s linear infinite both;
 }
 
 @keyframes cycle {
@@ -168,7 +170,6 @@
   }
 }
 
-/* Reduced motion: no movement, and the card shows its finished (paid) state. */
 /* Card entrance and wrong-password shake */
 @keyframes enter {
   from {
@@ -205,25 +206,64 @@
   animation: shake 0.45s ease-in-out;
 }
 
+/* Reduced motion: the story still plays, but with soft fades only. No sliding, bouncing,
+   floating, shaking or sweeping light. */
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fade-cycle {
+  0% {
+    opacity: 0;
+  }
+  5%,
+  93% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes unpaid-fade {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .enter,
-  .shake,
-  .cycle,
   .rise,
   .pop,
   .bar,
-  .unpaid,
-  .paid,
-  .ring,
-  .check,
+  .paid {
+    animation-name: fade;
+  }
+
+  .cycle {
+    animation-name: fade-cycle;
+  }
+
+  .unpaid {
+    animation-name: unpaid-fade;
+  }
+
+  .shake,
   .shimmer,
   .float {
     animation: none;
   }
 
-  .unpaid,
-  .ring,
-  .shimmer {
+  .shimmer,
+  .ring {
     opacity: 0;
   }
 }

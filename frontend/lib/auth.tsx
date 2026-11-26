@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, ApiError, tokenStore, type Role, type User } from "./api";
+import { clearProfilePhotos } from "./profile-photo";
+import { clearSessionRequests } from "./session-requests";
 
 interface AuthState {
   user: User | null;
@@ -14,7 +16,7 @@ interface AuthState {
 const AuthContext = createContext<AuthState | null>(null);
 
 export function homeFor(role: Role): string {
-  return role === "admin" ? "/admin" : "/dashboard";
+  return role === "admin" ? "/admin/dashboard" : "/dashboard";
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -47,6 +49,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOut = useCallback(() => {
+    clearProfilePhotos();
+    clearSessionRequests();
     tokenStore.clear();
     setUser(null);
   }, []);

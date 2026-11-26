@@ -3,7 +3,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import auth, store
-from ..schemas import PaidUpdate, PayrollDetail, PayrollSummary
+from ..schemas import PaidUpdate, PayrollDetail, PayrollEmployeeDetail, PayrollSummary, ReportOut
 from ..services import payroll as payroll_service
 
 router = APIRouter(tags=["payroll"])
@@ -42,6 +42,28 @@ def payroll_summary(
         "paid_count": sum(1 for r in rows if r["paid"]),
         "rows": rows,
     }
+
+
+@router.get("/payroll/{employee_id}", response_model=PayrollEmployeeDetail)
+def payroll_employee(
+    employee_id: str,
+    month: str | None = Query(default=None),
+    _: dict = Depends(auth.require_admin),
+) -> dict:
+    month = _valid_month(month)
+    employee = next((row for row in store.list_employees() if row["id"] == employee_id), None)
+    if employee is None:
+        raise HTTPException(404, "Employee not found")
+    row = payroll_service.compute_month(employee, month)
+    row["work_days"] = employee["work_days"]
+    row["department"] = employee.get("department", "")
+    row["email"] = employee.get("email", "")
+    return row
+
+
+@router.get("/reports", response_model=list[ReportOut])
+def reports(_: dict = Depends(auth.require_admin)) -> list[dict]:
+    return store.list_reports()
 
 
 @router.patch("/payroll/{employee_id}/{month}/paid")

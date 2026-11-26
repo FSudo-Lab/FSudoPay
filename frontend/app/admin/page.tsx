@@ -1,12 +1,13 @@
 "use client";
 
+import { X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, PageTitle, StatCard, StatusBadge } from "@/components/ui";
-import { api, ApiError, type PayrollSummary } from "@/lib/api";
+import { api, ApiError, type PayrollDetail, type PayrollSummary } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
-import { formatMonth, formatPeso } from "@/lib/format";
+import { formatMonth, formatPeso, formatWorkWeek } from "@/lib/format";
 
 export default function AdminPayroll() {
   const { ready } = useRequireRole("admin");
@@ -15,6 +16,8 @@ export default function AdminPayroll() {
   const [summary, setSummary] = useState<PayrollSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<PayrollDetail | null>(null);
 
   useEffect(() => {
     if (!ready) return;
@@ -40,6 +43,22 @@ export default function AdminPayroll() {
     if (ready && month) load(month);
   }, [ready, month, load]);
 
+  useEffect(() => {
+    if (!detailId || !month) return;
+    let ignore = false;
+    api
+      .payrollDetail(detailId, month)
+      .then((row) => {
+        if (!ignore) setDetail(row);
+      })
+      .catch((e: ApiError) => {
+        if (!ignore) setError(e.message);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [detailId, month]);
+
   async function togglePaid(employeeId: string, paid: boolean) {
     setBusyId(employeeId);
     try {
@@ -56,7 +75,7 @@ export default function AdminPayroll() {
 
   return (
     <AppShell>
-      <PageTitle title="Payroll">
+      <PageTitle center title="Payroll">
         {months.length > 0 && <YearMonthSelect months={months} value={month} onChange={setMonth} />}
       </PageTitle>
 
@@ -85,7 +104,7 @@ export default function AdminPayroll() {
                   <th className="px-4 py-4 text-right font-semibold">Per day</th>
                   <th className="px-4 py-4 text-right font-semibold">Salary</th>
                   <th className="px-4 py-4 font-semibold">Status</th>
-                  <th className="px-6 py-4 text-right font-semibold">Action</th>
+                  <th className="px-6 py-4 text-center font-semibold">Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -102,14 +121,19 @@ export default function AdminPayroll() {
                     <td className="px-4 py-4">
                       <StatusBadge paid={r.paid} />
                     </td>
-                    <td className="px-6 py-4 text-right">
-                      <Button
-                        variant={r.paid ? "ghost" : "primary"}
-                        disabled={busyId === r.employee_id}
-                        onClick={() => togglePaid(r.employee_id, !r.paid)}
-                      >
-                        {r.paid ? "Mark unpaid" : "Mark as paid"}
-                      </Button>
+                    <td className="px-6 py-4 text-center">
+                      <div className="flex flex-wrap justify-center gap-2">
+                        <Button variant="outline" onClick={() => { setDetail(null); setDetailId(r.employee_id); }}>
+                          View details
+                        </Button>
+                        <Button
+                          variant={r.paid ? "ghost" : "primary"}
+                          disabled={busyId === r.employee_id}
+                          onClick={() => togglePaid(r.employee_id, !r.paid)}
+                        >
+                          {r.paid ? "Mark unpaid" : "Mark as paid"}
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -118,6 +142,103 @@ export default function AdminPayroll() {
           </Card>
         </div>
       )}
+      {detailId && (
+        <PayrollDetailPanel
+          detail={detail}
+          onClose={() => {
+            setDetailId(null);
+            setDetail(null);
+          }}
+        />
+      )}
     </AppShell>
   );
+}
+
+function PayrollDetailPanel({ detail, onClose }: { detail: PayrollDetail | null; onClose: () => void }) {
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-navy/40" onClick={onClose}>
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="payroll-detail-title"
+        className="h-full w-full max-w-md overflow-y-auto bg-white p-6 shadow-xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 id="payroll-detail-title" className="text-lg font-semibold text-heading">
+              {detail?.name ?? "Payroll details"}
+            </h2>
+            {detail && <p className="text-sm text-muted">{detail.position}</p>}
+          </div>
+          <button type="button" className="rounded-full p-1 text-muted hover:text-violet" aria-label="Close details" onClick={onClose}>
+            <X className="size-5" />
+          </button>
+        </div>
+        {!detail ? (
+          <p className="mt-6 text-sm text-muted">Loading…</p>
+        ) : (
+          <div className="mt-6 space-y-6 text-sm">
+            <section>
+              <h3 className="font-semibold text-heading">Profile</h3>
+              <dl className="mt-3 space-y-2">
+                <DetailRow label="Department" value={detail.department || "—"} />
+                <DetailRow label="Email" value={detail.email || "No login yet"} />
+                <DetailRow label="Per day" value={formatPeso(detail.per_day_fee)} />
+                <DetailRow label="Work week" value={formatWorkWeek(detail.work_days)} />
+                <DetailRow label="Status" value={detail.paid ? "Paid" : "Unpaid"} />
+              </dl>
+            </section>
+            <section>
+              <h3 className="font-semibold text-heading">This month</h3>
+              <p className="mt-1 text-muted">{formatMonth(detail.month)}</p>
+              <dl className="mt-3 space-y-2">
+                <DetailRow label="Regular pay" value={formatPeso(detail.regular_pay)} />
+                <DetailRow label="Overtime pay" value={formatPeso(detail.ot_pay)} />
+                <DetailRow label="Holiday pay" value={formatPeso(detail.holiday_pay)} />
+                <DetailRow label="Total salary" value={formatPeso(detail.total_salary)} />
+              </dl>
+            </section>
+            <DateGroup title="Regular days" dates={detail.regular_dates} />
+            <DateGroup title="Overtime days" dates={detail.ot_dates} />
+            <DateGroup title="Holiday days" dates={detail.holiday_dates} />
+          </div>
+        )}
+      </aside>
+    </div>
+  );
+}
+
+function DetailRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-start justify-between gap-4 rounded-xl border border-line bg-paper/70 px-3 py-2.5">
+      <dt className="text-muted">{label}</dt>
+      <dd className="text-right font-medium text-heading">{value}</dd>
+    </div>
+  );
+}
+
+function DateGroup({ title, dates }: { title: string; dates: string[] }) {
+  return (
+    <section>
+      <h3 className="font-semibold text-heading">{title}</h3>
+      {dates.length === 0 ? (
+        <p className="mt-2 text-muted">None</p>
+      ) : (
+        <ul className="mt-3 flex flex-wrap gap-2">
+          {dates.map((day) => (
+            <li key={day} className="rounded-full border border-line bg-white px-3 py-1 text-heading">
+              {formatDay(day)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function formatDay(iso: string) {
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString("en-PH", { month: "short", day: "numeric" });
 }

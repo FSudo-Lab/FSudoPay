@@ -12,6 +12,26 @@ export interface User {
   location?: string;
 }
 
+export interface Settings {
+  ot_hourly_rate: number;
+  holiday_day_rate: number;
+  holidays: string[];
+  company_name: string;
+}
+
+export interface LeaveRecord {
+  id: string;
+  employee_id: string;
+  name: string;
+  type: string;
+  start_date: string;
+  end_date: string;
+  note: string;
+  status: string;
+  decision_note: string;
+  created_at: string;
+}
+
 export interface NotificationItem {
   id: string;
   title: string;
@@ -21,12 +41,19 @@ export interface NotificationItem {
   read: boolean;
 }
 
+export function notifyNotificationsChanged() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("fsudopay-notifications"));
+}
+
 export interface Employee {
   id: string;
   name: string;
   position: string;
+  department: string;
+  email: string;
   per_day_fee: number;
   work_days: number[];
+  created_at: string;
 }
 
 export interface PayrollRow {
@@ -54,6 +81,16 @@ export interface PayrollDetail extends PayrollRow {
   ot_dates: string[];
   holiday_dates: string[];
   work_days: number[];
+  department?: string;
+  email?: string;
+}
+
+export interface ReportItem {
+  id: string;
+  title: string;
+  period: string;
+  summary: string;
+  lines: { label: string; value: string }[];
 }
 
 export interface PayrollSummary {
@@ -141,22 +178,42 @@ export const api = {
   months: () => request<string[]>("/months"),
   mySalary: (month?: string) => request<PayrollDetail>(`/me/salary${month ? `?month=${month}` : ""}`),
   payroll: (month?: string) => request<PayrollSummary>(`/payroll${month ? `?month=${month}` : ""}`),
+  payrollDetail: (employeeId: string, month: string) =>
+    request<PayrollDetail>(`/payroll/${employeeId}?month=${month}`),
+  reports: () => request<ReportItem[]>("/reports"),
   setPaid: (employeeId: string, month: string, paid: boolean) =>
     request<{ paid: boolean }>(`/payroll/${employeeId}/${month}/paid`, {
       method: "PATCH",
       body: JSON.stringify({ paid }),
     }),
   employees: () => request<Employee[]>("/employees"),
-  addEmployee: (body: { name: string; position: string; per_day_fee: number; email: string; password: string }) =>
-    request<Employee>("/employees", { method: "POST", body: JSON.stringify(body) }),
+  leaves: () => request<LeaveRecord[]>("/leaves"),
+  addLeave: (body: { employee_id: string; type: string; start_date: string; end_date: string; note?: string }) =>
+    request<LeaveRecord>("/leaves", { method: "POST", body: JSON.stringify(body) }),
+  setLeaveStatus: (id: string, status: "approved" | "rejected", decisionNote = "") =>
+    request<LeaveRecord>(`/leaves/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status, decision_note: decisionNote }),
+    }),
+  addEmployee: (body: {
+    name: string;
+    position: string;
+    per_day_fee: number;
+    email: string;
+    password: string;
+    work_days: number[];
+  }) => request<Employee>("/employees", { method: "POST", body: JSON.stringify(body) }),
   removeEmployee: (id: string) => request<null>(`/employees/${id}`, { method: "DELETE" }),
-  updateEmployee: (id: string, body: { per_day_fee?: number; work_days?: number[] }) =>
+  updateEmployee: (id: string, body: { per_day_fee?: number; work_days?: number[]; position?: string; department?: string }) =>
     request<Employee>(`/employees/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
-  settings: () => request<{ ot_hourly_rate: number; holiday_day_rate: number; holidays: string[] }>("/settings"),
-  updateSettings: (body: { ot_hourly_rate: number; holidays: string[] }) =>
-    request<{ ot_hourly_rate: number; holiday_day_rate: number; holidays: string[] }>("/settings", {
+  settings: () => request<Settings>("/settings"),
+  updateSettings: (body: { ot_hourly_rate?: number; holidays?: string[]; company_name?: string }) =>
+    request<Settings>("/settings", {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
   notifications: () => request<NotificationItem[]>("/notifications"),
+  markNotificationRead: (id: string) =>
+    request<NotificationItem>(`/notifications/${id}/read`, { method: "PATCH" }),
+  markAllNotificationsRead: () => request<{ updated: number }>("/notifications/read-all", { method: "POST" }),
 };

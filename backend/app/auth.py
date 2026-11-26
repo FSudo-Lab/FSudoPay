@@ -80,4 +80,6 @@ def public_user(user: dict) -> dict:
         "name": user["name"],
         "role": user["role"],
         "employee_id": user["employee_id"],
+        "position": str(user.get("position") or "").strip(),
+        "location": str(user.get("location") or "").strip(),
     }

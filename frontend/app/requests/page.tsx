@@ -1,7 +1,7 @@
 "use client";
 
-import { CheckCircle2, Clock, XCircle } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { CheckCircle2, Clock, Paperclip, XCircle } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { Button, Card, ErrorNote, PageTitle } from "@/components/ui";
 import { api, type NotificationItem } from "@/lib/api";
@@ -17,6 +17,7 @@ interface EmployeeRequest {
   reason: string;
   status: RequestStatus;
   submittedAt: string;
+  attachment?: { name: string; dataUrl: string };
 }
 
 const TYPE_LABEL: Record<RequestType, string> = {
@@ -72,8 +73,10 @@ export default function RequestsPage() {
   const [type, setType] = useState<RequestType>("leave");
   const [date, setDate] = useState("");
   const [reason, setReason] = useState("");
+  const [attachment, setAttachment] = useState<{ name: string; dataUrl: string } | null>(null);
   const [formError, setFormError] = useState("");
   const [submitted, setSubmitted] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!ready || !user) return;
@@ -88,6 +91,24 @@ export default function RequestsPage() {
       .catch(() => setHrError("Could not load HR messages."));
   }, [ready]);
 
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setFormError("Attachment must be under 5 MB.");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => setAttachment({ name: file.name, dataUrl: String(reader.result) });
+    reader.readAsDataURL(file);
+  }
+
+  function clearAttachment() {
+    setAttachment(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
   function submitRequest(e: React.FormEvent) {
     e.preventDefault();
     if (!date) { setFormError("Please select a date."); return; }
@@ -101,6 +122,7 @@ export default function RequestsPage() {
       reason: reason.trim(),
       status: "pending",
       submittedAt: new Date().toISOString(),
+      attachment: attachment ?? undefined,
     };
 
     const updated = [newReq, ...requests];
@@ -108,6 +130,7 @@ export default function RequestsPage() {
     saveRequests(user.id, updated);
     setDate("");
     setReason("");
+    clearAttachment();
     setFormError("");
     setSubmitted(true);
     setTimeout(() => setSubmitted(false), 3000);
@@ -198,6 +221,32 @@ export default function RequestsPage() {
                   className="w-full rounded-xl border border-line bg-white px-3 py-2.5 text-sm text-heading placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-violet/40 resize-none"
                 />
               </div>
+              <div>
+                <label className="mb-1.5 block text-sm font-medium text-heading">
+                  Attachment <span className="font-normal text-muted">(optional)</span>
+                </label>
+                {attachment ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-line bg-white px-3 py-2.5">
+                    <Paperclip className="size-4 shrink-0 text-violet" />
+                    <span className="flex-1 truncate text-sm text-heading">{attachment.name}</span>
+                    <button type="button" onClick={clearAttachment} className="text-xs text-red-500 hover:text-red-700">
+                      Remove
+                    </button>
+                  </div>
+                ) : (
+                  <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-line bg-white px-3 py-2.5 text-sm text-muted transition hover:border-violet/40 hover:text-violet">
+                    <Paperclip className="size-4 shrink-0" />
+                    <span>Attach a file — PDF or image, max 5 MB</span>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*,.pdf"
+                      className="sr-only"
+                      onChange={handleFileChange}
+                    />
+                  </label>
+                )}
+              </div>
               <div className="flex justify-end">
                 <Button type="submit">Submit Request</Button>
               </div>
@@ -217,54 +266,51 @@ export default function RequestsPage() {
                 {requests.map((req) => (
                   <div
                     key={req.id}
-                    className="flex items-start justify-between gap-4 rounded-xl border border-line px-4 py-3"
+                    className="rounded-xl border border-line px-4 py-3"
                   >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${TYPE_COLOR[req.type]}`}>
-                        {TYPE_LABEL[req.type]}
-                      </span>
-                      <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATUS_COLOR[req.status]}`}>
-                        {STATUS_ICON[req.status]}
-                        {req.status.charAt(0).toUpperCase() + req.status.slice(1)}
-                      </span>
-                      <span className="text-sm font-medium text-heading">
-                        {new Date(req.date).toLocaleDateString("en-PH", { year: "numeric", month: "long", day: "numeric" })}
-                      </span>
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${TYPE_COLOR[req.type]}`}>
+                          {TYPE_LABEL[req.type]}
+                        </span>
+                        <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATUS_COLOR[req.status]}`}>
+                          {STATUS_ICON[req.status]}
+                          {req.status.charAt(0).toUpperCase() + req.status.slice(1)}
+                        </span>
+                        <span className="text-sm font-medium text-heading">
+                          {new Date(req.date).toLocaleDateString("en-PH", { year: "numeric", month: "long", day: "numeric" })}
+                        </span>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <p className="text-xs text-muted">
+                          {new Date(req.submittedAt).toLocaleDateString("en-PH", { month: "short", day: "numeric" })}
+                        </p>
+                        {req.status === "pending" && (
+                          <button
+                            type="button"
+                            onClick={() => deleteRequest(req.id)}
+                            className="mt-1 text-xs text-red-500 hover:text-red-700"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="shrink-0 text-right">
-                      <p className="text-xs text-muted">
-                        {new Date(req.submittedAt).toLocaleDateString("en-PH", { month: "short", day: "numeric" })}
-                      </p>
-                      {req.status === "pending" && (
-                        <button
-                          type="button"
-                          onClick={() => deleteRequest(req.id)}
-                          className="mt-1 text-xs text-red-500 hover:text-red-700"
-                        >
-                          Cancel
-                        </button>
-                      )}
-                    </div>
+                    {req.reason && (
+                      <p className="mt-2 text-sm text-muted">{req.reason}</p>
+                    )}
+                    {req.attachment && (
+                      <a
+                        href={req.attachment.dataUrl}
+                        download={req.attachment.name}
+                        className="mt-2 inline-flex items-center gap-1 rounded-full border border-violet/30 px-2.5 py-0.5 text-xs font-medium text-violet hover:bg-violet/5"
+                      >
+                        <Paperclip className="size-3" />
+                        {req.attachment.name}
+                      </a>
+                    )}
                   </div>
                 ))}
-                {requests.some((r) => r.reason) && (
-                  <details className="rounded-xl border border-line">
-                    <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-muted">
-                      Show reasons
-                    </summary>
-                    <div className="divide-y divide-line border-t border-line">
-                      {requests.map((req) => (
-                        <div key={req.id + "-r"} className="px-4 py-3">
-                          <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold mr-2 ${TYPE_COLOR[req.type]}`}>
-                            {TYPE_LABEL[req.type]}
-                          </span>
-                          <span className="text-sm text-heading">{req.date}</span>
-                          <p className="mt-1 text-sm text-muted">{req.reason}</p>
-                        </div>
-                      ))}
-                    </div>
-                  </details>
-                )}
               </div>
             )}
           </Card>

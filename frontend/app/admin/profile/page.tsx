@@ -57,7 +57,7 @@ export default function ProfilePage() {
 
   return (
     <AppShell>
-      <PageTitle title="Profile" />
+      <PageTitle center title="Profile" />
       {error && (
         <div className="mb-6 max-w-2xl">
           <ErrorNote message={error} />

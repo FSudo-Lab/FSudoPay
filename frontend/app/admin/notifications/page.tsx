@@ -6,6 +6,12 @@ import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { Button, Card, ErrorNote, PageTitle } from "@/components/ui";
 import { api, ApiError, notifyNotificationsChanged, type NotificationItem } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
+import {
+  isSessionRequest,
+  markAllSessionRequestsRead,
+  markSessionRequestRead,
+  readSessionRequests,
+} from "@/lib/session-requests";
 
 const ICONS: Record<string, ReactNode> = {
   employee: <UserRound className="size-4" />,
@@ -21,15 +27,25 @@ export default function NotificationsPage() {
 
   useEffect(() => {
     if (!ready) return;
-    api
-      .notifications()
-      .then(setRows)
-      .catch((e: ApiError) => setError(e.message));
+    function load() {
+      api
+        .notifications()
+        .then((items) => setRows(mergeRequests(items)))
+        .catch((e: ApiError) => setError(e.message));
+    }
+    load();
+    window.addEventListener("fsudopay-notifications", load);
+    return () => window.removeEventListener("fsudopay-notifications", load);
   }, [ready]);
 
   async function markOne(id: string) {
     const current = rows.find((row) => row.id === id);
     if (!current || current.read) return;
+    if (isSessionRequest(id)) {
+      markSessionRequestRead(id);
+      setRows((items) => items.map((row) => (row.id === id ? { ...row, read: true } : row)));
+      return;
+    }
     try {
       const updated = await api.markNotificationRead(id);
       setRows((items) => items.map((row) => (row.id === id ? updated : row)));
@@ -42,6 +58,7 @@ export default function NotificationsPage() {
   async function markAll() {
     setBusy(true);
     try {
+      markAllSessionRequestsRead();
       await api.markAllNotificationsRead();
       setRows((items) => items.map((row) => ({ ...row, read: true })));
       notifyNotificationsChanged();
@@ -58,7 +75,7 @@ export default function NotificationsPage() {
 
   return (
     <AppShell>
-      <PageTitle title="Notifications">
+      <PageTitle center title="Notifications">
         <Button variant="outline" disabled={busy || unread === 0} onClick={markAll}>
           Mark all as read
         </Button>
@@ -100,6 +117,13 @@ export default function NotificationsPage() {
         </ul>
       )}
     </AppShell>
+  );
+}
+
+function mergeRequests(rows: NotificationItem[]) {
+  const sessionIds = new Set(readSessionRequests().map((row) => row.id));
+  return [...readSessionRequests(), ...rows.filter((row) => !sessionIds.has(row.id))].sort((a, b) =>
+    b.created_at.localeCompare(a.created_at),
   );
 }
 

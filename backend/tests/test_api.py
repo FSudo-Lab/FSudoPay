@@ -138,12 +138,15 @@ def test_add_and_remove_employee():
             "per_day_fee": 800,
             "email": "new.hire@gmail.com",
             "password": "demo1234",
+            "work_days": [0, 1, 2, 3, 4, 5],
         },
         headers=admin,
     )
     assert created.status_code == 201, created.text
     assert created.json()["department"] == "IT Department"
     assert created.json()["email"] == "new.hire@gmail.com"
+    assert created.json()["work_days"] == [0, 1, 2, 3, 4, 5]
+    assert created.json()["created_at"]
     employee_id = created.json()["id"]
     assert client.post(
         "/auth/login",
@@ -214,6 +217,55 @@ def test_payroll_detail_and_reports():
     reports = client.get("/reports", headers=admin)
     assert reports.status_code == 200
     assert reports.json()[0]["title"] == "November 2026 payroll"
+
+
+def test_leave_management():
+    employee = login("employee@fsudopay.demo")
+    assert client.get("/leaves", headers=employee).status_code == 403
+    admin = login("admin@fsudopay.demo")
+    listed = client.get("/leaves", headers=admin)
+    assert listed.status_code == 200, listed.text
+    assert any(row["employee_id"] == "e-4" for row in listed.json())
+    created = client.post(
+        "/leaves",
+        json={
+            "employee_id": "e-4",
+            "type": "sick",
+            "start_date": "2026-12-01",
+            "end_date": "2026-12-02",
+            "note": "Checkup",
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["name"] == "Camille Navarro"
+    assert created.json()["status"] == "pending"
+    approved = client.patch(f"/leaves/{created.json()['id']}", json={"status": "approved"}, headers=admin)
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+    again = client.post(
+        "/leaves",
+        json={"employee_id": "e-5", "type": "vacation", "start_date": "2026-12-20", "end_date": "2026-12-21"},
+        headers=admin,
+    )
+    assert client.patch(f"/leaves/{again.json()['id']}", json={"status": "rejected"}, headers=admin).status_code == 422
+    rejected = client.patch(
+        f"/leaves/{again.json()['id']}",
+        json={"status": "rejected", "decision_note": "Schedule conflict"},
+        headers=admin,
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["decision_note"] == "Schedule conflict"
+    assert client.post(
+        "/leaves",
+        json={"employee_id": "e-4", "type": "sick", "start_date": "2026-12-05", "end_date": "2026-12-01"},
+        headers=admin,
+    ).status_code == 422
+    assert client.post(
+        "/leaves",
+        json={"employee_id": "missing", "type": "vacation", "start_date": "2026-12-01", "end_date": "2026-12-02"},
+        headers=admin,
+    ).status_code == 404
 
 
 def test_validation():

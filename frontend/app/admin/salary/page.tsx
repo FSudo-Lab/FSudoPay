@@ -6,7 +6,7 @@ import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { Button, Card, ErrorNote, PageTitle } from "@/components/ui";
 import { api, ApiError, type Employee } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
-import { WEEKDAY_LETTER, WEEKDAY_SHORT } from "@/lib/format";
+import { formatPeso } from "@/lib/format";
 
 export default function AdminSalary() {
   const { ready } = useRequireRole("admin");
@@ -59,7 +59,7 @@ export default function AdminSalary() {
 
   return (
     <AppShell>
-      <PageTitle title="Salary" />
+      <PageTitle center title="Salary" />
 
       <div className="space-y-6">
         {error && <ErrorNote message={error} />}
@@ -166,11 +166,36 @@ export default function AdminSalary() {
           </label>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-2">
-          {visibleEmployees.map((emp) => (
-            <EmployeeCard key={emp.id} employee={emp} onError={setError} onNotice={setNotice} />
-          ))}
-        </div>
+        <Card className="overflow-hidden p-0">
+          {visibleEmployees.length === 0 ? (
+            <p className="px-6 py-6 text-sm text-muted">No employees match this job.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-176 text-left text-sm">
+                <thead>
+                  <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
+                    <th className="px-6 py-4 font-semibold">Employee</th>
+                    <th className="px-4 py-4 font-semibold">Position</th>
+                    <th className="px-4 py-4 pr-16 text-right font-semibold">Per day</th>
+                    <th className="py-4 pr-6 pl-16 font-semibold">Work week</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleEmployees.map((employee) => (
+                    <tr key={employee.id} className="border-b border-line/70 last:border-0">
+                      <td className="px-6 py-4 font-semibold text-heading">{employee.name}</td>
+                      <td className="px-4 py-4 text-heading">{employee.position}</td>
+                      <td className="px-4 py-4 pr-16 text-right font-semibold text-heading tabular-nums">
+                        {formatPeso(employee.per_day_fee)}
+                      </td>
+                      <td className="py-4 pr-6 pl-16 text-heading">{workWeekLabel(employee.work_days)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
       </div>
     </AppShell>
   );
@@ -185,85 +210,14 @@ function formatHoliday(iso: string): string {
   });
 }
 
-function EmployeeCard({
-  employee,
-  onError,
-  onNotice,
-}: {
-  employee: Employee;
-  onError: (m: string | null) => void;
-  onNotice: (m: string | null) => void;
-}) {
-  const [fee, setFee] = useState(String(employee.per_day_fee));
-  const [days, setDays] = useState<number[]>(employee.work_days);
-  const [saving, setSaving] = useState(false);
+const WEEKDAY_FULL = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] as const;
 
-  const toggle = (i: number) => setDays((d) => (d.includes(i) ? d.filter((x) => x !== i) : [...d, i].sort()));
-
-  async function save() {
-    const value = Number(fee);
-    if (!Number.isFinite(value) || value <= 0) {
-      onError("Per day fee must be a number greater than 0.");
-      return;
-    }
-    if (days.length === 0) {
-      onError("Choose at least one work day.");
-      return;
-    }
-    setSaving(true);
-    onNotice(null);
-    try {
-      await api.updateEmployee(employee.id, { per_day_fee: value, work_days: days });
-      onError(null);
-      onNotice(`Saved ${employee.name}.`);
-    } catch (e) {
-      onError(e instanceof ApiError ? e.message : "Could not save.");
-    } finally {
-      setSaving(false);
-    }
+function workWeekLabel(workDays: number[]) {
+  const sorted = [...workDays].sort((a, b) => a - b);
+  if (sorted.length === 0) return "None";
+  const contiguous = sorted.every((day, index) => index === 0 || day === sorted[index - 1] + 1);
+  if (contiguous && sorted.length > 2) {
+    return `${WEEKDAY_FULL[sorted[0]]} to ${WEEKDAY_FULL[sorted[sorted.length - 1]]}`;
   }
-
-  return (
-    <Card>
-      <p className="font-semibold text-heading">{employee.name}</p>
-      <p className="text-sm text-muted">{employee.position}</p>
-
-      <label className="mt-5 block text-sm font-medium text-heading" htmlFor={`fee-${employee.id}`}>
-        Per day fee (PHP)
-      </label>
-      <input
-        id={`fee-${employee.id}`}
-        inputMode="decimal"
-        value={fee}
-        onChange={(e) => setFee(e.target.value)}
-        className="mt-1.5 w-40 rounded-xl border border-line bg-white px-4 py-2.5 text-sm focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
-      />
-
-      <p className="mt-5 text-sm font-medium text-heading">Work week</p>
-      <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label={`Work days for ${employee.name}`}>
-        {WEEKDAY_LETTER.map((letter, i) => {
-          const on = days.includes(i);
-          return (
-            <button
-              key={i}
-              type="button"
-              aria-pressed={on}
-              aria-label={WEEKDAY_SHORT[i]}
-              onClick={() => toggle(i)}
-              className={`size-9 rounded-full text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 ${
-                on ? "bg-navy text-white" : "bg-line/60 text-muted hover:text-violet"
-              }`}
-            >
-              {letter}
-            </button>
-          );
-        })}
-      </div>
-      <p className="mt-2 text-xs text-muted">Work on days that are not highlighted is paid as overtime.</p>
-
-      <Button className="mt-5" onClick={save} disabled={saving}>
-        {saving ? "Saving…" : "Save changes"}
-      </Button>
-    </Card>
-  );
+  return sorted.map((day) => WEEKDAY_FULL[day]).join(", ");
 }

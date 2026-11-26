@@ -8,6 +8,14 @@
   },
   "notifications": [
     {
+      "id": "n-5",
+      "title": "Leave updated",
+      "message": "Camille Navarro's sick leave was rejected. s",
+      "kind": "employee",
+      "created_at": "2026-11-26T09:36:57",
+      "read": false
+    },
+    {
       "id": "n-1",
       "title": "New employee added",
       "message": "Bianca Villanueva was added as HR Associate.",
@@ -146,6 +154,74 @@
       ]
     }
   ],
+  "leaves": [
+    {
+      "id": "l-1",
+      "employee_id": "e-4",
+      "type": "sick",
+      "start_date": "2026-11-27",
+      "end_date": "2026-11-28",
+      "note": "Fever",
+      "status": "rejected",
+      "decision_note": "s",
+      "created_at": "2026-11-26T08:30:00"
+    },
+    {
+      "id": "l-2",
+      "employee_id": "e-5",
+      "type": "vacation",
+      "start_date": "2026-12-15",
+      "end_date": "2026-12-16",
+      "note": "Year-end leave",
+      "status": "approved",
+      "decision_note": "Enjoy the break.",
+      "created_at": "2026-11-20T10:00:00"
+    },
+    {
+      "id": "l-3",
+      "employee_id": "e-1",
+      "type": "vacation",
+      "start_date": "2026-12-22",
+      "end_date": "2026-12-24",
+      "note": "Going home to the province",
+      "status": "pending",
+      "decision_note": "",
+      "created_at": "2026-11-25T09:00:00"
+    },
+    {
+      "id": "l-4",
+      "employee_id": "e-2",
+      "type": "sick",
+      "start_date": "2026-11-12",
+      "end_date": "2026-11-13",
+      "note": "Migraine",
+      "status": "approved",
+      "decision_note": "Approved. Rest well.",
+      "created_at": "2026-11-11T08:10:00"
+    },
+    {
+      "id": "l-5",
+      "employee_id": "e-3",
+      "type": "emergency",
+      "start_date": "2026-11-30",
+      "end_date": "2026-11-30",
+      "note": "Family emergency",
+      "status": "pending",
+      "decision_note": "",
+      "created_at": "2026-11-26T07:45:00"
+    },
+    {
+      "id": "l-6",
+      "employee_id": "e-6",
+      "type": "vacation",
+      "start_date": "2026-12-29",
+      "end_date": "2026-12-30",
+      "note": "Holiday with family",
+      "status": "pending",
+      "decision_note": "",
+      "created_at": "2026-11-25T14:20:00"
+    }
+  ],
   "users": [
     {
       "id": "u-admin",
@@ -181,7 +257,8 @@
         2,
         3,
         4
-      ]
+      ],
+      "created_at": "2026-08-03T09:00:00"
     },
     {
       "id": "e-2",
@@ -196,7 +273,8 @@
         3,
         4,
         5
-      ]
+      ],
+      "created_at": "2026-08-10T09:00:00"
     },
     {
       "id": "e-3",
@@ -210,7 +288,8 @@
         2,
         3,
         4
-      ]
+      ],
+      "created_at": "2026-08-20T09:00:00"
     },
     {
       "id": "e-4",
@@ -224,7 +303,8 @@
         2,
         3,
         4
-      ]
+      ],
+      "created_at": "2026-09-14T09:00:00"
     },
     {
       "id": "e-5",
@@ -238,7 +318,8 @@
         2,
         3,
         4
-      ]
+      ],
+      "created_at": "2026-10-06T09:00:00"
     },
     {
       "id": "e-6",
@@ -251,8 +332,10 @@
         1,
         2,
         3,
-        4
-      ]
+        4,
+        5
+      ],
+      "created_at": "2026-11-24T09:15:00"
     }
   ],
   "attendance": {

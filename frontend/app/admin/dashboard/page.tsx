@@ -2,13 +2,15 @@
 
 import { useEffect, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Card, ErrorNote, PageTitle, StatCard } from "@/components/ui";
+import { Card, ErrorNote, StatCard } from "@/components/ui";
 import { api, ApiError, type Employee, type PayrollSummary } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatPeso } from "@/lib/format";
 
 export default function HrDashboard() {
-  const { ready } = useRequireRole("admin");
+  const { ready, user } = useRequireRole("admin");
+  const now = useNow();
+  const greeting = greetingFor(now);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [summary, setSummary] = useState<PayrollSummary | null>(null);
   const [hourlyRate, setHourlyRate] = useState<number | null>(null);
@@ -34,12 +36,26 @@ export default function HrDashboard() {
     jobs.set(employee.position, (jobs.get(employee.position) ?? 0) + 1);
   }
   const jobRows = [...jobs.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  const recent = [...employees]
+    .sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""))
+    .slice(0, 5);
   const otDays = summary?.rows.reduce((total, row) => total + row.ot_days, 0) ?? 0;
   const holidayDays = summary?.rows.reduce((total, row) => total + row.holiday_days, 0) ?? 0;
 
   return (
     <AppShell>
-      <PageTitle title="Dashboard" />
+      <div className="mb-8 grid items-start gap-3 sm:grid-cols-[1fr_auto_1fr]">
+        <div>
+          <p className="text-lg font-medium text-violet">
+            {greeting}
+            {user?.name ? `, ${user.name}` : ""}
+          </p>
+          <p className="mt-1 text-2xl font-semibold tracking-tight text-heading tabular-nums">{formatManilaClock(now)}</p>
+          <p className="mt-1 text-sm text-muted">{formatToday(now)}</p>
+        </div>
+        <h1 className="text-center text-3xl font-semibold tracking-tight text-heading sm:pt-1">Dashboard</h1>
+        <div className="hidden sm:block" aria-hidden="true" />
+      </div>
 
       {error && (
         <div className="mb-6">
@@ -91,9 +107,93 @@ export default function HrDashboard() {
             </dl>
           </Card>
         </div>
+
+        <Card>
+          <h2 className="text-lg font-semibold text-heading">Recently added employees</h2>
+          {recent.length === 0 ? (
+            <p className="mt-4 text-sm text-muted">No employees yet.</p>
+          ) : (
+            <ul className="mt-4 divide-y divide-line">
+              {recent.map((employee) => (
+                <li key={employee.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-heading">{employee.name}</p>
+                    <p className="text-muted">
+                      {employee.position}
+                      {employee.department ? ` · ${employee.department}` : ""}
+                    </p>
+                    {employee.email ? <p className="text-muted">{employee.email}</p> : null}
+                  </div>
+                  <div className="text-right">
+                    <p className="font-semibold text-heading">{formatPeso(employee.per_day_fee)} / day</p>
+                    <p className="text-muted">Added {formatAdded(employee.created_at)}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
       </div>
     </AppShell>
   );
+}
+
+const MANILA = "Asia/Manila";
+
+function greetingFor(date: Date) {
+  const hour = manilaHour(date);
+  if (hour < 12) return "Good morning";
+  if (hour < 19) return "Good afternoon";
+  return "Good evening";
+}
+
+function useNow() {
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return now;
+}
+
+function manilaHour(date: Date) {
+  const hour = new Intl.DateTimeFormat("en-PH", {
+    timeZone: MANILA,
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
+  const value = Number(hour);
+  return value === 24 ? 0 : value;
+}
+
+function formatManilaClock(date: Date) {
+  return new Intl.DateTimeFormat("en-PH", {
+    timeZone: MANILA,
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  }).format(date);
+}
+
+function formatToday(date: Date) {
+  const parts = new Intl.DateTimeFormat("en-PH", {
+    timeZone: MANILA,
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  }).formatToParts(date);
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? "";
+  return `It's ${get("month")} ${get("day")}, ${get("weekday")}`;
+}
+
+function formatAdded(value: string | undefined) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
 }
 
 function SummaryRow({ label, value }: { label: string; value: string }) {

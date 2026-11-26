@@ -3,10 +3,12 @@
 import { CalendarDays, ChevronDown, Eye, EyeOff, Search, Trash2, UserRound, Wallet, X } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
+import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, PageTitle } from "@/components/ui";
 import { api, ApiError, notifyNotificationsChanged, type Employee, type PayrollDetail, type PayrollRow, type PayrollSummary } from "@/lib/api";
-import { useRequireRole } from "@/lib/auth";
-import { formatMonth, formatPeso, WEEKDAY_SHORT } from "@/lib/format";
+import { useAuth, useRequireRole } from "@/lib/auth";
+import { addSessionRequest, findSessionRequest, requestLengthLabel } from "@/lib/session-requests";
+import { formatMonth, formatPeso, formatWorkWeek, WEEKDAY_LETTER, WEEKDAY_SHORT } from "@/lib/format";
 
 const fieldClass =
   "mt-1.5 w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-heading placeholder:text-muted/70 focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20";
@@ -25,6 +27,7 @@ function isGmailAddress(value: string): boolean {
 export default function ManageEmployees() {
   const { ready } = useRequireRole("admin");
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [availableMonths, setAvailableMonths] = useState<string[]>([]);
   const [payroll, setPayroll] = useState<PayrollSummary | null>(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -33,6 +36,7 @@ export default function ManageEmployees() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [fee, setFee] = useState("");
+  const [addDays, setAddDays] = useState<number[]>([0, 1, 2, 3, 4]);
   const [query, setQuery] = useState("");
   const [jobFilter, setJobFilter] = useState("all");
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +44,12 @@ export default function ManageEmployees() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pendingRemove, setPendingRemove] = useState<Employee | null>(null);
   const [profileId, setProfileId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   const jobs = useMemo(
     () => [...new Set(employees.map((employee) => employee.position))].sort((a, b) => a.localeCompare(b)),
@@ -50,6 +60,7 @@ export default function ManageEmployees() {
     Promise.all([api.employees(), api.months()])
       .then(async ([rows, months]) => {
         setEmployees(rows);
+        setAvailableMonths(months);
         if (months[0]) setPayroll(await api.payroll(months[0]));
       })
       .catch((e: ApiError) => setError(e.message));
@@ -87,6 +98,10 @@ export default function ManageEmployees() {
       setError("Per day fee must be a number greater than 0.");
       return;
     }
+    if (addDays.length === 0) {
+      setError("Choose at least one work day.");
+      return;
+    }
     try {
       const created = await api.addEmployee({
         name: name.trim(),
@@ -94,6 +109,7 @@ export default function ManageEmployees() {
         per_day_fee: perDayFee,
         email: email.trim(),
         password,
+        work_days: addDays,
       });
       setEmployees((current) => [...current, created]);
       setName("");
@@ -102,6 +118,7 @@ export default function ManageEmployees() {
       setCustomJob("");
       setPassword("");
       setFee("");
+      setAddDays([0, 1, 2, 3, 4]);
       setError(null);
       setNotice(`${created.name} was added. They can sign in with the email and password you entered.`);
       notifyNotificationsChanged();
@@ -130,25 +147,30 @@ export default function ManageEmployees() {
     }
   }
 
+  function closeProfile() {
+    setProfileId(null);
+    setNotice(null);
+  }
+
   function saveProfile(updated: Employee) {
     setEmployees((current) => current.map((row) => (row.id === updated.id ? updated : row)));
     setNotice(`${updated.name} was updated.`);
     setError(null);
   }
 
+  async function refreshPayroll() {
+    if (!payroll?.month) return;
+    setPayroll(await api.payroll(payroll.month));
+  }
+
   if (!ready) return <FullPageLoading />;
 
   return (
     <AppShell>
-      <PageTitle title="Employees" />
+      <PageTitle center title="Employees" />
 
       <div className="space-y-6">
         {error && <ErrorNote message={error} />}
-        {notice && (
-          <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-            {notice}
-          </p>
-        )}
 
         <Card>
           <h2 className="text-lg font-semibold text-heading">Add employee</h2>
@@ -215,14 +237,41 @@ export default function ManageEmployees() {
                 className={fieldClass}
               />
             </Field>
+            <div>
+              <p className="text-sm font-medium text-heading">Work days</p>
+              <p className="mt-1 text-sm text-muted">{formatWorkWeek(addDays)}</p>
+              <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Work days for the new employee">
+                {WEEKDAY_LETTER.map((letter, day) => {
+                  const on = addDays.includes(day);
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      aria-pressed={on}
+                      aria-label={WEEKDAY_SHORT[day]}
+                      onClick={() =>
+                        setAddDays((current) =>
+                          current.includes(day) ? current.filter((item) => item !== day) : [...current, day].sort((a, b) => a - b),
+                        )
+                      }
+                      className={`size-9 rounded-full text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 ${
+                        on ? "bg-navy text-white" : "bg-line/60 text-muted hover:text-violet"
+                      }`}
+                    >
+                      {letter}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <div className="flex justify-end sm:col-span-2">
               <Button type="submit">Add employee</Button>
             </div>
           </form>
         </Card>
 
-        <Card>
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <Card className="overflow-hidden p-0">
+          <div className="flex flex-col gap-3 px-6 pt-6 sm:flex-row sm:items-center sm:justify-between">
             <h2 className="text-lg font-semibold text-heading">Employee list</h2>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
               <span className="relative block">
@@ -246,59 +295,97 @@ export default function ManageEmployees() {
           </div>
 
           {listed.length === 0 ? (
-            <p className="mt-6 text-sm text-muted">No employees match this search.</p>
+            <p className="px-6 py-6 text-sm text-muted">No employees match this search.</p>
           ) : (
-            <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {listed.map((employee) => (
-                <article key={employee.id} className="rounded-2xl border border-line bg-paper/40 p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex min-w-0 items-center gap-3">
-                      <Avatar name={employee.name} />
-                      <div className="min-w-0">
-                        <p className="truncate font-semibold text-heading">{employee.name}</p>
-                        <p className="truncate text-sm text-muted">{employee.position}</p>
-                      </div>
-                    </div>
-                    <span className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">Active</span>
-                  </div>
-                  {employee.department && <p className="mt-3 text-sm text-muted">{employee.department}</p>}
-                  <p className="mt-1 text-sm font-medium text-heading">{formatPeso(employee.per_day_fee)} per day</p>
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-2 rounded-xl border border-violet/25 bg-violet/5 px-3 py-2 text-sm font-semibold text-violet transition hover:bg-violet/10"
-                      onClick={() => setProfileId(employee.id)}
-                    >
-                      <Eye className="size-4" />
-                      View profile
-                    </button>
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-50"
-                      disabled={busyId === employee.id}
-                      onClick={() => setPendingRemove(employee)}
-                    >
-                      <Trash2 className="size-4" />
-                      {busyId === employee.id ? "Removing…" : "Remove"}
-                    </button>
-                  </div>
-                </article>
-              ))}
+            <div className="mt-5 overflow-x-auto">
+              <table className="w-full min-w-176 text-left text-sm">
+                <thead>
+                  <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
+                    <th className="px-6 py-4 font-semibold">Employee</th>
+                    <th className="px-4 py-4 font-semibold">Position</th>
+                    <th className="px-4 py-4 font-semibold">Department</th>
+                    <th className="px-4 py-4 text-right font-semibold">Per day</th>
+                    <th className="px-4 py-4 font-semibold">Status</th>
+                    <th className="px-6 py-4 text-center font-semibold">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {listed.map((employee) => (
+                    <tr key={employee.id} className="border-b border-line/70 last:border-0">
+                      <td className="px-6 py-4">
+                        <div className="flex items-center gap-3">
+                          <Avatar name={employee.name} createdAt={employee.created_at} />
+                          <p className="font-semibold text-heading">{employee.name}</p>
+                        </div>
+                      </td>
+                      <td className="px-4 py-4 text-heading">{employee.position}</td>
+                      <td className="px-4 py-4 text-muted">{employee.department || "—"}</td>
+                      <td className="px-4 py-4 text-right font-semibold text-heading tabular-nums">
+                        {formatPeso(employee.per_day_fee)}
+                      </td>
+                      <td className="px-4 py-4">
+                        <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                          Active
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 text-center">
+                        <div className="flex flex-wrap justify-center gap-2">
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-2 rounded-xl border border-violet/25 bg-violet/5 px-3 py-2 text-sm font-semibold text-violet transition hover:bg-violet/10"
+                            onClick={() => setProfileId(employee.id)}
+                          >
+                            <Eye className="size-4" />
+                            View profile
+                          </button>
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-50"
+                            disabled={busyId === employee.id}
+                            onClick={() => setPendingRemove(employee)}
+                          >
+                            <Trash2 className="size-4" />
+                            {busyId === employee.id ? "Removing…" : "Remove"}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </Card>
       </div>
 
       {profile && (
-        <ProfilePanel
-          employee={profile}
-          jobs={jobs}
-          payroll={payroll?.rows.find((row) => row.employee_id === profile.id) ?? null}
-          month={payroll?.month ?? ""}
-          onClose={() => setProfileId(null)}
-          onSaved={saveProfile}
-          onError={setError}
-        />
+        <div
+          className="fixed inset-y-0 right-0 left-0 z-30 overflow-y-auto bg-navy/40 px-4 py-8 lg:left-64"
+          onClick={closeProfile}
+        >
+          <div className="mx-auto w-full max-w-2xl space-y-4" onClick={(event) => event.stopPropagation()}>
+            {error && <ErrorNote message={error} />}
+            <ProfilePanel
+              employee={profile}
+              jobs={jobs}
+              payroll={payroll?.rows.find((row) => row.employee_id === profile.id) ?? null}
+              month={payroll?.month ?? ""}
+              months={availableMonths}
+              onClose={closeProfile}
+              onSaved={saveProfile}
+              onWorkWeekSaved={refreshPayroll}
+              onError={setError}
+            />
+          </div>
+        </div>
+      )}
+
+      {notice && (
+        <div className="pointer-events-none fixed top-6 right-0 left-0 z-40 flex justify-center px-4 lg:left-64">
+          <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700 shadow-lg">
+            {notice}
+          </p>
+        </div>
       )}
 
       {pendingRemove && (
@@ -342,25 +429,38 @@ function ProfilePanel({
   jobs,
   payroll,
   month,
+  months,
   onClose,
   onSaved,
+  onWorkWeekSaved,
   onError,
 }: {
   employee: Employee;
   jobs: string[];
   payroll: PayrollRow | null;
   month: string;
+  months: string[];
   onClose: () => void;
   onSaved: (employee: Employee) => void;
+  onWorkWeekSaved: () => Promise<void>;
   onError: (message: string) => void;
 }) {
   const [tab, setTab] = useState<"profile" | "attendance" | "payroll">("profile");
   const [detail, setDetail] = useState<PayrollDetail | null>(null);
+  const [payrollMonth, setPayrollMonth] = useState(month);
+  const [payrollView, setPayrollView] = useState<PayrollDetail | null>(null);
   const [editing, setEditing] = useState(false);
   const [position, setPosition] = useState(employee.position);
   const [customJob, setCustomJob] = useState("");
   const [fee, setFee] = useState(String(employee.per_day_fee));
+  const [workDays, setWorkDays] = useState<number[]>(employee.work_days);
   const [saving, setSaving] = useState(false);
+  const [savingDays, setSavingDays] = useState(false);
+  const [requestOpen, setRequestOpen] = useState(false);
+  const [requestDate, setRequestDate] = useState("");
+  const [requestLength, setRequestLength] = useState<"whole" | "half">("whole");
+  const [requestDialog, setRequestDialog] = useState<null | "confirm" | "duplicate" | "sent">(null);
+  const { user } = useAuth();
 
   useEffect(() => {
     if (!month) return;
@@ -380,12 +480,36 @@ function ProfilePanel({
   }, [employee.id, month]);
 
   useEffect(() => {
+    if (!payrollMonth) return;
+    let ignore = false;
+    api
+      .payrollDetail(employee.id, payrollMonth)
+      .then((row) => {
+        if (!ignore) setPayrollView(row);
+      })
+      .catch(() => {
+        if (!ignore) setPayrollView(null);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [employee.id, payrollMonth]);
+
+  useEffect(() => {
     setTab("profile");
     setEditing(false);
     setPosition(jobs.includes(employee.position) ? employee.position : "other");
     setCustomJob(jobs.includes(employee.position) ? "" : employee.position);
     setFee(String(employee.per_day_fee));
-  }, [employee, jobs]);
+    setWorkDays([...employee.work_days]);
+    setPayrollMonth(month);
+    setRequestOpen(false);
+    setRequestDate("");
+    setRequestLength("whole");
+    setRequestDialog(null);
+    // Reset only when a different employee is opened.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [employee.id]);
 
   async function save() {
     const jobTitle = position === "other" ? customJob.trim() : position;
@@ -409,18 +533,66 @@ function ProfilePanel({
     }
   }
 
+  function toggleWorkDay(day: number) {
+    setWorkDays((current) => (current.includes(day) ? current.filter((item) => item !== day) : [...current, day].sort((a, b) => a - b)));
+  }
+
+  async function saveWorkWeek() {
+    if (workDays.length === 0) {
+      onError("Choose at least one work day.");
+      return;
+    }
+    setSavingDays(true);
+    try {
+      const updated = await api.updateEmployee(employee.id, { work_days: workDays });
+      onSaved(updated);
+      await onWorkWeekSaved();
+      if (month) setDetail(await api.payrollDetail(employee.id, month));
+    } catch (e) {
+      onError(e instanceof ApiError ? e.message : "Could not update the work week.");
+    } finally {
+      setSavingDays(false);
+    }
+  }
+
+  const savedWorkDays = [...employee.work_days].sort((a, b) => a - b).join(",");
+  const workWeekChanged = [...workDays].sort((a, b) => a - b).join(",") !== savedWorkDays;
+
+  function askOvertimeRequest() {
+    if (!requestDate || requestDate < todayIso()) {
+      onError("Choose today or a later day.");
+      return;
+    }
+    setRequestDialog(findSessionRequest(employee.id, requestDate) ? "duplicate" : "confirm");
+  }
+
+  function sendOvertimeRequest() {
+    const length = requestLength === "whole" ? "a whole day" : "a half day";
+    const hrName = user?.name || "HR";
+    addSessionRequest({
+      title: "Overtime request",
+      kind: "payroll",
+      employeeId: employee.id,
+      workDate: requestDate,
+      dayLength: requestLength,
+      message: `${hrName} requested ${employee.name} to work on ${formatRequestDay(requestDate)} for ${length}.`,
+    });
+    setRequestDialog("sent");
+  }
+
+  function closeSentRequest() {
+    setRequestDialog(null);
+    setRequestOpen(false);
+    setRequestDate("");
+    setRequestLength("whole");
+  }
+
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-navy/40" onClick={onClose}>
-      <aside
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="profile-title"
-        className="flex h-full w-full max-w-md flex-col overflow-y-auto bg-white p-6 shadow-xl"
-        onClick={(event) => event.stopPropagation()}
-      >
+    <div role="dialog" aria-modal="true" aria-labelledby="profile-title">
+    <Card>
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <Avatar name={employee.name} />
+            <Avatar name={employee.name} createdAt={employee.created_at} />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 id="profile-title" className="truncate text-lg font-semibold text-heading">
@@ -436,7 +608,7 @@ function ProfilePanel({
           </button>
         </div>
 
-        <div className="mt-5 grid grid-cols-3 gap-2 rounded-2xl bg-paper p-1" role="tablist">
+        <div className="mt-6 flex max-w-xl gap-2 rounded-2xl bg-paper p-1" role="tablist">
           <TabButton current={tab} value="profile" icon={<UserRound className="size-4" />} label="Profile" onClick={setTab} />
           <TabButton current={tab} value="attendance" icon={<CalendarDays className="size-4" />} label="Attendance" onClick={setTab} />
           <TabButton current={tab} value="payroll" icon={<Wallet className="size-4" />} label="Payroll" onClick={setTab} />
@@ -446,10 +618,10 @@ function ProfilePanel({
           <div className="mt-6 space-y-6">
             <section>
               <h3 className="text-sm font-semibold text-heading">Personal information</h3>
-              <dl className="mt-3 space-y-3 text-sm">
-                <InfoRow label="Full name" value={employee.name} />
-                <InfoRow label="Email" value={employee.email || "No login yet"} />
-              </dl>
+              <div className="mt-3 space-y-4">
+                <DetailText label="Full name" value={employee.name} />
+                <DetailText label="Email" value={employee.email || "No login yet"} />
+              </div>
             </section>
             <section>
               <h3 className="text-sm font-semibold text-heading">Employment information</h3>
@@ -466,10 +638,10 @@ function ProfilePanel({
                   </Field>
                 </div>
               ) : (
-                <dl className="mt-3 space-y-3 text-sm">
-                  <InfoRow label="Position" value={employee.position} />
-                  <InfoRow label="Daily fee" value={`${formatPeso(employee.per_day_fee)} per day`} />
-                </dl>
+                <div className="mt-3 space-y-4">
+                  <DetailText label="Position" value={employee.position} />
+                  <DetailText label="Daily fee" value={`${formatPeso(employee.per_day_fee)} per day`} />
+                </div>
               )}
             </section>
             <div className="flex justify-end gap-2">
@@ -491,10 +663,40 @@ function ProfilePanel({
           </div>
         )}
 
-        {tab === "attendance" &&
-          (!month || !payroll ? (
-            <p className="mt-6 text-sm text-muted">No attendance for this month yet.</p>
-          ) : (
+        {tab === "attendance" && (
+          <div className="mt-6">
+            <div className="text-center">
+              <p className="text-sm font-semibold text-heading">Working days</p>
+              <p className="mt-1 text-sm text-muted">{formatWorkWeek(workDays)}</p>
+              <div className="mt-3 flex justify-center gap-1.5" role="group" aria-label={`Working days for ${employee.name}`}>
+                {WEEKDAY_LETTER.map((letter, day) => {
+                  const on = workDays.includes(day);
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      aria-pressed={on}
+                      aria-label={WEEKDAY_SHORT[day]}
+                      onClick={() => toggleWorkDay(day)}
+                      className={`size-9 rounded-full text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 ${
+                        on ? "bg-navy text-white" : "bg-line/60 text-muted hover:text-violet"
+                      }`}
+                    >
+                      {letter}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-2 text-xs text-muted">This is the work week used for salary. Other days are paid as overtime.</p>
+              {workWeekChanged && (
+                <Button className="mt-3" disabled={savingDays} onClick={saveWorkWeek}>
+                  {savingDays ? "Saving…" : "Save work week"}
+                </Button>
+              )}
+            </div>
+            {!month || !payroll ? (
+              <p className="mt-6 text-sm text-muted">No attendance for this month yet.</p>
+            ) : (
             <div className="mt-6">
               <p className="text-sm text-muted">{formatMonth(month)}</p>
               <dl className="mt-3 space-y-3 text-sm">
@@ -510,28 +712,173 @@ function ProfilePanel({
                 <InfoRow label="Overtime days" value={String(payroll.ot_days)} />
                 <InfoRow label="Holiday days" value={String(payroll.holiday_days)} />
               </dl>
+              <div className="mt-4">
+                {requestOpen ? (
+                  <div className="space-y-3 rounded-xl border border-line bg-paper/40 p-4">
+                    <Field label="Work day">
+                      <input
+                        type="date"
+                        min={todayIso()}
+                        value={requestDate}
+                        onChange={(event) => setRequestDate(event.target.value)}
+                        className={fieldClass}
+                      />
+                    </Field>
+                    <div>
+                      <p className="text-sm font-medium text-heading">Length</p>
+                      <div className="mt-1.5 flex gap-2">
+                        <LengthChoice current={requestLength} value="whole" label="Whole day" onClick={setRequestLength} />
+                        <LengthChoice current={requestLength} value="half" label="Half day" onClick={setRequestLength} />
+                      </div>
+                    </div>
+                    <div className="flex justify-end gap-2">
+                      <Button variant="outline" onClick={() => setRequestOpen(false)}>
+                        Cancel
+                      </Button>
+                      <Button onClick={askOvertimeRequest}>Send request</Button>
+                    </div>
+                  </div>
+                ) : (
+                  <Button variant="outline" onClick={() => setRequestOpen(true)}>
+                    Request overtime
+                  </Button>
+                )}
+              </div>
             </div>
-          ))}
+            )}
+          </div>
+        )}
 
         {tab === "payroll" && (
-          <MonthFacts
-            month={month}
-            empty="No payroll for this month yet."
-            rows={
-              payroll
-                ? [
-                    ["Regular pay", formatPeso(payroll.regular_pay)],
-                    ["Overtime pay", formatPeso(payroll.ot_pay)],
-                    ["Holiday pay", formatPeso(payroll.holiday_pay)],
-                    ["Total salary", formatPeso(payroll.total_salary)],
-                    ["Status", payroll.paid ? "Paid" : "Unpaid"],
-                  ]
-                : []
-            }
-          />
+          <div className="mt-6">
+            {months.length > 0 && payrollMonth && (
+              <YearMonthSelect months={months} value={payrollMonth} onChange={setPayrollMonth} />
+            )}
+            <MonthFacts
+              month={payrollMonth}
+              empty={payrollView?.month === payrollMonth ? "No payroll for this month yet." : "Loading…"}
+              rows={
+                payrollView?.month === payrollMonth
+                  ? [
+                      ["Regular pay", formatPeso(payrollView.regular_pay)],
+                      ["Overtime pay", formatPeso(payrollView.ot_pay)],
+                      ["Holiday pay", formatPeso(payrollView.holiday_pay)],
+                      ["Total salary", formatPeso(payrollView.total_salary)],
+                      ["Status", payrollView.paid ? "Paid" : "Unpaid"],
+                    ]
+                  : []
+              }
+            />
+          </div>
         )}
-      </aside>
+    </Card>
+    {requestDialog === "confirm" && requestDate && (
+      <RequestDialog
+        title="Send this request?"
+        message={`Are you sure you want to request ${employee.name} to work on ${formatRequestDay(requestDate)} for a ${requestLength === "whole" ? "whole day" : "half day"}?`}
+        confirmLabel="Send request"
+        onCancel={() => setRequestDialog(null)}
+        onConfirm={sendOvertimeRequest}
+      />
+    )}
+    {requestDialog === "duplicate" && requestDate && (
+      <RequestDialog
+        title="Request already sent"
+        message={duplicateRequestMessage(employee.id, employee.name, requestDate)}
+        confirmLabel="OK"
+        onConfirm={() => setRequestDialog(null)}
+      />
+    )}
+    {requestDialog === "sent" && requestDate && (
+      <RequestDialog
+        title="Request sent"
+        message={`Successfully sent the request for ${employee.name} on ${formatRequestDay(requestDate)} for a ${requestLength === "whole" ? "whole day" : "half day"}.`}
+        confirmLabel="OK"
+        onConfirm={closeSentRequest}
+      />
+    )}
     </div>
+  );
+}
+
+function RequestDialog({
+  title,
+  message,
+  confirmLabel,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+  onCancel?: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6">
+      <div role="dialog" aria-modal="true" aria-labelledby="request-dialog-title" className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl">
+        <p id="request-dialog-title" className="text-lg font-semibold text-heading">
+          {title}
+        </p>
+        <p className="mt-2 text-sm text-muted">{message}</p>
+        <div className="mt-6 flex justify-end gap-2">
+          {onCancel && (
+            <Button variant="outline" onClick={onCancel}>
+              Cancel
+            </Button>
+          )}
+          <Button onClick={onConfirm}>{confirmLabel}</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function duplicateRequestMessage(employeeId: string, name: string, workDate: string) {
+  const sent = findSessionRequest(employeeId, workDate);
+  const length = sent ? requestLengthLabel(sent) : "";
+  const when = formatRequestDay(workDate);
+  return `You already sent a request for ${name} on ${when}${length ? ` for ${length}` : ""}.`;
+}
+
+function todayIso() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+function formatRequestDay(iso: string) {
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString("en-PH", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function LengthChoice({
+  current,
+  value,
+  label,
+  onClick,
+}: {
+  current: "whole" | "half";
+  value: "whole" | "half";
+  label: string;
+  onClick: (value: "whole" | "half") => void;
+}) {
+  const active = current === value;
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={() => onClick(value)}
+      className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
+        active ? "bg-navy text-white" : "bg-white text-muted hover:text-violet"
+      }`}
+    >
+      {label}
+    </button>
   );
 }
 
@@ -560,7 +907,7 @@ function AttendanceCalendar({
   while (cells.length % 7 !== 0) cells.push(null);
 
   return (
-    <div className="rounded-xl border border-line bg-white px-3 py-3">
+    <div className="mx-auto w-full max-w-md rounded-xl border border-line bg-white px-3 py-3">
       <div className="grid grid-cols-7 text-center text-[11px] font-semibold text-muted">
         {WEEKDAY_SHORT.map((label) => (
           <span key={label}>{label}</span>
@@ -615,6 +962,15 @@ function MonthFacts({ month, empty, rows }: { month: string; empty: string; rows
   );
 }
 
+function DetailText({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <p className="text-sm text-muted">{label}</p>
+      <p className="mt-1 text-sm font-medium text-heading">{value}</p>
+    </div>
+  );
+}
+
 function InfoRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-start justify-between gap-4 rounded-xl border border-line bg-paper/70 px-3 py-2.5">
@@ -654,10 +1010,26 @@ function TabButton({
   );
 }
 
-function Avatar({ name }: { name: string }) {
+function isNewHire(createdAt: string | undefined) {
+  if (!createdAt) return false;
+  const added = new Date(createdAt);
+  if (Number.isNaN(added.getTime())) return false;
+  const threeMonthsLater = new Date(added);
+  threeMonthsLater.setMonth(threeMonthsLater.getMonth() + 3);
+  return new Date() < threeMonthsLater;
+}
+
+function Avatar({ name, createdAt }: { name: string; createdAt?: string }) {
   return (
-    <span className="grid size-10 shrink-0 place-items-center rounded-full bg-violet/15 text-sm font-semibold text-violet">
-      {name.trim().charAt(0).toUpperCase() || "?"}
+    <span className="relative grid size-10 shrink-0 place-items-center">
+      {isNewHire(createdAt) && (
+        <span className="absolute -top-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-violet px-1.5 text-[9px] leading-4 font-bold tracking-wide text-white uppercase">
+          New
+        </span>
+      )}
+      <span className="grid size-10 place-items-center rounded-full bg-violet/15 text-sm font-semibold text-violet">
+        {name.trim().charAt(0).toUpperCase() || "?"}
+      </span>
     </span>
   );
 }

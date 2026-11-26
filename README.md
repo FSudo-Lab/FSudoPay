@@ -41,12 +41,16 @@ fsudopay/
 
 ## Run locally
 
+Open http://localhost:3000 after both terminals are running. The frontend must stay on port 3000.
+
+### macOS or Linux
+
 Backend (terminal 1):
 
 ```bash
 cd backend
 python3 -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
@@ -55,14 +59,39 @@ Frontend (terminal 2):
 
 ```bash
 cd frontend
-cp .env.example .env.local         # Windows: copy .env.example .env.local
+cp .env.example .env.local
 npm install
 npm run dev
 ```
 
-Open http://localhost:3000.
+Backend tests: `cd backend && python -m pytest`.
 
-Run the backend tests: `cd backend && python -m pytest`.
+### Windows PowerShell
+
+Backend (terminal 1). Skip the first two commands if `.venv` already exists:
+
+```powershell
+cd backend
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+```
+
+Frontend (terminal 2):
+
+```powershell
+cd frontend
+copy .env.example .env.local
+npm install
+npm run dev
+```
+
+Backend tests:
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m pytest
+```
 
 ## Deploy on Vercel
 

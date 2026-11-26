@@ -435,7 +435,8 @@ export default function ReportsPage() {
               </span>
             </div>
 
-            <table className="w-full text-left text-sm">
+            <div className="-mx-2 overflow-x-auto px-2">
+<table className="w-full min-w-[32rem] text-left [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4 [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap text-left text-sm">
               <thead>
                 <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
                   <th className="pb-3 font-semibold">Month</th>
@@ -463,6 +464,7 @@ export default function ReportsPage() {
                 ))}
               </tbody>
             </table>
+</div>
 
             {/* Pagination */}
             {totalPages > 1 && (

@@ -358,7 +358,7 @@ export default function ManageEmployees() {
 
       {profile && (
         <div
-          className="fixed inset-y-0 right-0 left-0 z-30 overflow-y-auto bg-navy/40 px-4 py-8 lg:left-64"
+          className="fixed inset-y-0 right-0 left-0 z-30 overflow-y-auto bg-navy/40 px-4 py-8 max-lg:pt-24 lg:left-64"
           onClick={closeProfile}
         >
           <div className="mx-auto w-full max-w-2xl space-y-4" onClick={(event) => event.stopPropagation()}>
@@ -606,7 +606,7 @@ function ProfilePanel({
           </button>
         </div>
 
-        <div className="mt-6 flex max-w-xl gap-2 rounded-2xl bg-paper p-1" role="tablist">
+        <div className="mt-6 grid max-w-xl grid-cols-3 gap-1 rounded-2xl bg-paper p-1 max-[400px]:[&_svg]:hidden sm:flex sm:gap-2" role="tablist">
           <TabButton current={tab} value="profile" icon={<UserRound className="size-4" />} label="Profile" onClick={setTab} />
           <TabButton current={tab} value="attendance" icon={<CalendarDays className="size-4" />} label="Attendance" onClick={setTab} />
           <TabButton current={tab} value="payroll" icon={<Wallet className="size-4" />} label="Payroll" onClick={setTab} />

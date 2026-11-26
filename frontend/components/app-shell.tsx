@@ -237,36 +237,57 @@ export function AppShell({ children }: { children: ReactNode }) {
               className="grid size-10 place-items-center rounded-xl hover:bg-white/10"
               aria-expanded={menuOpen}
               aria-controls="hr-menu"
-              aria-label={menuOpen ? "Close menu" : "Open menu"}
-              onClick={() => setMenuOpen((open) => !open)}
+              aria-label="Open menu"
+              onClick={() => setMenuOpen(true)}
             >
-              {menuOpen ? <X className="size-5" /> : <Menu className="size-5" />}
+              <Menu className="size-5" />
             </button>
             <Link href="/admin/dashboard" aria-label="FSudoPay HR" className="justify-self-center" onClick={() => setMenuOpen(false)}>
               <Logo light />
             </Link>
           </div>
-          {menuOpen && (
-            <div id="hr-menu" className="max-h-[calc(100dvh-4.5rem)] overflow-y-auto border-t border-white/10 pb-2">
-              <AdminMenu
-                pathname={pathname}
-                name={user?.name}
-                photo={photo}
-                unread={unread}
-                onNavigate={() => setMenuOpen(false)}
-                onSignOut={askSignOut}
-              />
-            </div>
-          )}
-        </div>
-        {menuOpen && (
           <button
-            type="button"
-            className="fixed inset-0 z-30 bg-navy/40 lg:hidden"
-            aria-label="Close menu"
-            onClick={() => setMenuOpen(false)}
+          type="button"
+          tabIndex={-1}
+          aria-hidden
+          className={`fixed inset-0 z-0 bg-ink/50 transition-opacity duration-300 motion-reduce:transition-none lg:hidden ${
+            menuOpen ? "opacity-100" : "pointer-events-none opacity-0"
+          }`}
+          onClick={() => setMenuOpen(false)}
+        />
+        <div
+          id="hr-menu"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+          aria-hidden={!menuOpen}
+          className={`fixed inset-y-0 left-0 z-10 flex w-72 max-w-[85vw] flex-col overflow-y-auto bg-navy text-white shadow-2xl shadow-ink/40 transition-transform duration-300 ease-out motion-reduce:transition-none lg:hidden ${
+            menuOpen ? "translate-x-0" : "invisible -translate-x-full"
+          }`}
+        >
+          <div className="flex items-center justify-between px-4 py-3">
+            <Link href="/admin/dashboard" aria-label="FSudoPay HR" onClick={() => setMenuOpen(false)}>
+              <Logo light />
+            </Link>
+            <button
+              type="button"
+              className="grid size-10 place-items-center rounded-xl hover:bg-white/10"
+              aria-label="Close menu"
+              onClick={() => setMenuOpen(false)}
+            >
+              <X className="size-5" />
+            </button>
+          </div>
+          <AdminMenu
+            pathname={pathname}
+            name={user?.name}
+            photo={photo}
+            unread={unread}
+            onNavigate={() => setMenuOpen(false)}
+            onSignOut={askSignOut}
           />
-        )}
+        </div>
+        </div>
         <aside className="sticky top-0 z-20 hidden h-screen w-64 shrink-0 flex-col bg-navy text-white lg:flex">
           <div className="px-5 py-5">
             <Link href="/admin/dashboard" aria-label="FSudoPay HR">
@@ -311,35 +332,56 @@ export function AppShell({ children }: { children: ReactNode }) {
             className="grid size-10 place-items-center rounded-xl hover:bg-white/10"
             aria-expanded={menuOpen}
             aria-controls="emp-menu"
-            aria-label={menuOpen ? "Close menu" : "Open menu"}
-            onClick={() => setMenuOpen((open) => !open)}
+            aria-label="Open menu"
+            onClick={() => setMenuOpen(true)}
           >
-            {menuOpen ? <X className="size-5" /> : <Menu className="size-5" />}
+            <Menu className="size-5" />
           </button>
           <Link href="/dashboard" aria-label="FSudoPay" className="justify-self-center" onClick={() => setMenuOpen(false)}>
             <Logo light />
           </Link>
         </div>
-        {menuOpen && (
-          <div id="emp-menu" className="max-h-[calc(100dvh-4.5rem)] overflow-y-auto border-t border-white/10 pb-2">
-            <EmployeeMenu
-              pathname={pathname}
-              name={user?.name}
-              role={user?.role}
-              onNavigate={() => setMenuOpen(false)}
-              onSignOut={askSignOut}
-            />
-          </div>
-        )}
-      </div>
-      {menuOpen && (
         <button
-          type="button"
-          className="fixed inset-0 z-30 bg-navy/40 lg:hidden"
-          aria-label="Close menu"
-          onClick={() => setMenuOpen(false)}
-        />
-      )}
+        type="button"
+        tabIndex={-1}
+        aria-hidden
+        className={`fixed inset-0 z-0 bg-ink/50 transition-opacity duration-300 motion-reduce:transition-none lg:hidden ${
+          menuOpen ? "opacity-100" : "pointer-events-none opacity-0"
+        }`}
+        onClick={() => setMenuOpen(false)}
+      />
+        <div
+          id="emp-menu"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+          aria-hidden={!menuOpen}
+          className={`fixed inset-y-0 left-0 z-10 flex w-72 max-w-[85vw] flex-col overflow-y-auto bg-navy text-white shadow-2xl shadow-ink/40 transition-transform duration-300 ease-out motion-reduce:transition-none lg:hidden ${
+            menuOpen ? "translate-x-0" : "invisible -translate-x-full"
+          }`}
+        >
+          <div className="flex items-center justify-between px-4 py-3">
+            <Link href="/dashboard" aria-label="FSudoPay" onClick={() => setMenuOpen(false)}>
+              <Logo light />
+            </Link>
+            <button
+              type="button"
+              className="grid size-10 place-items-center rounded-xl hover:bg-white/10"
+              aria-label="Close menu"
+              onClick={() => setMenuOpen(false)}
+            >
+              <X className="size-5" />
+            </button>
+          </div>
+          <EmployeeMenu
+            pathname={pathname}
+            name={user?.name}
+            role={user?.role}
+            onNavigate={() => setMenuOpen(false)}
+            onSignOut={askSignOut}
+          />
+        </div>
+      </div>
       {/* Desktop sidebar */}
       <aside className="sticky top-0 z-20 hidden h-screen w-64 shrink-0 flex-col bg-navy text-white lg:flex">
         <div className="px-5 py-5">

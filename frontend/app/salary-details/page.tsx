@@ -161,7 +161,8 @@ export default function SalaryDetails() {
                 <StatCard label="Average monthly" value={formatPeso(annual.avgMonthly)} />
               </div>
 
-              <table className="w-full text-left text-base">
+              <div className="-mx-2 overflow-x-auto px-2">
+<table className="w-full min-w-[32rem] text-left [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4 [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap text-left text-base">
                 <thead>
                   <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
                     <th className="pb-3 font-semibold">Month</th>
@@ -198,6 +199,7 @@ export default function SalaryDetails() {
                   </tr>
                 </tfoot>
               </table>
+</div>
             </Card>
           )}
         </div>
@@ -353,10 +355,10 @@ function BreakdownRow({
   strong?: boolean;
 }) {
   return (
-    <div className="flex items-baseline justify-between gap-6">
-      <dt className="shrink-0">
+    <div className="flex items-baseline justify-between gap-4 sm:gap-6">
+      <dt className="min-w-0 sm:shrink-0">
         <span className={strong ? "font-semibold text-heading" : "font-medium text-heading"}>{label}</span>
-        {detail && <span className="ml-2 text-sm text-muted">{detail}</span>}
+        {detail && <span className="block text-sm text-muted sm:ml-2 sm:inline">{detail}</span>}
       </dt>
       <dd
         className={`tabular-nums ${

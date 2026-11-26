@@ -351,7 +351,7 @@ function CalendarCell({ cell }: { cell: FilledCell }) {
 
       {/* Hover tooltip */}
       <div
-        className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 w-max max-w-[200px] -translate-x-1/2 rounded-xl border border-line bg-white px-3 py-2.5 shadow-xl opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+        className="pointer-events-none absolute bottom-full max-sm:hidden left-1/2 z-30 mb-2 w-max max-w-[200px] -translate-x-1/2 rounded-xl border border-line bg-white px-3 py-2.5 shadow-xl opacity-0 transition-opacity duration-150 group-hover:opacity-100"
       >
         <p className="whitespace-nowrap text-xs font-semibold text-heading">{longDate}</p>
         <p

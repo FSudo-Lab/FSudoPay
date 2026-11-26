@@ -69,7 +69,7 @@ export function PageTitle({
   children,
   center = false,
 }: {
-  eyebrow?: string;
+  eyebrow?: ReactNode;
   title: string;
   children?: ReactNode;
   center?: boolean;

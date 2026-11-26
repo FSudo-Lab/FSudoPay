@@ -8,8 +8,8 @@ export interface User {
   name: string;
   role: Role;
   employee_id: string | null;
-  position: string;
-  location: string;
+  position?: string;
+  location?: string;
 }
 
 export interface Settings {

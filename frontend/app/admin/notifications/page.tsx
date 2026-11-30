@@ -74,11 +74,7 @@ export default function NotificationsPage() {
 
   return (
     <>
-      <PageBanner art="notifications" title="Notifications" subtitle="Updates about employees, leave, and payroll.">
-        <Button variant="outline" disabled={busy || unread === 0} onClick={markAll}>
-          Mark all as read
-        </Button>
-      </PageBanner>
+      <PageBanner art="notifications" title="Notifications" subtitle="Updates about employees, leave, and payroll." />
       {error && (
         <div className="mb-6">
           <ErrorNote message={error} />
@@ -91,6 +87,12 @@ export default function NotificationsPage() {
           <p className="text-sm text-muted">No notifications yet.</p>
         </Card>
       ) : (
+        <>
+        <div className="mb-3 flex justify-end">
+          <Button variant="outline" disabled={busy || unread === 0} onClick={markAll}>
+            Mark all as read
+          </Button>
+        </div>
         <ul className="space-y-3">
           {rows.map((row) => (
             <li key={row.id}>
@@ -116,6 +118,7 @@ export default function NotificationsPage() {
             </li>
           ))}
         </ul>
+        </>
       )}
     </>
   );

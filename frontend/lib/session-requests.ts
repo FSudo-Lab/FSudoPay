@@ -6,6 +6,7 @@ export interface SessionRequest extends NotificationItem {
   employee_id: string;
   work_date: string;
   day_length?: "whole" | "half";
+  reason?: string;
 }
 
 export function isSessionRequest(id: string) {
@@ -33,6 +34,15 @@ export function requestLengthLabel(row: SessionRequest) {
   return "";
 }
 
+export function requestDetails(row: SessionRequest | null) {
+  const half = row?.day_length === "half" || Boolean(row?.message.includes("half day"));
+  const fromMessage = row?.message.match(/Reason:\s*(.+)$/)?.[1]?.trim();
+  return {
+    length: half ? "Half day" : "Whole day",
+    reason: (row?.reason || fromMessage || "").trim() || "—",
+  };
+}
+
 export function unreadSessionRequests() {
   return readSessionRequests().filter((row) => !row.read).length;
 }
@@ -49,6 +59,7 @@ export function addSessionRequest(input: {
   employeeId: string;
   workDate: string;
   dayLength: "whole" | "half";
+  reason?: string;
 }) {
   const row: SessionRequest = {
     id: `session-${Date.now()}`,
@@ -60,6 +71,7 @@ export function addSessionRequest(input: {
     employee_id: input.employeeId,
     work_date: input.workDate,
     day_length: input.dayLength,
+    reason: input.reason?.trim() || "",
   };
   write([row, ...readSessionRequests()]);
 }

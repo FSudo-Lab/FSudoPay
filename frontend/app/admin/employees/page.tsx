@@ -1,16 +1,17 @@
 "use client";
 
-import { CalendarDays, ChevronDown, Eye, EyeOff, Mail, MapPin, Phone, Search, Trash2, UserRound, Wallet, X } from "lucide-react";
+import { Briefcase, CalendarClock, CalendarDays, ChevronDown, CircleCheck, Clock, Eye, EyeOff, FileText, Info, Mail, MapPin, Pencil, Phone, Search, Send, Shield, Trash2, UserPlus, UserRound, Wallet, X } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
-import { api, ApiError, notifyNotificationsChanged, type Employee, type PayrollDetail, type PayrollRow, type PayrollSummary } from "@/lib/api";
+import { api, ApiError, notifyNotificationsChanged, type Employee, type PayrollDetail, type PayrollSummary } from "@/lib/api";
 import { useAuth, useRequireRole } from "@/lib/auth";
-import { addSessionRequest, findSessionRequest, requestLengthLabel } from "@/lib/session-requests";
+import { addSessionRequest, findSessionRequest, requestDetails } from "@/lib/session-requests";
 import { formatMonth, formatPeso, formatWorkWeek, WEEKDAY_LETTER, WEEKDAY_SHORT } from "@/lib/format";
 
-const fieldClass =
-  "mt-1.5 w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-heading placeholder:text-muted/70 focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20";
+const controlClass =
+  "w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-heading placeholder:text-muted/70 focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20";
+const fieldClass = `mt-1.5 ${controlClass}`;
 
 function feeDigits(value: string): string {
   const cleaned = value.replace(/[^\d.]/g, "");
@@ -25,6 +26,7 @@ function isGmailAddress(value: string): boolean {
 
 export default function ManageEmployees() {
   const { ready } = useRequireRole("admin");
+  const { user } = useAuth();
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [availableMonths, setAvailableMonths] = useState<string[]>([]);
   const [payroll, setPayroll] = useState<PayrollSummary | null>(null);
@@ -39,6 +41,8 @@ export default function ManageEmployees() {
   const [query, setQuery] = useState("");
   const [jobFilter, setJobFilter] = useState("all");
   const [error, setError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pendingRemove, setPendingRemove] = useState<Employee | null>(null);
@@ -51,6 +55,19 @@ export default function ManageEmployees() {
     workDays: number[];
   } | null>(null);
   const [adding, setAdding] = useState(false);
+  const [showAdd, setShowAdd] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [otOpen, setOtOpen] = useState(false);
+  const [otDate, setOtDate] = useState("");
+  const [otLength, setOtLength] = useState<"whole" | "half">("whole");
+  const [otReason, setOtReason] = useState("");
+  const [otReasonError, setOtReasonError] = useState("");
+  const [otPickError, setOtPickError] = useState<string | null>(null);
+  const [otQuery, setOtQuery] = useState("");
+  const [otPosition, setOtPosition] = useState("all");
+  const [otDialog, setOtDialog] = useState<null | "confirm" | "duplicate" | "sent">(null);
+  const [otTargets, setOtTargets] = useState<Employee[]>([]);
+  const [otSkipped, setOtSkipped] = useState(0);
   const [profileId, setProfileId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -112,6 +129,14 @@ export default function ManageEmployees() {
       .catch((e: ApiError) => setError(e.message));
   }, [ready]);
 
+  const overtimeChoices = useMemo(() => {
+    const needle = otQuery.trim().toLowerCase();
+    return [...employees]
+      .filter((employee) => otPosition === "all" || employee.position === otPosition)
+      .filter((employee) => !needle || employee.name.toLowerCase().includes(needle))
+      .sort((a, b) => a.position.localeCompare(b.position) || a.name.localeCompare(b.name));
+  }, [employees, otQuery, otPosition]);
+
   const listed = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return [...employees]
@@ -132,23 +157,23 @@ export default function ManageEmployees() {
     setNotice(null);
     const perDayFee = Number(fee);
     const jobTitle = position === "other" ? customJob.trim() : position;
-    if (!name.trim() || !jobTitle) {
-      setError("Full name and position are required.");
+    const problems: Record<string, string> = {};
+    if (!name.trim()) problems.name = "Full name is required.";
+    if (!email.trim()) problems.email = "Email is required.";
+    else if (!isGmailAddress(email)) problems.email = "Email must end with @gmail.com.";
+    if (!jobTitle) problems.position = position === "other" ? "Type the job title." : "Position is required.";
+    if (!password) problems.password = "Password is required.";
+    else if (password.length < 4) problems.password = "Password needs at least 4 characters.";
+    if (!fee.trim()) problems.fee = "Per day fee is required.";
+    else if (!Number.isFinite(perDayFee) || perDayFee <= 0) problems.fee = "Per day fee must be greater than 0.";
+    if (addDays.length === 0) problems.workDays = "Choose at least one work day.";
+    if (Object.keys(problems).length > 0) {
+      setFieldErrors(problems);
+      setFormError("Fill in every required field.");
       return;
     }
-    if (!isGmailAddress(email) || password.length < 4) {
-      setError("Email must end with @gmail.com, and the password needs at least 4 characters.");
-      return;
-    }
-    if (!Number.isFinite(perDayFee) || perDayFee <= 0) {
-      setError("Per day fee must be a number greater than 0.");
-      return;
-    }
-    if (addDays.length === 0) {
-      setError("Choose at least one work day.");
-      return;
-    }
-    setError(null);
+    setFieldErrors({});
+    setFormError(null);
     setPendingAdd({
       name: name.trim(),
       email: email.trim(),
@@ -180,6 +205,9 @@ export default function ManageEmployees() {
       setPassword("");
       setFee("");
       setAddDays([0, 1, 2, 3, 4]);
+      setShowAdd(false);
+      setFieldErrors({});
+      setFormError(null);
       setError(null);
       setNotice(`${created.name} was added. They can sign in with the email and password you entered.`);
       notifyNotificationsChanged();
@@ -212,6 +240,78 @@ export default function ManageEmployees() {
     }
   }
 
+  function toggleSelected(id: string) {
+    setOtPickError(null);
+    setSelectedIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+  }
+
+  function openOvertime() {
+    setOtPickError(null);
+    setOtQuery("");
+    setOtPosition("all");
+    setShowAdd(false);
+    setOtOpen(true);
+  }
+
+  function askOvertime(event: FormEvent) {
+    event.preventDefault();
+    const reason = otReason.trim();
+    if (selectedIds.length === 0) {
+      setOtPickError("Select at least one employee.");
+      return;
+    }
+    if (!otDate || otDate < todayIso()) {
+      setOtPickError("Choose today or a later day.");
+      return;
+    }
+    if (!reason) {
+      setOtReasonError("Reason is required.");
+      setOtPickError(null);
+      return;
+    }
+    setOtReasonError("");
+    setOtPickError(null);
+    const chosen = employees.filter((employee) => selectedIds.includes(employee.id));
+    const skipped = chosen.filter((employee) => findSessionRequest(employee.id, otDate));
+    const fresh = chosen.filter((employee) => !findSessionRequest(employee.id, otDate));
+    setOtSkipped(skipped.length);
+    setOtTargets(fresh.length > 0 ? fresh : skipped);
+    setOtDialog(fresh.length > 0 ? "confirm" : "duplicate");
+  }
+
+  function sendOvertime() {
+    const length = otLength === "whole" ? "a whole day" : "a half day";
+    const reason = otReason.trim();
+    const hrName = user?.name || "HR";
+    for (const employee of otTargets) {
+      addSessionRequest({
+        title: "Overtime request",
+        kind: "payroll",
+        employeeId: employee.id,
+        workDate: otDate,
+        dayLength: otLength,
+        reason,
+        message: `${hrName} requested ${employee.name} to work on ${formatRequestDay(otDate)} for ${length}. Reason: ${reason}`,
+      });
+    }
+    setOtDialog("sent");
+  }
+
+  function closeOvertimeSent() {
+    setOtDialog(null);
+    setOtOpen(false);
+    setOtDate("");
+    setOtLength("whole");
+    setOtReason("");
+    setOtReasonError("");
+    setOtPickError(null);
+    setSelectedIds([]);
+    setOtTargets([]);
+    setOtSkipped(0);
+    setOtQuery("");
+    setOtPosition("all");
+  }
+
   function closeProfile() {
     setProfileId(null);
     setNotice(null);
@@ -233,29 +333,74 @@ export default function ManageEmployees() {
       <PageBanner art="people" title="Employees" subtitle="Add people, update their details, and review attendance." />
 
       <div className="space-y-6">
-        {error && <ErrorNote message={error} />}
+        {error && !profile && <ErrorNote message={error} />}
         {loading ? <LoadingState /> : <>
 
-        <Card>
-          <h2 className="text-lg font-semibold text-heading">Add employee</h2>
-          <p className="mt-1 text-sm text-muted">
-            The email and password are this employee&apos;s login.
-          </p>
-          <form onSubmit={addEmployee} className="mt-4 grid gap-4 sm:grid-cols-2">
-            <Field label="Full name">
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Enter full name" className={fieldClass} />
+        <Card className="overflow-hidden p-0">
+          <div className="px-6 pt-6">
+            <h2 className="text-center text-lg font-semibold text-heading">Employee list</h2>
+            <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap gap-2">
+              {!showAdd && (
+                <Button
+                  type="button"
+                  onClick={() => {
+                    setOtOpen(false);
+                    setShowAdd(true);
+                  }}
+                >
+                  <UserPlus className="size-4" />
+                  Add employee
+                </Button>
+              )}
+              <Button type="button" onClick={openOvertime}>
+                <Clock className="size-4" />
+                Request overtime
+              </Button>
+            </div>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+              <span className="relative block">
+                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
+            <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search employees..."
+                  className="w-full rounded-xl border border-line bg-white py-2.5 pr-4 pl-9 text-sm text-heading placeholder:text-muted/70 focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20 sm:w-56"
+                />
+              </span>
+              <ChoiceSelect
+                value={jobFilter}
+                onChange={setJobFilter}
+                placeholder="All jobs"
+                options={jobs}
+                allowAll
+                flush
+              />
+            </div>
+            </div>
+          </div>
+
+          {showAdd && (
+            <form noValidate onSubmit={addEmployee} className="mx-6 mt-5 rounded-2xl border border-line p-5">
+              <h3 className="text-base font-semibold text-heading">Add employee</h3>
+              <p className="mt-1 text-sm text-muted">The email and password are this employee&apos;s login.</p>
+              {formError && <div className="mt-3"><ErrorNote message={formError} /></div>}
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <Field label="Full name" error={fieldErrors.name}>
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Enter full name" required className={fieldClass} />
             </Field>
-            <Field label="Email">
-              <input
+            <Field label="Email" error={fieldErrors.email}>
+            <input
                 type="email"
                 autoComplete="off"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="name@gmail.com"
+                required
                 className={fieldClass}
               />
             </Field>
-            <Field label="Position">
+            <Field label="Position" error={fieldErrors.position}>
               <ChoiceSelect
                 value={position}
                 onChange={setPosition}
@@ -272,7 +417,7 @@ export default function ManageEmployees() {
                 />
               )}
             </Field>
-            <Field label="Password">
+            <Field label="Password" error={fieldErrors.password}>
               <span className="relative mt-1.5 block">
                 <input
                   type={showPassword ? "text" : "password"}
@@ -280,11 +425,13 @@ export default function ManageEmployees() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter password"
-                  className={`${fieldClass} mt-0 pr-11`}
+                  required
+                  minLength={4}
+                  className={`${controlClass} pr-11`}
                 />
                 <button
                   type="button"
-                  className="absolute top-1/2 right-3 -translate-y-1/2 text-muted hover:text-violet"
+                  className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-muted hover:text-violet"
                   aria-label={showPassword ? "Hide password" : "Show password"}
                   onClick={() => setShowPassword((open) => !open)}
                 >
@@ -292,12 +439,13 @@ export default function ManageEmployees() {
                 </button>
               </span>
             </Field>
-            <Field label="Per day fee (PHP)">
-              <input
-                inputMode="decimal"
+            <Field label="Per day fee (PHP)" error={fieldErrors.fee}>
+            <input
+              inputMode="decimal"
                 value={fee}
                 onChange={(e) => setFee(feeDigits(e.target.value))}
                 placeholder="0.00"
+                required
                 className={fieldClass}
               />
             </Field>
@@ -327,36 +475,25 @@ export default function ManageEmployees() {
                   );
                 })}
               </div>
+              {fieldErrors.workDays && <p className="mt-1 text-xs font-normal text-red-600">{fieldErrors.workDays}</p>}
             </div>
-            <div className="flex justify-end sm:col-span-2">
-              <Button type="submit">Add employee</Button>
-            </div>
-          </form>
-        </Card>
-
-        <Card className="overflow-hidden p-0">
-          <div className="flex flex-col gap-3 px-6 pt-6 sm:flex-row sm:items-center sm:justify-between">
-            <h2 className="text-lg font-semibold text-heading">Employee list</h2>
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-              <span className="relative block">
-                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
-                <input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search employees..."
-                  className="w-full rounded-xl border border-line bg-white py-2.5 pr-4 pl-9 text-sm text-heading placeholder:text-muted/70 focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20 sm:w-56"
-                />
-              </span>
-              <ChoiceSelect
-                value={jobFilter}
-                onChange={setJobFilter}
-                placeholder="All jobs"
-                options={jobs}
-                allowAll
-                flush
-              />
-            </div>
+              <div className="flex justify-end gap-2 sm:col-span-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setShowAdd(false);
+                    setFormError(null);
+                    setFieldErrors({});
+                  }}
+                >
+                  Cancel
+            </Button>
+                <Button type="submit">Add employee</Button>
           </div>
+              </div>
+            </form>
+          )}
 
           {listed.length === 0 ? (
             <p className="px-6 py-6 text-sm text-muted">No employees match this search.</p>
@@ -415,7 +552,7 @@ export default function ManageEmployees() {
                   ))}
                 </tbody>
               </table>
-            </div>
+        </div>
           )}
         </Card>
         </>}
@@ -426,15 +563,14 @@ export default function ManageEmployees() {
           className="fixed inset-0 z-50 overflow-y-auto bg-navy/40 px-4 py-8"
           onClick={closeProfile}
         >
-          <div className="mx-auto flex min-h-full w-full max-w-2xl items-center">
-          <div className="w-full space-y-4" onClick={(event) => event.stopPropagation()}>
-            {error && <ErrorNote message={error} />}
+          <div className="mx-auto flex min-h-full w-full max-w-3xl items-center">
+          <div className="w-full" onClick={(event) => event.stopPropagation()}>
             <ProfilePanel
               employee={profile}
               jobs={jobs}
-              payroll={payroll?.rows.find((row) => row.employee_id === profile.id) ?? null}
               month={payroll?.month ?? ""}
               months={availableMonths}
+              error={error}
               onClose={closeProfile}
               onSaved={saveProfile}
               onWorkWeekSaved={refreshPayroll}
@@ -443,6 +579,152 @@ export default function ManageEmployees() {
           </div>
           </div>
         </div>
+      )}
+
+      {otOpen && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-4" onClick={() => setOtOpen(false)}>
+          <form
+            noValidate
+            onSubmit={askOvertime}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="overtime-request-title"
+            className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-line bg-white p-6 shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="overtime-request-title" className="text-xl font-bold text-heading">Request overtime</h3>
+                <p className="mt-1 text-sm text-muted">Choose who should receive this request. You can select more than one.</p>
+              </div>
+              <button type="button" className="rounded-full p-1 text-muted hover:text-violet" aria-label="Close" onClick={() => setOtOpen(false)}>
+                <X className="size-5" />
+              </button>
+            </div>
+            <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+              <span className="relative block flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
+                <input
+                  value={otQuery}
+                  onChange={(event) => setOtQuery(event.target.value)}
+                  placeholder="Search names..."
+                  className="w-full rounded-xl border border-line bg-white py-2.5 pr-4 pl-9 text-sm text-heading placeholder:text-muted/70 focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
+                />
+              </span>
+              <span className="sm:w-52">
+                <ChoiceSelect flush value={otPosition} onChange={setOtPosition} placeholder="All positions" options={jobs} allowAll />
+              </span>
+            </div>
+            <div className="mt-3 overflow-hidden rounded-2xl border border-line">
+              <div className="grid grid-cols-[1fr_11rem] items-center border-b border-line px-4 py-3 text-xs font-semibold tracking-[0.12em] text-muted uppercase">
+                <label className="flex items-center gap-3">
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-navy"
+                    aria-label="Select shown employees"
+                    checked={overtimeChoices.length > 0 && overtimeChoices.every((employee) => selectedIds.includes(employee.id))}
+                    onChange={() => {
+                      setOtPickError(null);
+                      const ids = overtimeChoices.map((employee) => employee.id);
+                      const every = ids.length > 0 && ids.every((id) => selectedIds.includes(id));
+                      setSelectedIds((current) => (every ? current.filter((id) => !ids.includes(id)) : [...new Set([...current, ...ids])]));
+                    }}
+                  />
+                  Employees
+                </label>
+                <span>Position</span>
+              </div>
+              <div className="max-h-52 overflow-y-auto">
+                {overtimeChoices.length === 0 ? (
+                  <p className="px-4 py-6 text-sm text-muted">No employees match this search.</p>
+                ) : (
+                  overtimeChoices.map((employee) => (
+                    <label key={employee.id} className="grid grid-cols-[1fr_11rem] items-center border-b border-line/70 px-4 py-2.5 text-sm last:border-0">
+                      <span className="flex min-w-0 items-center gap-3">
+                        <input
+                          type="checkbox"
+                          className="size-4 accent-navy"
+                          checked={selectedIds.includes(employee.id)}
+                          onChange={() => toggleSelected(employee.id)}
+                        />
+                        <span className="truncate font-semibold text-heading">{employee.name}</span>
+                      </span>
+                      <span className="truncate text-heading">{employee.position}</span>
+                    </label>
+                  ))
+                )}
+              </div>
+            </div>
+            {otPickError && <p className="mt-3 text-sm text-red-600">{otPickError}</p>}
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <Field label="Work day">
+                <input type="date" min={todayIso()} value={otDate} onChange={(event) => setOtDate(event.target.value)} className={fieldClass} />
+              </Field>
+              <div>
+                <p className="text-sm font-medium text-heading">Length</p>
+                <div className="mt-1.5 flex gap-2">
+                  <LengthChoice current={otLength} value="whole" label="Whole day" onClick={setOtLength} />
+                  <LengthChoice current={otLength} value="half" label="Half day" onClick={setOtLength} />
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <Field label="Reason" error={otReasonError}>
+                  <textarea
+                    value={otReason}
+                    rows={3}
+                    placeholder="Why is this overtime needed?"
+                    onChange={(event) => {
+                      setOtReason(event.target.value);
+                      if (otReasonError) setOtReasonError("");
+                    }}
+                    className={fieldClass}
+                  />
+                </Field>
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setOtOpen(false);
+                  setOtReasonError("");
+                  setOtPickError(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button type="submit">
+                <Send className="size-4" />
+                Send request
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {otDialog && otDate && otTargets.length > 0 && (
+        <ConfirmRequestDialog
+          people={otTargets.map((employee) => ({ name: employee.name, position: shown(employee.position) }))}
+          date={formatRequestDay(otDate)}
+          length={
+            otDialog === "duplicate"
+              ? requestDetails(findSessionRequest(otTargets[0].id, otDate)).length
+              : otLength === "whole"
+                ? "Whole day"
+                : "Half day"
+          }
+          reason={
+            otDialog === "duplicate"
+              ? requestDetails(findSessionRequest(otTargets[0].id, otDate)).reason
+              : otReason.trim()
+          }
+          sent={otDialog === "sent"}
+          duplicate={otDialog === "duplicate"}
+          extra={otDialog === "confirm" && otSkipped > 0 ? `${otSkipped} selected ${otSkipped === 1 ? "employee already has" : "employees already have"} a request for this day and will be skipped.` : undefined}
+          onCancel={otDialog === "sent" ? closeOvertimeSent : () => setOtDialog(null)}
+          onConfirm={otDialog === "confirm" ? sendOvertime : otDialog === "sent" ? closeOvertimeSent : () => setOtDialog(null)}
+        />
       )}
 
       {notice && (
@@ -527,8 +809,8 @@ export default function ManageEmployees() {
                 {busyId ? "Removing…" : "Remove"}
               </button>
             </div>
-          </div>
         </div>
+      </div>
       )}
     </>
   );
@@ -537,9 +819,9 @@ export default function ManageEmployees() {
 function ProfilePanel({
   employee,
   jobs,
-  payroll,
   month,
   months,
+  error,
   onClose,
   onSaved,
   onWorkWeekSaved,
@@ -547,16 +829,17 @@ function ProfilePanel({
 }: {
   employee: Employee;
   jobs: string[];
-  payroll: PayrollRow | null;
   month: string;
   months: string[];
+  error: string | null;
   onClose: () => void;
   onSaved: (employee: Employee) => void;
   onWorkWeekSaved: () => Promise<void>;
   onError: (message: string) => void;
 }) {
   const [tab, setTab] = useState<"profile" | "attendance" | "payroll">("profile");
-  const [detail, setDetail] = useState<PayrollDetail | null>(null);
+  const [attendanceByMonth, setAttendanceByMonth] = useState<Record<string, PayrollDetail>>({});
+  const [attendanceMonth, setAttendanceMonth] = useState(month);
   const [payrollMonth, setPayrollMonth] = useState(month);
   const [payrollView, setPayrollView] = useState<PayrollDetail | null>(null);
   const [editing, setEditing] = useState(false);
@@ -566,28 +849,28 @@ function ProfilePanel({
   const [workDays, setWorkDays] = useState<number[]>(employee.work_days);
   const [saving, setSaving] = useState(false);
   const [savingDays, setSavingDays] = useState(false);
-  const [requestOpen, setRequestOpen] = useState(false);
-  const [requestDate, setRequestDate] = useState("");
-  const [requestLength, setRequestLength] = useState<"whole" | "half">("whole");
-  const [requestDialog, setRequestDialog] = useState<null | "confirm" | "duplicate" | "sent">(null);
-  const { user } = useAuth();
 
   useEffect(() => {
-    if (!month) return;
+    if (!attendanceMonth) return;
     let ignore = false;
-    setDetail(null);
     api
-      .payrollDetail(employee.id, month)
+      .payrollDetail(employee.id, attendanceMonth)
       .then((row) => {
-        if (!ignore) setDetail(row);
+        if (!ignore) setAttendanceByMonth((current) => ({ ...current, [attendanceMonth]: row }));
       })
       .catch(() => {
-        if (!ignore) setDetail(null);
+        if (!ignore) {
+          setAttendanceByMonth((current) => {
+            const next = { ...current };
+            delete next[attendanceMonth];
+            return next;
+          });
+        }
       });
     return () => {
       ignore = true;
     };
-  }, [employee.id, month]);
+  }, [employee.id, attendanceMonth]);
 
   useEffect(() => {
     if (!payrollMonth) return;
@@ -612,11 +895,9 @@ function ProfilePanel({
     setCustomJob(jobs.includes(employee.position) ? "" : employee.position);
     setFee(String(employee.per_day_fee));
     setWorkDays([...employee.work_days]);
+    setAttendanceByMonth({});
+    setAttendanceMonth(month);
     setPayrollMonth(month);
-    setRequestOpen(false);
-    setRequestDate("");
-    setRequestLength("whole");
-    setRequestDialog(null);
     // Reset only when a different employee is opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [employee.id]);
@@ -624,8 +905,12 @@ function ProfilePanel({
   async function save() {
     const jobTitle = position === "other" ? customJob.trim() : position;
     const perDayFee = Number(fee);
-    if (!jobTitle || !Number.isFinite(perDayFee) || perDayFee <= 0) {
-      onError("Position and a per day fee greater than 0 are required.");
+    if (!jobTitle) {
+      onError("Position is required.");
+      return;
+    }
+    if (!Number.isFinite(perDayFee) || perDayFee <= 0) {
+      onError("Per day fee must be greater than 0.");
       return;
     }
     setSaving(true);
@@ -657,7 +942,10 @@ function ProfilePanel({
       const updated = await api.updateEmployee(employee.id, { work_days: workDays });
       onSaved(updated);
       await onWorkWeekSaved();
-      if (month) setDetail(await api.payrollDetail(employee.id, month));
+      if (attendanceMonth) {
+        const row = await api.payrollDetail(employee.id, attendanceMonth);
+        setAttendanceByMonth((current) => ({ ...current, [attendanceMonth]: row }));
+      }
     } catch (e) {
       onError(e instanceof ApiError ? e.message : "Could not update the work week.");
     } finally {
@@ -668,110 +956,118 @@ function ProfilePanel({
   const savedWorkDays = [...employee.work_days].sort((a, b) => a - b).join(",");
   const workWeekChanged = [...workDays].sort((a, b) => a - b).join(",") !== savedWorkDays;
 
-  function askOvertimeRequest() {
-    if (!requestDate || requestDate < todayIso()) {
-      onError("Choose today or a later day.");
-      return;
-    }
-    setRequestDialog(findSessionRequest(employee.id, requestDate) ? "duplicate" : "confirm");
-  }
-
-  function sendOvertimeRequest() {
-    const length = requestLength === "whole" ? "a whole day" : "a half day";
-    const hrName = user?.name || "HR";
-    addSessionRequest({
-      title: "Overtime request",
-      kind: "payroll",
-      employeeId: employee.id,
-      workDate: requestDate,
-      dayLength: requestLength,
-      message: `${hrName} requested ${employee.name} to work on ${formatRequestDay(requestDate)} for ${length}.`,
-    });
-    setRequestDialog("sent");
-  }
-
-  function closeSentRequest() {
-    setRequestDialog(null);
-    setRequestOpen(false);
-    setRequestDate("");
-    setRequestLength("whole");
-  }
+  const attendance = attendanceMonth ? attendanceByMonth[attendanceMonth] : undefined;
+  const email = employee.email?.trim() || "No login yet";
+  const phone = employee.phone?.trim() || "—";
+  const address = employee.location?.trim() || "—";
 
   return (
-    <div role="dialog" aria-modal="true" aria-labelledby="profile-title">
-    <Card>
-        <div className="relative">
-          <button type="button" className="absolute top-0 right-0 rounded-full p-1 text-muted hover:text-violet" aria-label="Close profile" onClick={onClose}>
-            <X className="size-5" />
-          </button>
-          <div className="flex flex-col items-center px-8 text-center">
-            <Avatar name={employee.name} createdAt={employee.created_at} large />
-            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-              <h2 id="profile-title" className="text-lg font-semibold text-heading">
-                {employee.name}
-              </h2>
-              <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">Active</span>
-            </div>
-            <p className="text-sm text-muted">{employee.position}</p>
+    <div role="dialog" aria-modal="true" aria-labelledby="profile-title" className="overflow-hidden rounded-3xl border border-line bg-white shadow-xl">
+      <div className="relative border-b border-violet/10 bg-linear-to-r from-violet/15 via-lilac/40 to-white px-5 py-3">
+        <button type="button" className="absolute top-3.5 right-3.5 rounded-full p-1 text-muted hover:text-violet" aria-label="Close profile" onClick={onClose}>
+          <X className="size-5" />
+        </button>
+        <div className="flex items-center gap-3 pr-8">
+          <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-white text-violet shadow-sm ring-1 ring-violet/15" aria-hidden>
+            <UserRound className="size-5" strokeWidth={2.25} />
+          </span>
+          <div>
+            <h2 id="profile-title" className="text-lg font-semibold text-heading">Employee profile</h2>
+            <p className="text-sm text-muted">View and manage employee details.</p>
           </div>
         </div>
-
-        <div className="mx-auto mt-6 flex w-fit max-w-full gap-1 rounded-2xl bg-paper p-1 max-[400px]:[&_svg]:hidden" role="tablist">
-          <TabButton current={tab} value="profile" icon={<UserRound className="size-4" />} label="Profile" onClick={setTab} />
-          <TabButton current={tab} value="attendance" icon={<CalendarDays className="size-4" />} label="Attendance" onClick={setTab} />
-          <TabButton current={tab} value="payroll" icon={<Wallet className="size-4" />} label="Payroll" onClick={setTab} />
+      </div>
+      {error && (
+        <div className="px-6 pt-4">
+          <ErrorNote message={error} />
         </div>
+      )}
+      <div className="grid lg:grid-cols-[240px_1fr]">
+        <aside className="p-4 lg:border-r lg:border-line">
+          <div className="overflow-hidden rounded-3xl border border-violet/15 bg-white shadow-sm">
+            <div className="bg-linear-to-b from-violet/25 via-lilac/40 to-white px-3 pt-6 pb-5 text-center">
+              <div className="mx-auto w-fit">
+                <Avatar name={employee.name} createdAt={employee.created_at} large />
+              </div>
+              <p className="mt-3 text-base font-bold text-heading">{employee.name}</p>
+              <p className="mt-0.5 text-sm text-muted">{shown(employee.position)}</p>
+              <p className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden />
+                Active
+              </p>
+            </div>
+            <div className="space-y-2.5 border-t border-violet/10 px-4 py-4 text-left">
+              <DetailText label="Email" icon={<Mail className="size-4" />} value={email} />
+              <DetailText label="Contact number" icon={<Phone className="size-4" />} value={phone} />
+              <DetailText label="Address" icon={<MapPin className="size-4" />} value={address} />
+            </div>
+          </div>
+        </aside>
+        <div className="px-4 py-4">
+          <div className="inline-flex max-w-full rounded-full border border-line bg-white p-1" role="tablist">
+            <TabButton current={tab} value="profile" icon={<UserRound className="size-4" />} label="Profile" onClick={setTab} />
+            <TabButton current={tab} value="attendance" icon={<CalendarDays className="size-4" />} label="Attendance" onClick={setTab} />
+            <TabButton current={tab} value="payroll" icon={<Wallet className="size-4" />} label="Payroll" onClick={setTab} />
+          </div>
 
         {tab === "profile" && (
-          <div className="mt-6 space-y-6">
-            <section>
-              <h3 className="text-sm font-semibold text-heading">Personal information</h3>
-              <div className="mt-3 space-y-4">
-                <DetailText label="Email" icon={<Mail className="size-4" />} value={employee.email || "No login yet"} />
-                <DetailText label="Contact number" icon={<Phone className="size-4" />} value={employee.phone || "—"} />
-                <DetailText label="Address" icon={<MapPin className="size-4" />} value={employee.location || "—"} />
-              </div>
-            </section>
-            <section>
-              <h3 className="text-sm font-semibold text-heading">Employment information</h3>
+          <div className="mt-3 space-y-3">
+            <InfoCard icon={<UserRound className="size-4" />} title="Personal information">
+              <FactRow label="Full name" value={employee.name} />
+              <FactRow label="Email address" value={email} />
+              <FactRow label="Contact number" value={phone} />
+              <FactRow label="Address" value={address} />
+            </InfoCard>
+            <InfoCard
+              icon={<Briefcase className="size-4" />}
+              title="Employment information"
+              action={
+                editing ? null : (
+                  <Button type="button" className="px-4 py-2" onClick={() => setEditing(true)}>
+                    <Pencil className="size-4" />
+                    Edit
+                  </Button>
+                )
+              }
+            >
               {editing ? (
-                <div className="mt-3 space-y-3">
-                  <Field label="Position">
-                    <ChoiceSelect value={position} onChange={setPosition} placeholder="Select a position" options={jobs} otherLabel="Others/Specify" />
-                    {position === "other" && (
-                      <input value={customJob} onChange={(e) => setCustomJob(e.target.value)} placeholder="Type the job title" className={fieldClass} />
-                    )}
-                  </Field>
-                  <Field label="Per day fee (PHP)">
-                    <input inputMode="decimal" value={fee} onChange={(e) => setFee(feeDigits(e.target.value))} className={fieldClass} />
-                  </Field>
+                <div className="py-1.5">
+                  <div className="grid grid-cols-[9.5rem_1fr] items-center gap-4 py-1.5 text-sm">
+                    <p className="text-muted">Position</p>
+                    <div>
+                      <ChoiceSelect flush value={position} onChange={setPosition} placeholder="Select a position" options={jobs} otherLabel="Others/Specify" />
+                      {position === "other" && (
+                        <input value={customJob} onChange={(e) => setCustomJob(e.target.value)} placeholder="Type the job title" className={`${controlClass} mt-2`} />
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-[9.5rem_1fr] items-center gap-4 py-1.5 text-sm">
+                    <p className="text-muted">Daily fee</p>
+                    <input inputMode="decimal" value={fee} onChange={(e) => setFee(feeDigits(e.target.value))} aria-label="Daily fee" className={controlClass} />
+                  </div>
+                  <FactRow label="Joined" value={formatJoined(employee.created_at)} />
+                  <div className="flex justify-end gap-2 pt-1">
+                    <Button variant="outline" disabled={saving} onClick={() => setEditing(false)}>
+                      Cancel
+                    </Button>
+                    <Button disabled={saving} onClick={save}>
+                      {saving ? "Saving…" : "Save"}
+                    </Button>
+                  </div>
                 </div>
               ) : (
-                <div className="mt-3 space-y-4">
-                  <DetailText label="Position" value={employee.position} />
-                  <DetailText label="Daily fee" value={`${formatPeso(employee.per_day_fee)} per day`} />
-                </div>
-              )}
-              <div className="mt-4">
-                <DetailText label="Joined" value={formatJoined(employee.created_at)} />
-              </div>
-            </section>
-            <div className="flex justify-end gap-2">
-              {editing ? (
                 <>
-                  <Button variant="outline" disabled={saving} onClick={() => setEditing(false)}>
-                    Cancel
-                  </Button>
-                  <Button disabled={saving} onClick={save}>
-                    {saving ? "Saving…" : "Save profile"}
-                  </Button>
+                  <FactRow label="Position" value={shown(employee.position)} />
+                  <FactRow label="Daily fee" value={`${formatPeso(employee.per_day_fee)} per day`} />
+                  <FactRow label="Joined" value={formatJoined(employee.created_at)} />
                 </>
-              ) : (
-                <Button onClick={() => setEditing(true)}>
-                  Edit profile
-                </Button>
               )}
-            </div>
+            </InfoCard>
+            <InfoCard icon={<Shield className="size-4" />} title="Account information">
+              <FactRow label="Account role" value="Employee" />
+              <FactRow label="Account status" value="Active" tone="good" />
+              <FactRow label="Last login" value="—" />
+            </InfoCard>
           </div>
         )}
 
@@ -783,22 +1079,22 @@ function ProfilePanel({
               <div className="mt-3 flex justify-center gap-1.5" role="group" aria-label={`Working days for ${employee.name}`}>
                 {WEEKDAY_LETTER.map((letter, day) => {
                   const on = workDays.includes(day);
-                  return (
-                    <button
+          return (
+            <button
                       key={day}
-                      type="button"
-                      aria-pressed={on}
+              type="button"
+              aria-pressed={on}
                       aria-label={WEEKDAY_SHORT[day]}
                       onClick={() => toggleWorkDay(day)}
-                      className={`size-9 rounded-full text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 ${
-                        on ? "bg-navy text-white" : "bg-line/60 text-muted hover:text-violet"
-                      }`}
-                    >
-                      {letter}
-                    </button>
-                  );
-                })}
-              </div>
+              className={`size-9 rounded-full text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 ${
+                on ? "bg-navy text-white" : "bg-line/60 text-muted hover:text-violet"
+              }`}
+            >
+              {letter}
+            </button>
+          );
+        })}
+      </div>
               <p className="mt-2 text-xs text-muted">This is the work week used for salary. Other days are paid as overtime.</p>
               {workWeekChanged && (
                 <Button className="mt-3" disabled={savingDays} onClick={saveWorkWeek}>
@@ -806,55 +1102,23 @@ function ProfilePanel({
                 </Button>
               )}
             </div>
-            {!month || !payroll ? (
+            {!attendanceMonth || months.length === 0 ? (
               <p className="mt-6 text-sm text-muted">No attendance for this month yet.</p>
             ) : (
             <div className="mt-6">
-              <p className="text-sm text-muted">{formatMonth(month)}</p>
-              <dl className="mt-3 space-y-3 text-sm">
-                <InfoRow label="Days worked" value={String(payroll.days_worked)} />
-                {detail && (
-                  <AttendanceCalendar
-                    month={month}
-                    worked={[...detail.regular_dates, ...detail.ot_dates, ...detail.holiday_dates]}
-                    overtime={detail.ot_dates}
-                    workDays={detail.work_days}
-                  />
-                )}
-                <InfoRow label="Overtime days" value={String(payroll.ot_days)} />
-                <InfoRow label="Holiday days" value={String(payroll.holiday_days)} />
-              </dl>
+              <YearMonthSelect months={months} value={attendanceMonth} onChange={setAttendanceMonth} />
               <div className="mt-4">
-                {requestOpen ? (
-                  <div className="space-y-3 rounded-xl border border-line bg-paper/40 p-4">
-                    <Field label="Work day">
-                      <input
-                        type="date"
-                        min={todayIso()}
-                        value={requestDate}
-                        onChange={(event) => setRequestDate(event.target.value)}
-                        className={fieldClass}
-                      />
-                    </Field>
-                    <div>
-                      <p className="text-sm font-medium text-heading">Length</p>
-                      <div className="mt-1.5 flex gap-2">
-                        <LengthChoice current={requestLength} value="whole" label="Whole day" onClick={setRequestLength} />
-                        <LengthChoice current={requestLength} value="half" label="Half day" onClick={setRequestLength} />
-                      </div>
-                    </div>
-                    <div className="flex justify-end gap-2">
-                      <Button variant="outline" onClick={() => setRequestOpen(false)}>
-                        Cancel
-                      </Button>
-                      <Button onClick={askOvertimeRequest}>Send request</Button>
-                    </div>
-                  </div>
-                ) : (
-                  <Button variant="outline" onClick={() => setRequestOpen(true)}>
-                    Request overtime
-                  </Button>
-                )}
+                <AttendanceCalendar
+                  month={attendanceMonth}
+                  worked={attendance ? [...attendance.regular_dates, ...attendance.ot_dates, ...attendance.holiday_dates] : []}
+                  overtime={attendance?.ot_dates ?? []}
+                  workDays={attendance?.work_days ?? []}
+                />
+              </div>
+              <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                <CountCard icon={<CalendarDays className="size-4" />} label="Days worked" value={attendance ? String(attendance.days_worked) : "—"} />
+                <CountCard icon={<Clock className="size-4" />} label="Overtime days" value={attendance ? String(attendance.ot_days) : "—"} />
+                <CountCard icon={<CalendarDays className="size-4" />} label="Holiday days" value={attendance ? String(attendance.holiday_days) : "—"} />
               </div>
             </div>
             )}
@@ -883,74 +1147,131 @@ function ProfilePanel({
             />
           </div>
         )}
-    </Card>
-    {requestDialog === "confirm" && requestDate && (
-      <RequestDialog
-        title="Send this request?"
-        message={`Are you sure you want to request ${employee.name} to work on ${formatRequestDay(requestDate)} for a ${requestLength === "whole" ? "whole day" : "half day"}?`}
-        confirmLabel="Send request"
-        onCancel={() => setRequestDialog(null)}
-        onConfirm={sendOvertimeRequest}
-      />
-    )}
-    {requestDialog === "duplicate" && requestDate && (
-      <RequestDialog
-        title="Request already sent"
-        message={duplicateRequestMessage(employee.id, employee.name, requestDate)}
-        confirmLabel="OK"
-        onConfirm={() => setRequestDialog(null)}
-      />
-    )}
-    {requestDialog === "sent" && requestDate && (
-      <RequestDialog
-        title="Request sent"
-        message={`Successfully sent the request for ${employee.name} on ${formatRequestDay(requestDate)} for a ${requestLength === "whole" ? "whole day" : "half day"}.`}
-        confirmLabel="OK"
-        onConfirm={closeSentRequest}
-      />
-    )}
+        </div>
+      </div>
+      <div className="flex justify-end border-t border-line px-5 py-3">
+        <Button type="button" onClick={onClose}>Close</Button>
+      </div>
     </div>
   );
 }
 
-function RequestDialog({
-  title,
-  message,
-  confirmLabel,
-  onConfirm,
+function ConfirmRequestDialog({
+  people,
+  date,
+  length,
+  reason,
+  sent = false,
+  duplicate = false,
+  extra,
   onCancel,
+  onConfirm,
 }: {
-  title: string;
-  message: string;
-  confirmLabel: string;
+  people: { name: string; position: string }[];
+  date: string;
+  length: string;
+  reason: string;
+  sent?: boolean;
+  duplicate?: boolean;
+  extra?: string;
+  onCancel: () => void;
   onConfirm: () => void;
-  onCancel?: () => void;
 }) {
+  const count = people.length;
+  const lead = people[0]?.name ?? "this employee";
+  const summary = duplicate
+    ? count === 1
+      ? `You already sent a request for ${lead}.`
+      : `You already sent a request for these ${count} employees.`
+    : sent
+      ? count === 1
+        ? `The request for ${lead} was sent.`
+        : `The request was sent to ${count} employees.`
+      : count === 1
+        ? `Are you sure you want to request ${lead} to work?`
+        : `Are you sure you want to request ${count} employees to work?`;
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6">
-      <div role="dialog" aria-modal="true" aria-labelledby="request-dialog-title" className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl">
-        <p id="request-dialog-title" className="text-lg font-semibold text-heading">
-          {title}
-        </p>
-        <p className="mt-2 text-sm text-muted">{message}</p>
-        <div className="mt-6 flex justify-end gap-2">
-          {onCancel && (
-            <Button variant="outline" onClick={onCancel}>
-              Cancel
-            </Button>
-          )}
-          <Button onClick={onConfirm}>{confirmLabel}</Button>
+    <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-4">
+      <div role="dialog" aria-modal="true" aria-labelledby="confirm-request-title" className="w-full max-w-2xl overflow-hidden rounded-3xl border border-line bg-white shadow-xl">
+        <div className="relative bg-white px-8 pt-8 pb-5 text-center">
+          <button type="button" className="absolute top-4 right-4 z-10 rounded-full p-1 text-muted hover:text-violet" aria-label="Close" onClick={onCancel}>
+            <X className="size-5" />
+          </button>
+          <span className="relative inline-flex h-16 w-16 items-center justify-center rounded-full border border-line bg-white text-violet shadow-sm">
+            {sent && !duplicate ? <CircleCheck className="size-8" /> : <CalendarClock className="size-8" />}
+          </span>
+          <h3 id="confirm-request-title" className="relative mt-3 text-xl font-bold text-heading">
+            {duplicate ? "Request already sent" : sent ? "Request sent" : "Send this request?"}
+          </h3>
+          <p className="relative mt-1 text-sm text-heading">{summary}</p>
+          {!sent && !duplicate && <p className="relative mt-1 text-xs text-muted">Please review the summary below before proceeding.</p>}
+        </div>
+        <div className="px-6 pb-6">
+          <section className="overflow-hidden rounded-2xl border border-line bg-white">
+            <div className="flex items-center gap-2 border-b border-line bg-white px-4 py-2.5 text-sm font-semibold text-heading">
+              <UserRound className="size-4 text-violet" />
+              Request Summary
+            </div>
+            <div className="flex items-center gap-6 px-5 py-4">
+              <div className={`shrink-0 space-y-3 ${count > 1 ? "max-h-44 w-56 overflow-y-auto" : "w-52"}`}>
+                {people.map((person, index) => (
+                  <div key={`${person.name}-${index}`} className="flex items-center gap-3">
+                    <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-line bg-white text-lg font-semibold text-violet">
+                      {person.name.trim().charAt(0).toUpperCase() || "?"}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-bold text-heading">{person.name}</p>
+                      <p className="truncate text-sm text-muted">{person.position}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="min-w-0 flex-1 space-y-3 border-l border-line pl-6">
+                <SummaryLine icon={<CalendarDays className="size-4" />} label="Date" value={date} />
+                <SummaryLine icon={<Clock className="size-4" />} label="Length" value={length} />
+                <SummaryLine icon={<FileText className="size-4" />} label="Reason" value={reason} />
+              </div>
+            </div>
+          </section>
+          <p className="mt-3 flex items-center gap-2 rounded-xl border border-line bg-white px-3 py-2.5 text-sm text-heading">
+            <Info className="size-4 shrink-0 text-violet" />
+            {extra
+              ? extra
+              : duplicate
+                ? `This request is already waiting for the ${count === 1 ? "employee" : "employees"}.`
+                : sent
+                  ? `The ${count === 1 ? "employee" : "employees"} can now review this request.`
+                  : `This request will be sent to the ${count === 1 ? "employee" : "employees"} for approval.`}
+          </p>
+          <div className="mt-5 flex justify-center gap-3">
+            {sent || duplicate ? (
+              <Button onClick={onConfirm}>OK</Button>
+            ) : (
+              <>
+                <Button variant="outline" onClick={onCancel}>
+                  Cancel
+      </Button>
+                <Button onClick={onConfirm}>
+                  <Send className="size-4" />
+                  Send Request
+                </Button>
+              </>
+            )}
+          </div>
         </div>
       </div>
     </div>
   );
 }
 
-function duplicateRequestMessage(employeeId: string, name: string, workDate: string) {
-  const sent = findSessionRequest(employeeId, workDate);
-  const length = sent ? requestLengthLabel(sent) : "";
-  const when = formatRequestDay(workDate);
-  return `You already sent a request for ${name} on ${when}${length ? ` for ${length}` : ""}.`;
+function SummaryLine({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
+  return (
+    <div className="flex items-center gap-3 text-sm">
+      <span className="shrink-0 text-violet">{icon}</span>
+      <span className="w-16 shrink-0 text-muted">{label}</span>
+      <span className="min-w-0 font-semibold break-words text-heading">{value}</span>
+    </div>
+  );
 }
 
 function todayIso() {
@@ -1076,18 +1397,74 @@ function MonthFacts({ month, empty, rows }: { month: string; empty: string; rows
 
 function formatJoined(iso: string) {
   const parsed = new Date(iso);
-  if (!iso || Number.isNaN(parsed.getTime())) return "—";
+  if (!iso || Number.isNaN(parsed.getTime())) return "Not provided";
   return parsed.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
+}
+
+function CountCard({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
+  return (
+    <section className="overflow-hidden rounded-2xl border border-line bg-white">
+      <div className="flex items-center gap-2 bg-violet/10 px-3 py-2.5 text-xs font-semibold text-heading">
+        <span className="text-violet">{icon}</span>
+        {label}
+      </div>
+      <p className="px-3 py-3 text-lg font-bold text-heading">{value}</p>
+    </section>
+  );
+}
+
+function InfoCard({
+  icon,
+  title,
+  action,
+  children,
+}: {
+  icon: ReactNode;
+  title: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="overflow-hidden rounded-2xl border border-line">
+      <div className="flex items-center justify-between gap-3 bg-violet/10 px-4 py-2.5">
+        <div className="flex items-center gap-2 text-sm font-semibold text-heading">
+          <span className="text-violet">{icon}</span>
+          {title}
+        </div>
+        {action}
+      </div>
+      <dl className="px-4 py-1">{children}</dl>
+    </section>
+  );
+}
+
+function shown(value: string | undefined | null) {
+  const text = (value ?? "").trim();
+  return text || "Not provided";
+}
+
+function FactRow({ label, value, tone = "default" }: { label: string; value: string; tone?: "default" | "good" }) {
+  const missing = value === "Not provided" || value === "—" || value === "No login yet" || value === "No account linked";
+  const color = tone === "good" ? "text-emerald-600" : missing ? "text-muted" : "text-heading";
+  return (
+    <div className="grid grid-cols-[9.5rem_1fr] items-baseline gap-4 py-1.5 text-sm">
+      <dt className="text-muted">{label}</dt>
+      <dd className={`inline-flex min-w-0 items-center gap-1.5 font-bold break-words ${color}`}>
+        {tone === "good" && <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden />}
+        {value}
+      </dd>
+    </div>
+  );
 }
 
 function DetailText({ label, value, icon }: { label: string; value: string; icon?: ReactNode }) {
   if (icon) {
     return (
-      <div className="flex items-center gap-3">
-        <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-violet/10 text-violet" title={label} aria-label={label}>
+      <div className="flex items-center gap-2.5">
+        <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-violet/10 text-violet" title={label} aria-label={label}>
           {icon}
         </span>
-        <p className="text-sm font-medium text-heading">{value}</p>
+        <p className={`min-w-0 break-words text-sm font-semibold ${value === "—" || value === "No login yet" || value === "Not provided" ? "text-muted" : "text-heading"}`}>{value}</p>
       </div>
     );
   }
@@ -1127,8 +1504,8 @@ function TabButton({
       type="button"
       role="tab"
       aria-selected={active}
-      className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-semibold sm:text-sm ${
-        active ? "bg-white text-violet shadow-sm" : "text-muted hover:text-violet"
+      className={`inline-flex items-center justify-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-semibold ${
+        active ? "bg-navy text-white shadow-sm" : "text-muted hover:text-navy"
       }`}
       onClick={() => onClick(value)}
     >
@@ -1147,18 +1524,27 @@ function isNewHire(createdAt: string | undefined) {
   return new Date() < threeMonthsLater;
 }
 
-function Avatar({ name, createdAt, large = false }: { name: string; createdAt?: string; large?: boolean }) {
+function Avatar({
+  name,
+  createdAt,
+  large = false,
+  medium = false,
+}: {
+  name: string;
+  createdAt?: string;
+  large?: boolean;
+  medium?: boolean;
+}) {
+  const size = large ? "size-24 text-3xl" : medium ? "size-16 text-xl" : "size-10 text-sm";
   return (
-    <span className={`relative grid shrink-0 place-items-center ${large ? "size-24" : "size-10"}`}>
+    <span className={`relative grid shrink-0 place-items-center ${large ? "size-24" : medium ? "size-16" : "size-10"}`}>
       {isNewHire(createdAt) && (
         <span className="absolute -top-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-violet px-1.5 text-[9px] leading-4 font-bold tracking-wide text-white uppercase">
           New
         </span>
       )}
       <span
-        className={`grid place-items-center rounded-full bg-violet/15 font-semibold text-violet ${
-          large ? "size-24 text-3xl" : "size-10 text-sm"
-        }`}
+        className={`grid place-items-center rounded-full bg-violet/15 font-semibold text-violet ${size}`}
       >
         {name.trim().charAt(0).toUpperCase() || "?"}
       </span>
@@ -1166,11 +1552,12 @@ function Avatar({ name, createdAt, large = false }: { name: string; createdAt?: 
   );
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
+function Field({ label, error, children }: { label: string; error?: string; children: ReactNode }) {
   return (
     <label className="block text-sm font-medium text-heading">
       {label}
       {children}
+      {error && <span className="mt-1 block text-xs font-normal text-red-600">{error}</span>}
     </label>
   );
 }

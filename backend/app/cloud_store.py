@@ -351,6 +351,145 @@ class CloudStore:
                 row["breaks"] = []
         return [{"work_date": str(row.get("work_date") or "")[:10], **_punch_fields(row)} for row in rows]
 
+    def _staff_rows(self, user_id: str, work_date: str | None = None, year: int | None = None) -> list[dict]:
+        query = self.secret.table("staff_attendance").select("work_date,time_in,time_out,breaks").eq("user_id", user_id)
+        if work_date is not None:
+            query = query.eq("work_date", work_date).limit(1)
+        if year is not None:
+            query = query.gte("work_date", f"{year:04d}-01-01").lte("work_date", f"{year:04d}-12-31").order("work_date", desc=True)
+        return query.execute().data or []
+
+    def _staff_is_admin(self, user_id: str) -> bool:
+        rows = self.secret.table("profiles").select("role").eq("id", user_id).limit(1).execute().data or []
+        return bool(rows) and rows[0].get("role") == "admin"
+
+    def staff_today(self, user_id: str) -> dict | None:
+        if not self._staff_is_admin(user_id):
+            return None
+        rows = self._staff_rows(user_id, work_date=date.today().isoformat())
+        return _punch_fields(rows[0] if rows else None)
+
+    def staff_history(self, user_id: str, year: int) -> list[dict] | None:
+        if not self._staff_is_admin(user_id):
+            return None
+        rows = self._staff_rows(user_id, year=year)
+        return [{"work_date": str(row.get("work_date") or "")[:10], **_punch_fields(row)} for row in rows]
+
+    def staff_time_in(self, user_id: str) -> dict | None:
+        if not self._staff_is_admin(user_id):
+            return None
+        today = date.today().isoformat()
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        current = self._staff_rows(user_id, work_date=today)
+        if not current:
+            self._run(
+                lambda: self.secret.table("staff_attendance").insert(
+                    {"user_id": user_id, "work_date": today, "time_in": now}
+                )
+            )
+        elif not current[0].get("time_in"):
+            self._run(
+                lambda: self.secret.table("staff_attendance").update({"time_in": now}).eq("user_id", user_id).eq(
+                    "work_date", today
+                )
+            )
+        return self.staff_today(user_id)
+
+    def staff_time_out(self, user_id: str) -> dict | None | bool:
+        if not self._staff_is_admin(user_id):
+            return None
+        today = date.today().isoformat()
+        current = self._staff_rows(user_id, work_date=today)
+        if not current or not current[0].get("time_in"):
+            return False
+        if not current[0].get("time_out"):
+            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            breaks = _clean_breaks(current[0].get("breaks"))
+            changes: dict = {"time_out": now}
+            if breaks and not breaks[-1]["end"]:
+                breaks[-1]["end"] = now
+                changes["breaks"] = breaks
+            self._run(
+                lambda: self.secret.table("staff_attendance").update(changes).eq("user_id", user_id).eq("work_date", today)
+            )
+        return self.staff_today(user_id)
+
+    def staff_start_break(self, user_id: str) -> dict | None | bool | str:
+        if not self._staff_is_admin(user_id):
+            return None
+        today = date.today().isoformat()
+        current = self._staff_rows(user_id, work_date=today)
+        if not current or not current[0].get("time_in"):
+            return False
+        if current[0].get("time_out"):
+            return "Time out is already saved"
+        breaks = _clean_breaks(current[0].get("breaks"))
+        if breaks and breaks[-1]["end"] is None:
+            return "Already on break"
+        breaks.append({"start": datetime.now().astimezone().isoformat(timespec="seconds"), "end": None})
+        self._run(
+            lambda: self.secret.table("staff_attendance").update({"breaks": breaks}).eq("user_id", user_id).eq(
+                "work_date", today
+            )
+        )
+        return self.staff_today(user_id)
+
+    def staff_end_break(self, user_id: str) -> dict | None | bool | str:
+        if not self._staff_is_admin(user_id):
+            return None
+        today = date.today().isoformat()
+        current = self._staff_rows(user_id, work_date=today)
+        if not current or not current[0].get("time_in"):
+            return False
+        if current[0].get("time_out"):
+            return "Time out is already saved"
+        breaks = _clean_breaks(current[0].get("breaks"))
+        if not breaks or breaks[-1]["end"]:
+            return "Start a break first"
+        breaks[-1]["end"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        self._run(
+            lambda: self.secret.table("staff_attendance").update({"breaks": breaks}).eq("user_id", user_id).eq(
+                "work_date", today
+            )
+        )
+        return self.staff_today(user_id)
+
+    def team_attendance(self, work_date: str) -> list[dict]:
+        people = self.secret.table("employees").select("id,name,position").order("name").execute().data or []
+        try:
+            rows = (
+                self.secret.table("attendance")
+                .select("employee_id,time_in,time_out,breaks")
+                .eq("work_date", work_date)
+                .execute()
+                .data
+                or []
+            )
+        except Exception as exc:
+            if "breaks" not in str(exc):
+                raise
+            rows = (
+                self.secret.table("attendance")
+                .select("employee_id,time_in,time_out")
+                .eq("work_date", work_date)
+                .execute()
+                .data
+                or []
+            )
+            for row in rows:
+                row["breaks"] = []
+        by_id = {row["employee_id"]: row for row in rows}
+        return [
+            {
+                "employee_id": person["id"],
+                "name": person["name"],
+                "position": person.get("position") or "",
+                "work_date": work_date,
+                **_punch_fields(by_id.get(person["id"])),
+            }
+            for person in people
+        ]
+
     def today_punch(self, employee_id: str) -> dict | None:
         if self.get_employee(employee_id) is None:
             return None

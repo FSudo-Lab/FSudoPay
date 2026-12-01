@@ -161,6 +161,7 @@ def _apply(doc: dict) -> None:
         "employees": employees,
         "attendance": attendance,
         "punches": punches,
+        "staff_punches": _load_staff_punches(doc.get("staff_punches")),
         "payments": payments,
         "settings": settings,
         "notifications": notifications,
@@ -191,6 +192,7 @@ def _document() -> dict:
             for employee_id, days in _state["attendance"].items()
         },
         "punches": _state.get("punches", {}),
+        "staff_punches": _state.get("staff_punches", {}),
         "payments": payments,
     }
 
@@ -330,6 +332,25 @@ def _punch_fields(row: dict | None) -> dict:
 
 def _blank_punch() -> dict:
     return {"time_in": None, "time_out": None, "breaks": []}
+
+
+def _load_staff_punches(raw) -> dict:
+    punches: dict[str, dict] = {}
+    if not isinstance(raw, dict):
+        return punches
+    for user_id, days in raw.items():
+        if not isinstance(days, dict):
+            continue
+        punches[str(user_id)] = {
+            str(day): {
+                "time_in": item.get("time_in") or None,
+                "time_out": item.get("time_out") or None,
+                "breaks": _clean_breaks(item.get("breaks")),
+            }
+            for day, item in days.items()
+            if isinstance(item, dict)
+        }
+    return punches
 
 
 def _today_key() -> str:
@@ -502,6 +523,146 @@ def time_history(employee_id: str, year: int) -> list[dict] | None:
             if str(day).startswith(prefix)
         ]
         rows.sort(key=lambda item: item["work_date"], reverse=True)
+        return rows
+
+
+def _staff_cloud(method, user_id: str):
+    try:
+        return method(user_id)
+    except Exception as exc:
+        if type(exc).__name__ == "APIError" and "does not exist" in str(exc):
+            raise TimeTrackingNotReady("HR time in is not ready yet. Update the database first.") from exc
+        raise
+
+
+def _staff_known(user_id: str) -> bool:
+    return any(user["id"] == user_id and user.get("role") == "admin" for user in _state["users"])
+
+
+def staff_today(user_id: str) -> dict | None:
+    """Today's time record for an HR account. None when that account does not exist."""
+    if (cloud := _cloud()) is not None:
+        return _staff_cloud(cloud.staff_today, user_id)
+    with _lock:
+        if not _staff_known(user_id):
+            return None
+        row = _state.setdefault("staff_punches", {}).get(user_id, {}).get(_today_key())
+        return _punch_fields(row)
+
+
+def staff_history(user_id: str, year: int) -> list[dict] | None:
+    if (cloud := _cloud()) is not None:
+        return _staff_cloud(lambda uid: cloud.staff_history(uid, year), user_id)
+    with _lock:
+        if not _staff_known(user_id):
+            return None
+        prefix = f"{year:04d}-"
+        rows = [
+            {"work_date": day, **_punch_fields(row)}
+            for day, row in _state.setdefault("staff_punches", {}).get(user_id, {}).items()
+            if str(day).startswith(prefix)
+        ]
+        rows.sort(key=lambda item: item["work_date"], reverse=True)
+        return rows
+
+
+def staff_time_in(user_id: str) -> dict | None:
+    if (cloud := _cloud()) is not None:
+        return _staff_cloud(cloud.staff_time_in, user_id)
+    with _lock:
+        if not _staff_known(user_id):
+            return None
+        key = _today_key()
+        by_day = _state.setdefault("staff_punches", {}).setdefault(user_id, {})
+        row = by_day.get(key) or _blank_punch()
+        if not row.get("time_in"):
+            row["time_in"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            row["time_out"] = None
+            row.setdefault("breaks", [])
+            by_day[key] = row
+            _save()
+        return _punch_fields(row)
+
+
+def staff_start_break(user_id: str) -> dict | None | bool | str:
+    if (cloud := _cloud()) is not None:
+        return _staff_cloud(cloud.staff_start_break, user_id)
+    with _lock:
+        if not _staff_known(user_id):
+            return None
+        row = _state.setdefault("staff_punches", {}).get(user_id, {}).get(_today_key())
+        if not row or not row.get("time_in"):
+            return False
+        if row.get("time_out"):
+            return "Time out is already saved"
+        breaks = row.setdefault("breaks", [])
+        if breaks and not breaks[-1].get("end"):
+            return "Already on break"
+        breaks.append({"start": datetime.now().astimezone().isoformat(timespec="seconds"), "end": None})
+        _save()
+        return _punch_fields(row)
+
+
+def staff_end_break(user_id: str) -> dict | None | bool | str:
+    if (cloud := _cloud()) is not None:
+        return _staff_cloud(cloud.staff_end_break, user_id)
+    with _lock:
+        if not _staff_known(user_id):
+            return None
+        row = _state.setdefault("staff_punches", {}).get(user_id, {}).get(_today_key())
+        if not row or not row.get("time_in"):
+            return False
+        if row.get("time_out"):
+            return "Time out is already saved"
+        breaks = row.get("breaks") or []
+        if not breaks or breaks[-1].get("end"):
+            return "Start a break first"
+        breaks[-1]["end"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        _save()
+        return _punch_fields(row)
+
+
+def staff_time_out(user_id: str) -> dict | None | bool:
+    if (cloud := _cloud()) is not None:
+        return _staff_cloud(cloud.staff_time_out, user_id)
+    with _lock:
+        if not _staff_known(user_id):
+            return None
+        row = _state.setdefault("staff_punches", {}).get(user_id, {}).get(_today_key())
+        if not row or not row.get("time_in"):
+            return False
+        if not row.get("time_out"):
+            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            breaks = row.get("breaks") or []
+            if breaks and not breaks[-1].get("end"):
+                breaks[-1]["end"] = now
+            row["time_out"] = now
+            _save()
+        return _punch_fields(row)
+
+
+def team_attendance(work_date: str) -> list[dict]:
+    """Every employee's time in and time out on one date."""
+    if (cloud := _cloud()) is not None:
+        try:
+            return cloud.team_attendance(work_date)
+        except Exception as exc:
+            if type(exc).__name__ == "APIError" and "does not exist" in str(exc):
+                raise TimeTrackingNotReady("Time tracking is not ready yet. Update the database first.") from exc
+            raise
+    with _lock:
+        rows = []
+        for employee in sorted(_state["employees"].values(), key=lambda item: item["name"].lower()):
+            punch = _state.get("punches", {}).get(employee["id"], {}).get(work_date)
+            rows.append(
+                {
+                    "employee_id": employee["id"],
+                    "name": employee["name"],
+                    "position": employee["position"],
+                    "work_date": work_date,
+                    **_punch_fields(punch),
+                }
+            )
         return rows
 
 

@@ -7,7 +7,7 @@ import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/
 import { api, ApiError, notifyNotificationsChanged, type Employee, type PayrollDetail, type PayrollSummary } from "@/lib/api";
 import { useAuth, useRequireRole } from "@/lib/auth";
 import { addSessionRequest, findSessionRequest, requestDetails } from "@/lib/session-requests";
-import { formatClock, formatMonth, formatPeso, formatWorked, formatWorkWeek, WEEKDAY_LETTER, WEEKDAY_SHORT } from "@/lib/format";
+import { formatClock, formatMonth, formatPeso, formatWorkWeek, WEEKDAY_LETTER, WEEKDAY_SHORT } from "@/lib/format";
 
 const controlClass =
   "w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-heading placeholder:text-muted/70 focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20";
@@ -22,12 +22,6 @@ function feeDigits(value: string): string {
 
 function isGmailAddress(value: string): boolean {
   return /^[^\s@]+@gmail\.com$/i.test(value.trim());
-}
-
-function isOnBreak(employee: Employee): boolean {
-  if (employee.clock_status !== "in") return false;
-  const last = employee.breaks?.[employee.breaks.length - 1];
-  return Boolean(last && !last.end);
 }
 
 export default function ManageEmployees() {
@@ -76,12 +70,6 @@ export default function ManageEmployees() {
   const [otSkipped, setOtSkipped] = useState(0);
   const [profileId, setProfileId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [now, setNow] = useState(() => new Date());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     if (!notice) return;
@@ -517,8 +505,6 @@ export default function ManageEmployees() {
                     <th className="px-6 py-4 font-semibold">Employee</th>
                     <th className="px-4 py-4 font-semibold">Position</th>
                     <th className="px-4 py-4 text-right font-semibold">Per day</th>
-                    <th className="px-4 py-4 font-semibold">Status</th>
-                    <th className="px-4 py-4 font-semibold">Worked</th>
                     <th className="px-6 py-4 text-center font-semibold">Action</th>
                   </tr>
                 </thead>
@@ -528,28 +514,17 @@ export default function ManageEmployees() {
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-3">
                           <Avatar name={employee.name} createdAt={employee.created_at} photo={employee.photo} />
-                          <p className="font-semibold text-heading">{employee.name}</p>
+                          <p className="font-semibold text-heading">
+                            {employee.name}
+                            {employee.id === user?.employee_id && (
+                              <span className="ml-2 inline-flex align-middle rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">You</span>
+                            )}
+                          </p>
                         </div>
                       </td>
                       <td className="px-4 py-4 text-heading">{employee.position}</td>
                       <td className="px-4 py-4 text-right font-semibold text-heading tabular-nums">
                         {formatPeso(employee.per_day_fee)}
-                      </td>
-                      <td className="px-4 py-4">
-                        {employee.clock_status === "in" ? (
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
-                            In
-                            {employee.time_in ? <span className="tabular-nums">{formatClock(employee.time_in)}</span> : null}
-                          </span>
-                        ) : (
-                          <span className="rounded-full bg-paper px-2.5 py-1 text-xs font-semibold text-muted">
-                            Out
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-4 font-semibold tabular-nums text-heading">
-                        {formatWorked(employee.time_in, employee.time_out, employee.breaks, now)}
-                        {isOnBreak(employee) ? <span className="ml-1.5 font-semibold text-violet">Break</span> : null}
                       </td>
                       <td className="px-6 py-4 text-center">
                         <div className="flex flex-wrap justify-center gap-2">

@@ -1,0 +1,363 @@
+"use client";
+
+import { ChevronDown, ChevronRight, Clock, Coffee, Loader2, Search } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Button, Card, ErrorNote, PageBanner } from "@/components/ui";
+import { api, ApiError, type AttendanceRow, type TimePunch } from "@/lib/api";
+import { useRequireRole } from "@/lib/auth";
+import { formatClock, formatWorked, formatWorkedLength } from "@/lib/format";
+
+function isoDate(value: Date): string {
+  const month = String(value.getMonth() + 1).padStart(2, "0");
+  const day = String(value.getDate()).padStart(2, "0");
+  return `${value.getFullYear()}-${month}-${day}`;
+}
+
+function statusLabel(punch: { time_in?: string | null; time_out?: string | null; on_break?: boolean } | null): string {
+  if (!punch?.time_in) return "Not timed in";
+  if (punch.time_out) return "Timed out";
+  if (punch.on_break) return "On break";
+  return "Timed in";
+}
+
+export default function HrAttendancePage() {
+  const { ready, user } = useRequireRole("admin");
+  const [now, setNow] = useState(() => new Date());
+  const [year, setYear] = useState(() => new Date().getFullYear());
+  const [day, setDay] = useState(() => isoDate(new Date()));
+  const [punch, setPunch] = useState<TimePunch | null>(null);
+  const [rows, setRows] = useState<AttendanceRow[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [punchError, setPunchError] = useState<string | null>(null);
+  const [punching, setPunching] = useState<null | "in" | "break" | "back" | "out">(null);
+  const [confirmOut, setConfirmOut] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState("");
+  const [job, setJob] = useState("all");
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    api
+      .myTime()
+      .then(setPunch)
+      .catch((e: ApiError) => setPunchError(e.message))
+      .finally(() => setLoading(false));
+  }, [ready]);
+
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    function load() {
+      api
+        .teamAttendance(day)
+        .then((next) => {
+          if (!active) return;
+          setRows(next);
+          setError(null);
+        })
+        .catch((e: ApiError) => active && setError(e.message));
+    }
+    load();
+    const timer = day === isoDate(new Date()) ? window.setInterval(load, 5000) : null;
+    return () => {
+      active = false;
+      if (timer !== null) window.clearInterval(timer);
+    };
+  }, [ready, day]);
+
+  const years = Array.from({ length: 5 }, (_, index) => new Date().getFullYear() - index);
+  const jobs = useMemo(
+    () => [...new Set(rows.map((row) => row.position).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+    [rows],
+  );
+  const listed = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return rows
+      .filter((row) => job === "all" || row.position === job)
+      .filter((row) => !needle || row.name.toLowerCase().includes(needle))
+      .sort((a, b) => a.position.localeCompare(b.position) || a.name.localeCompare(b.name));
+  }, [rows, query, job]);
+
+  async function clock(action: "in" | "break" | "back" | "out") {
+    setPunching(action);
+    setPunchError(null);
+    try {
+      const saved =
+        action === "in"
+          ? await api.timeIn()
+          : action === "break"
+            ? await api.timeBreak()
+            : action === "back"
+              ? await api.timeBack()
+              : await api.timeOut();
+      setPunch(saved);
+      if (action === "out") setConfirmOut(false);
+      if (day === isoDate(new Date())) {
+        try {
+          setRows(await api.teamAttendance(day));
+        } catch {
+          // The list refreshes again on its own.
+        }
+      }
+    } catch (e) {
+      setPunchError(e instanceof ApiError ? e.message : "Could not save the time");
+    } finally {
+      setPunching(null);
+    }
+  }
+
+  function onYear(next: string) {
+    const nextYear = Number(next);
+    setYear(nextYear);
+    const [, month, date] = day.split("-");
+    const candidate = `${nextYear}-${month}-${date}`;
+    const parsed = new Date(`${candidate}T00:00:00`);
+    const sameDay = parsed.getFullYear() === nextYear && parsed.getMonth() + 1 === Number(month);
+    setDay(sameDay ? candidate : `${nextYear}-01-01`);
+  }
+
+  function onDay(next: string) {
+    if (!next) return;
+    setDay(next);
+    const nextYear = Number(next.slice(0, 4));
+    if (nextYear !== year) setYear(nextYear);
+  }
+
+  if (!ready || loading) return null;
+
+  return (
+    <>
+      <PageBanner art="schedule" title="Attendance" subtitle="See when employees time in and time out, and record your own day." />
+
+      <Card className="mb-6">
+        <div className="flex flex-wrap items-center justify-between gap-6">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-[0.12em] text-muted">
+                <Clock className="size-3.5" />
+                Your day
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
+                  punch?.time_in && !punch.time_out && !punch.on_break
+                    ? "bg-emerald-50 text-emerald-700"
+                    : punch?.on_break
+                      ? "bg-violet/10 text-violet"
+                      : "bg-paper text-muted"
+                }`}
+              >
+                <span className="size-1.5 rounded-full bg-current" />
+                {statusLabel(punch)}
+              </span>
+            </div>
+            <p className="mt-2 text-2xl font-semibold text-heading">
+              {statusLabel(punch)}
+              {punch?.time_in ? (
+                <span className="ml-2 tabular-nums">{formatWorked(punch.time_in, punch.time_out, punch.breaks, now)}</span>
+              ) : null}
+            </p>
+            <p className="mt-2 text-sm text-muted">
+              Time in {formatClock(punch?.time_in)} · Time out {formatClock(punch?.time_out)}
+            </p>
+            {punchError && <p className="mt-2 text-sm text-magenta">{punchError}</p>}
+          </div>
+          <div className="ml-auto flex w-full flex-col gap-3 sm:w-64">
+            <Button
+              className="w-full justify-between px-5 py-3 text-base"
+              onClick={() => (punch?.time_in ? setConfirmOut(true) : clock("in"))}
+              disabled={punching !== null || !punch || Boolean(punch.time_out)}
+            >
+              {punching === "in" ? <Loader2 className="size-5 animate-spin" /> : <Clock className="size-5" />}
+              <span className="flex-1 text-center">{punch?.time_in ? "Time out" : "Time in"}</span>
+              {punching === "in" ? <span className="size-5" /> : <ChevronRight className="size-5" />}
+            </Button>
+            <Button
+              variant="outline"
+              className="w-full justify-between px-5 py-3 text-base"
+              onClick={() => clock(punch?.on_break ? "back" : "break")}
+              disabled={punching !== null || !punch?.time_in || Boolean(punch.time_out)}
+            >
+              {punching === "break" || punching === "back" ? <Loader2 className="size-5 animate-spin" /> : <Coffee className="size-5" />}
+              <span className="flex-1 text-center">{punch?.on_break ? "Back to work" : "Break"}</span>
+              {punching === "break" || punching === "back" ? <span className="size-5" /> : <ChevronRight className="size-5" />}
+            </Button>
+          </div>
+        </div>
+      </Card>
+
+      {confirmOut && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6" onClick={() => punching === null && setConfirmOut(false)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="hr-timeout-title"
+            className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <p id="hr-timeout-title" className="text-lg font-semibold text-heading">Time out now?</p>
+            <p className="mt-2 text-sm text-muted">
+              You worked {formatWorkedLength(punch?.time_in, punch?.time_out, punch?.breaks, now)} today. This ends your day, and you can&apos;t time in again today.
+            </p>
+            <div className="mt-6 flex justify-end gap-2">
+              <Button variant="outline" disabled={punching !== null} onClick={() => setConfirmOut(false)}>Cancel</Button>
+              <Button disabled={punching !== null} onClick={() => clock("out")}>
+                {punching === "out" ? "Saving…" : "Time out"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="mb-6">
+          <ErrorNote message={error} />
+        </div>
+      )}
+
+      <Card>
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-semibold text-heading">Employee time log</h2>
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <span className="relative block">
+                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
+                <input
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="Search name"
+                  aria-label="Search by name"
+                  className="w-full rounded-full border border-line bg-white py-2 pr-4 pl-9 text-sm text-heading placeholder:text-muted/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 sm:w-52"
+                />
+              </span>
+              <label className="flex items-center gap-3 text-sm text-muted">
+                Job
+                <span className="relative inline-flex items-center">
+                  <select
+                    value={jobs.includes(job) ? job : "all"}
+                    onChange={(event) => setJob(event.target.value)}
+                    aria-label="Sort by job"
+                    className="cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+                  >
+                    <option value="all">All jobs</option>
+                    {jobs.map((item) => (
+                      <option key={item} value={item}>{item}</option>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-3 size-4 text-violet" aria-hidden />
+                </span>
+              </label>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-3 text-sm text-muted">
+              Year
+              <span className="relative inline-flex items-center">
+                <select
+                  value={year}
+                  onChange={(event) => onYear(event.target.value)}
+                  className="cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+                >
+                  {years.map((item) => (
+                    <option key={item} value={item}>{item}</option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-3 size-4 text-violet" aria-hidden />
+              </span>
+            </label>
+            <label className="flex items-center gap-3 text-sm text-muted">
+              Date
+              <input
+                type="date"
+                value={day}
+                onChange={(event) => onDay(event.target.value)}
+                className="rounded-full border border-line bg-white px-4 py-2 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+              />
+            </label>
+          </div>
+        </div>
+
+        {rows.length === 0 ? (
+          <p className="mt-6 text-sm text-muted">No employees to show.</p>
+        ) : listed.length === 0 ? (
+          <p className="mt-6 text-sm text-muted">No employees match this search.</p>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[68rem] table-fixed text-left text-sm">
+              <colgroup>
+                <col className="w-[18%]" />
+                <col className="w-[14%]" />
+                <col className="w-[12%]" />
+                <col className="w-[12%]" />
+                <col className="w-[30%]" />
+                <col className="w-[14%]" />
+              </colgroup>
+              <thead>
+                <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
+                  <th className="pr-4 pb-3 font-semibold">Employee</th>
+                  <th className="px-4 pb-3 font-semibold">Status</th>
+                  <th className="px-4 pb-3 font-semibold">Time in</th>
+                  <th className="px-4 pb-3 font-semibold">Time out</th>
+                  <th className="px-4 pb-3 font-semibold">Breaks</th>
+                  <th className="pl-4 pb-3 font-semibold">Worked</th>
+                </tr>
+              </thead>
+              <tbody>
+                {listed.map((row) => (
+                  <tr key={row.employee_id} className="border-b border-line/60 last:border-0">
+                    <td className="py-3 pr-4">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <p className="truncate font-medium text-heading">{row.name}</p>
+                        {row.employee_id === user?.employee_id && (
+                          <span className="shrink-0 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">You</span>
+                        )}
+                      </div>
+                      <p className="truncate text-xs text-muted">{row.position}</p>
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      {row.time_in && !row.time_out ? (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                          In
+                          <span className="tabular-nums">{formatClock(row.time_in)}</span>
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-paper px-2.5 py-1 text-xs font-semibold text-muted">
+                          {row.time_out ? "Out" : "Not timed in"}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap font-medium tabular-nums text-heading">{formatClock(row.time_in)}</td>
+                    <td className="px-4 py-3 whitespace-nowrap font-medium tabular-nums text-heading">{formatClock(row.time_out)}</td>
+                    <td className="px-4 py-3 text-heading">
+                      {row.breaks.length === 0 ? (
+                        <span className="text-muted">—</span>
+                      ) : (
+                        <ul className="space-y-1">
+                          {row.breaks.map((item, index) => (
+                            <li key={`${item.start}-${index}`} className="whitespace-nowrap font-medium tabular-nums">
+                              {formatClock(item.start)}
+                              <span className="px-2 font-normal text-muted">to</span>
+                              {item.end ? formatClock(item.end) : "now"}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </td>
+                    <td className="py-3 pl-4 font-semibold whitespace-nowrap tabular-nums text-heading">
+                      {row.time_in ? formatWorked(row.time_in, row.time_out, row.breaks, now) : "—"}
+                      {row.on_break ? <span className="ml-1.5 font-semibold text-violet">Break</span> : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </>
+  );
+}

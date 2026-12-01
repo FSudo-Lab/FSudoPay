@@ -290,7 +290,9 @@ def test_employee_time_in_and_out():
     headers = login("time.punch@gmail.com")
     assert client.post("/me/break", headers=headers).status_code == 409
     assert client.post("/me/time-out", headers=headers).status_code == 409
-    assert client.post("/me/time-in", headers=login("admin@fsudopay.demo")).status_code == 403
+    hr_in = client.post("/me/time-in", headers=admin)
+    assert hr_in.status_code == 200, hr_in.text
+    assert hr_in.json()["time_in"]
     clocked = client.post("/me/time-in", headers=headers)
     assert clocked.status_code == 200, clocked.text
     assert clocked.json()["clock_status"] == "in"
@@ -326,7 +328,14 @@ def test_employee_time_in_and_out():
     assert history.status_code == 200, history.text
     assert history.json()[0]["work_date"] == date.today().isoformat()
     assert history.json()[0]["time_out"] == finished.json()["time_out"]
-    assert client.get(f"/me/time/history?year={date.today().year}", headers=admin).status_code == 403
+    hr_history = client.get(f"/me/time/history?year={date.today().year}", headers=admin)
+    assert hr_history.status_code == 200, hr_history.text
+    assert hr_history.json()[0]["work_date"] == date.today().isoformat()
+    team = client.get(f"/attendance?date={date.today().isoformat()}", headers=admin)
+    assert team.status_code == 200, team.text
+    timed = next(item for item in team.json() if item["employee_id"] == employee_id)
+    assert timed["time_in"] == clocked.json()["time_in"]
+    assert client.get(f"/attendance?date={date.today().isoformat()}", headers=headers).status_code == 403
     assert client.get("/me/time/history?year=1999", headers=headers).status_code == 422
 
 

@@ -9,6 +9,7 @@ from ..schemas import (
     EmployeeUpdate,
     LeaveCreate,
     LeaveOut,
+    AttendanceRow,
     LeaveStatusUpdate,
     NotificationOut,
     SettingsOut,
@@ -33,11 +34,27 @@ def _saved_punch(punch: dict | None | bool | str) -> dict:
     return punch
 
 
-def _own_employee(user: dict) -> str:
-    employee_id = user.get("employee_id")
-    if not employee_id:
-        raise HTTPException(403, "This account has no employee record")
-    return employee_id
+def _track(user: dict, employee_call, staff_call):
+    """Employees punch on their record. HR punches on the account."""
+    try:
+        if user.get("employee_id"):
+            return employee_call(user["employee_id"])
+        if user.get("role") == "admin":
+            return staff_call(user["id"])
+    except store.TimeTrackingNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+    raise HTTPException(403, "This account has no employee record")
+
+
+@router.get("/attendance", response_model=list[AttendanceRow])
+def team_attendance(
+    day: str = Query(..., alias="date", pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    _: dict = Depends(auth.require_admin),
+) -> list[dict]:
+    try:
+        return store.team_attendance(day)
+    except store.TimeTrackingNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 @router.get("/me/time/history", response_model=list[TimeLog])
@@ -45,53 +62,38 @@ def my_time_history(
     year: int = Query(..., ge=2000, le=2100),
     user: dict = Depends(auth.current_user),
 ) -> list[dict]:
-    try:
-        rows = store.time_history(_own_employee(user), year)
-    except store.TimeTrackingNotReady as exc:
-        raise HTTPException(503, str(exc)) from exc
+    rows = _track(user, lambda employee_id: store.time_history(employee_id, year), lambda user_id: store.staff_history(user_id, year))
     if rows is None:
-        raise HTTPException(404, "Employee not found")
+        raise HTTPException(404, "Account not found")
     return rows
 
 
 @router.get("/me/time", response_model=TimePunch)
 def my_time(user: dict = Depends(auth.current_user)) -> dict:
-    punch = store.today_punch(_own_employee(user))
+    punch = _track(user, store.today_punch, store.staff_today)
     if punch is None:
-        raise HTTPException(404, "Employee not found")
+        raise HTTPException(404, "Account not found")
     return punch
 
 
 @router.post("/me/time-in", response_model=TimePunch)
 def clock_in(user: dict = Depends(auth.current_user)) -> dict:
-    try:
-        return _saved_punch(store.time_in(_own_employee(user)))
-    except store.TimeTrackingNotReady as exc:
-        raise HTTPException(503, str(exc)) from exc
+    return _saved_punch(_track(user, store.time_in, store.staff_time_in))
 
 
 @router.post("/me/break", response_model=TimePunch)
 def clock_break(user: dict = Depends(auth.current_user)) -> dict:
-    try:
-        return _saved_punch(store.start_break(_own_employee(user)))
-    except store.TimeTrackingNotReady as exc:
-        raise HTTPException(503, str(exc)) from exc
+    return _saved_punch(_track(user, store.start_break, store.staff_start_break))
 
 
 @router.post("/me/back", response_model=TimePunch)
 def clock_back(user: dict = Depends(auth.current_user)) -> dict:
-    try:
-        return _saved_punch(store.end_break(_own_employee(user)))
-    except store.TimeTrackingNotReady as exc:
-        raise HTTPException(503, str(exc)) from exc
+    return _saved_punch(_track(user, store.end_break, store.staff_end_break))
 
 
 @router.post("/me/time-out", response_model=TimePunch)
 def clock_out(user: dict = Depends(auth.current_user)) -> dict:
-    try:
-        return _saved_punch(store.time_out(_own_employee(user)))
-    except store.TimeTrackingNotReady as exc:
-        raise HTTPException(503, str(exc)) from exc
+    return _saved_punch(_track(user, store.time_out, store.staff_time_out))
 
 
 @router.get("/employees", response_model=list[EmployeeOut])

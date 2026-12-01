@@ -75,6 +75,12 @@ class TimeLog(TimePunch):
     work_date: str
 
 
+class AttendanceRow(TimeLog):
+    employee_id: str
+    name: str
+    position: str = ""
+
+
 class EmployeeCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     position: str = Field(min_length=1, max_length=80)

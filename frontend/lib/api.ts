@@ -82,6 +82,12 @@ export interface TimeLog extends TimePunch {
   work_date: string;
 }
 
+export interface AttendanceRow extends TimeLog {
+  employee_id: string;
+  name: string;
+  position: string;
+}
+
 export interface PayrollRow {
   employee_id: string;
   name: string;
@@ -214,6 +220,7 @@ export const api = {
   mySalary: (month?: string) => request<PayrollDetail>(`/me/salary${month ? `?month=${month}` : ""}`),
   myTime: () => request<TimePunch>("/me/time"),
   timeHistory: (year: number) => request<TimeLog[]>(`/me/time/history?year=${year}`),
+  teamAttendance: (day: string) => request<AttendanceRow[]>(`/attendance?date=${day}`),
   timeIn: () => request<TimePunch>("/me/time-in", { method: "POST" }),
   timeBreak: () => request<TimePunch>("/me/break", { method: "POST" }),
   timeBack: () => request<TimePunch>("/me/back", { method: "POST" }),

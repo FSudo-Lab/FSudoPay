@@ -1,9 +1,10 @@
 "use client";
 
-import { Building2, CalendarDays, Mail, MapPin, Shield, User } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Building2, Mail, MapPin, Shield, User } from "lucide-react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Card, ErrorNote, PageBanner, StatCard } from "@/components/ui";
+import { ChangePassword, PhotoAvatar } from "@/components/profile-account";
+import { Button, Card, ErrorNote, PageBanner, StatCard } from "@/components/ui";
 import { api, ApiError, type PayrollDetail } from "@/lib/api";
 import { useAuth, useRequireRole } from "@/lib/auth";
 import { formatPeso } from "@/lib/format";
@@ -22,12 +23,40 @@ function InfoRow({ icon, label, value }: { icon: ReactNode; label: string; value
   );
 }
 
+const fieldClass =
+  "mt-1.5 w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20";
+
+function joinedLabel(value: string | undefined): string | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
+}
+
+function joinedMonth(value: string | undefined): string | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+  }).format(parsed);
+  return /^\d{4}-\d{2}$/.test(parts) ? parts : null;
+}
+
 export default function ProfilePage() {
   const { ready } = useRequireRole("employee");
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
   const [yearData, setYearData] = useState<PayrollDetail[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [address, setAddress] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!ready) return;
@@ -45,25 +74,45 @@ export default function ProfilePage() {
       .catch((e: ApiError) => { setError(e.message); setLoading(false); });
   }, [ready]);
 
+  const records = useMemo(() => {
+    const start = joinedMonth(user?.joined_at);
+    if (!start) {
+      return yearData.filter((row) => row.days_worked > 0 || row.ot_days > 0 || row.total_salary > 0);
+    }
+    return yearData.filter((row) => row.month >= start);
+  }, [yearData, user?.joined_at]);
+
   const stats = useMemo(() => {
-    if (yearData.length === 0) return null;
-    const ytd = yearData.reduce((s, d) => s + d.total_salary, 0);
-    const totalDays = yearData.reduce((s, d) => s + d.days_worked, 0);
-    const totalOt = yearData.reduce((s, d) => s + d.ot_days, 0);
-    return { ytd, totalDays, totalOt, monthCount: yearData.length };
-  }, [yearData]);
+    if (records.length === 0) return null;
+    const ytd = records.reduce((s, d) => s + d.total_salary, 0);
+    const totalDays = records.reduce((s, d) => s + d.days_worked, 0);
+    const totalOt = records.reduce((s, d) => s + d.ot_days, 0);
+    return { ytd, totalDays, totalOt, monthCount: records.length };
+  }, [records]);
 
-  const initials = user?.name
-    ? user.name.trim().split(" ").map((p) => p[0]).slice(0, 2).join("").toUpperCase()
-    : "E";
+  const joined = joinedLabel(user?.joined_at);
 
-  const memberSince = useMemo(() => {
-    // We don't have a join date in the API, show the earliest payroll month as a proxy
-    if (yearData.length === 0) return null;
-    const sorted = [...yearData].sort((a, b) => a.month.localeCompare(b.month));
-    const [y, m] = sorted[0].month.split("-").map(Number);
-    return new Date(y, m - 1, 1).toLocaleDateString("en-PH", { month: "long", year: "numeric" });
-  }, [yearData]);
+  function startEdit() {
+    setName(user?.name ?? "");
+    setEmail(user?.email ?? "");
+    setAddress(user?.location ?? "");
+    setFormError(null);
+    setEditing(true);
+  }
+
+  async function saveProfile(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setFormError(null);
+    try {
+      updateUser(await api.updateProfile({ name: name.trim(), email: email.trim(), location: address.trim() }));
+      setEditing(false);
+    } catch (e) {
+      setFormError(e instanceof ApiError ? e.message : "Could not save the profile.");
+    } finally {
+      setSaving(false);
+    }
+  }
 
   if (!ready || loading) return <FullPageLoading />;
 
@@ -81,9 +130,7 @@ export default function ProfilePage() {
         {/* Avatar card */}
         <div className="space-y-6">
           <Card className="flex flex-col items-center py-8 text-center">
-            <div className="grid size-24 place-items-center rounded-full bg-linear-to-br from-navy to-violet text-3xl font-bold text-white shadow-lg">
-              {initials}
-            </div>
+            <PhotoAvatar name={user?.name ?? ""} photo={user?.photo} />
             <h2 className="mt-4 text-xl font-semibold text-heading">{user?.name}</h2>
             <p className="mt-1 capitalize text-sm text-muted">{user?.role}</p>
             {user?.position && (
@@ -91,10 +138,11 @@ export default function ProfilePage() {
                 {user.position}
               </span>
             )}
-            {memberSince && (
-              <p className="mt-4 text-xs text-muted">
-                Active since {memberSince}
-              </p>
+            {joined && <p className="mt-4 text-xs text-muted">Joined {joined}</p>}
+            {!editing && (
+              <Button type="button" className="mt-4" onClick={startEdit}>
+                Edit profile
+              </Button>
             )}
           </Card>
 
@@ -130,41 +178,52 @@ export default function ProfilePage() {
         <div className="space-y-6">
           <Card>
             <h3 className="mb-2 text-xl font-semibold text-heading">Account Details</h3>
-            <div className="mt-4">
-              <InfoRow
-                icon={<User className="size-4" />}
-                label="Full Name"
-                value={user?.name ?? "—"}
-              />
-              <InfoRow
-                icon={<Mail className="size-4" />}
-                label="Email"
-                value={user?.email ?? "—"}
-              />
-              <InfoRow
-                icon={<Shield className="size-4" />}
-                label="Role"
-                value={user?.role ? user.role.charAt(0).toUpperCase() + user.role.slice(1) : "—"}
-              />
-              <InfoRow
-                icon={<Building2 className="size-4" />}
-                label="Position"
-                value={user?.position ?? "—"}
-              />
-              <InfoRow
-                icon={<MapPin className="size-4" />}
-                label="Address"
-                value={user?.location ?? "—"}
-              />
-              {user?.employee_id && (
+            {editing ? (
+              <form className="mt-4 space-y-3" onSubmit={saveProfile}>
+                <label className="block text-sm font-medium text-heading">
+                  Full name
+                  <input className={fieldClass} value={name} onChange={(event) => setName(event.target.value)} required />
+                </label>
+                <label className="block text-sm font-medium text-heading">
+                  Email
+                  <input
+                    type="email"
+                    className={fieldClass}
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                    required
+                  />
+                </label>
+                <label className="block text-sm font-medium text-heading">
+                  Address
+                  <input className={fieldClass} value={address} onChange={(event) => setAddress(event.target.value)} />
+                </label>
+                {formError && <p className="text-sm text-magenta">{formError}</p>}
+                <div className="flex gap-3 pt-1">
+                  <Button type="submit" disabled={saving}>
+                    {saving ? "Saving…" : "Save"}
+                  </Button>
+                  <Button type="button" variant="outline" disabled={saving} onClick={() => setEditing(false)}>
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <div className="mt-4">
+                <InfoRow icon={<User className="size-4" />} label="Full Name" value={user?.name ?? "—"} />
+                <InfoRow icon={<Mail className="size-4" />} label="Email" value={user?.email ?? "—"} />
                 <InfoRow
-                  icon={<CalendarDays className="size-4" />}
-                  label="Employee ID"
-                  value={user.employee_id}
+                  icon={<Shield className="size-4" />}
+                  label="Role"
+                  value={user?.role ? user.role.charAt(0).toUpperCase() + user.role.slice(1) : "—"}
                 />
-              )}
-            </div>
+                <InfoRow icon={<Building2 className="size-4" />} label="Position" value={user?.position ?? "—"} />
+                <InfoRow icon={<MapPin className="size-4" />} label="Address" value={user?.location ?? "—"} />
+              </div>
+            )}
           </Card>
+
+          <ChangePassword />
 
           {/* Year-to-date stat cards */}
           {stats && (
@@ -173,7 +232,7 @@ export default function ProfilePage() {
                 accent
                 label="Total earned this year"
                 value={formatPeso(stats.ytd)}
-                hint={`${stats.monthCount} months of payroll`}
+                hint={`${stats.monthCount} month${stats.monthCount === 1 ? "" : "s"} of payroll`}
               />
               <StatCard
                 label="Days worked this year"
@@ -184,7 +243,7 @@ export default function ProfilePage() {
           )}
 
           {/* Payroll history table */}
-          {yearData.length > 0 && (
+          {records.length > 0 && (
             <Card>
               <h3 className="mb-4 text-xl font-semibold text-heading">Recent Payroll</h3>
               <table className="w-full text-left text-sm">
@@ -196,7 +255,7 @@ export default function ProfilePage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {[...yearData]
+                  {[...records]
                     .sort((a, b) => b.month.localeCompare(a.month))
                     .slice(0, 6)
                     .map((r) => {

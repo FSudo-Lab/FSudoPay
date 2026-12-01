@@ -16,6 +16,8 @@ class UserOut(BaseModel):
     employee_id: str | None = None
     position: str = ""
     location: str = ""
+    photo: str = ""
+    joined_at: str = ""
 
 
 class LoginResponse(BaseModel):
@@ -34,6 +36,8 @@ class EmployeeOut(BaseModel):
     position: str
     department: str
     email: str
+    location: str = ""
+    phone: str = ""
     per_day_fee: float
     work_days: list[int]  # Monday = 0 ... Sunday = 6
     created_at: str = ""
@@ -41,6 +45,22 @@ class EmployeeOut(BaseModel):
     time_in: str | None = None
     time_out: str | None = None
     breaks: list[BreakSpan] = Field(default_factory=list)
+    photo: str = ""
+
+
+class PhotoUpdate(BaseModel):
+    photo: str = Field(max_length=200000)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=80)
+    new_password: str = Field(min_length=4, max_length=80)
+
+
+class ProfileUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    email: str = Field(min_length=3, max_length=120)
+    location: str = Field(default="", max_length=160)
 
 
 class TimePunch(BaseModel):
@@ -49,6 +69,10 @@ class TimePunch(BaseModel):
     time_out: str | None = None
     on_break: bool = False
     breaks: list[BreakSpan] = Field(default_factory=list)
+
+
+class TimeLog(TimePunch):
+    work_date: str
 
 
 class EmployeeCreate(BaseModel):

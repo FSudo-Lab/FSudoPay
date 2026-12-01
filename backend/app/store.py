@@ -22,6 +22,10 @@ _lock = threading.Lock()
 
 class TimeTrackingNotReady(Exception):
     """The attendance table has no time in or time out columns yet."""
+
+
+class ProfileNotReady(Exception):
+    """The profiles table has no photo column yet."""
 _state: dict
 _cloud_store = None
 _cloud_checked = False
@@ -146,6 +150,8 @@ def _apply(doc: dict) -> None:
             row = deepcopy(user)
             row["position"] = str(row.get("position") or "").strip()
             row["location"] = str(row.get("location") or "").strip()
+            row["photo"] = str(row.get("photo") or "")
+            row["created_at"] = str(row.get("created_at") or "")
             users.append(row)
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError(f"Invalid database file: {data_path()}") from exc
@@ -217,6 +223,69 @@ def find_user_by_email(email: str) -> dict | None:
         return deepcopy(user) if user else None
 
 
+def joined_at(employee_id: str | None) -> str:
+    """The day the company hired this employee, or blank when there is no record."""
+    if not employee_id:
+        return ""
+    if (cloud := _cloud()) is not None:
+        return cloud.joined_at(employee_id)
+    with _lock:
+        employee = _state["employees"].get(employee_id)
+        return str(employee.get("created_at") or "") if employee else ""
+
+
+def update_profile(user: dict, *, name: str, email: str, location: str) -> dict | str | None:
+    """The updated account, an error message, or None when the account is missing."""
+    if (cloud := _cloud()) is not None:
+        return cloud.update_profile(user, name=name, email=email, location=location)
+    email = email.strip().lower()
+    name = name.strip()
+    location = location.strip()
+    with _lock:
+        stored = next((row for row in _state["users"] if row["id"] == user["id"]), None)
+        if stored is None:
+            return None
+        if any(row["email"].lower() == email and row["id"] != stored["id"] for row in _state["users"]):
+            return "That email is already used"
+        stored["email"] = email
+        stored["name"] = name
+        stored["location"] = location
+        employee_id = stored.get("employee_id")
+        employee = _state["employees"].get(employee_id) if employee_id else None
+        if employee is not None:
+            employee["name"] = name
+        _save()
+        return deepcopy(stored)
+
+
+def set_photo(user: dict, photo: str) -> dict | None:
+    """Save a profile photo for this account. None when the account is missing."""
+    if (cloud := _cloud()) is not None:
+        return cloud.set_photo(user, photo)
+    with _lock:
+        stored = next((row for row in _state["users"] if row["id"] == user["id"]), None)
+        if stored is None:
+            return None
+        stored["photo"] = photo
+        _save()
+        return deepcopy(stored)
+
+
+def change_password(user: dict, current_password: str, new_password: str) -> str | None:
+    """None when the password changed. Otherwise a short error message."""
+    if (cloud := _cloud()) is not None:
+        return cloud.change_password(user, current_password, new_password)
+    with _lock:
+        stored = next((row for row in _state["users"] if row["id"] == user["id"]), None)
+        if stored is None:
+            return "Account not found"
+        if stored.get("password") != current_password:
+            return "Current password is incorrect"
+        stored["password"] = new_password
+        _save()
+        return None
+
+
 def find_user_by_id(user_id: str) -> dict | None:
     with _lock:
         user = next((u for u in _state["users"] if u["id"] == user_id), None)
@@ -230,6 +299,7 @@ def _public_employee(emp: dict) -> dict:
     viewed["email"] = user["email"] if user else ""
     viewed["location"] = str(user.get("location") or "") if user else ""
     viewed["phone"] = str(user.get("phone") or "") if user else ""
+    viewed["photo"] = str(user.get("photo") or "") if user else ""
     return viewed
 
 
@@ -411,6 +481,28 @@ def today_punch(employee_id: str) -> dict | None:
             return None
         row = _state.get("punches", {}).get(employee_id, {}).get(_today_key())
         return _punch_fields(row)
+
+
+def time_history(employee_id: str, year: int) -> list[dict] | None:
+    """Time records for one calendar year, newest first. None when the employee does not exist."""
+    if (cloud := _cloud()) is not None:
+        try:
+            return cloud.time_history(employee_id, year)
+        except Exception as exc:
+            if type(exc).__name__ == "APIError" and "does not exist" in str(exc):
+                raise TimeTrackingNotReady("Time tracking is not ready yet. Update the database first.") from exc
+            raise
+    with _lock:
+        if employee_id not in _state["employees"]:
+            return None
+        prefix = f"{year:04d}-"
+        rows = [
+            {"work_date": day, **_punch_fields(row)}
+            for day, row in _state.get("punches", {}).get(employee_id, {}).items()
+            if str(day).startswith(prefix)
+        ]
+        rows.sort(key=lambda item: item["work_date"], reverse=True)
+        return rows
 
 
 def _call_cloud(method, employee_id: str):

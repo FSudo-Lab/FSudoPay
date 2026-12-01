@@ -87,4 +87,6 @@ def public_user(user: dict) -> dict:
         "employee_id": user["employee_id"],
         "position": str(user.get("position") or "").strip(),
         "location": str(user.get("location") or "").strip(),
+        "photo": str(user.get("photo") or ""),
+        "joined_at": store.joined_at(user.get("employee_id")) or str(user.get("created_at") or ""),
     }

@@ -9,6 +9,7 @@ Run these files in the Supabase SQL Editor, in order:
 3. `migrations/003_seed.sql` — the six demo employees, leaves, notifications, and reports
 4. `migrations/005_attendance_times.sql` — time in and time out on each attendance day
 5. `migrations/006_attendance_breaks.sql` — break and back to work on each attendance day
+6. `migrations/007_profile_photo.sql` — profile photo on each account
 
 Login accounts are not in the seed. Create them under Authentication, after the SQL has run, and set user metadata so the trigger can fill `profiles`:
 

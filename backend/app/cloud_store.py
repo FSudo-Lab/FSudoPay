@@ -140,16 +140,33 @@ class CloudStore:
             return None
         return self._account(auth_user.id, auth_user.email or "", auth_user.user_metadata or {})
 
+    def _profile(self, user_id: str) -> dict:
+        try:
+            rows = (
+                self.secret.table("profiles")
+                .select("name, role, employee_id, position, location, photo, created_at")
+                .eq("id", user_id)
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+        except Exception as exc:
+            if "photo" not in str(exc):
+                raise
+            rows = (
+                self.secret.table("profiles")
+                .select("name, role, employee_id, position, location, created_at")
+                .eq("id", user_id)
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+        return rows[0] if rows else {}
+
     def _account(self, user_id: str, email: str, metadata: dict) -> dict:
-        profile = (
-            self.secret.table("profiles")
-            .select("name, role, employee_id, position, location")
-            .eq("id", user_id)
-            .limit(1)
-            .execute()
-            .data
-        )
-        row = profile[0] if profile else {}
+        row = self._profile(user_id)
         return {
             "id": user_id,
             "email": email,
@@ -158,7 +175,57 @@ class CloudStore:
             "employee_id": row.get("employee_id") or metadata.get("employee_id") or None,
             "position": row.get("position") or metadata.get("position") or "",
             "location": row.get("location") or "",
+            "photo": row.get("photo") or "",
+            "created_at": str(row.get("created_at") or ""),
         }
+
+    def set_photo(self, user: dict, photo: str) -> dict:
+        try:
+            self.secret.table("profiles").update({"photo": photo}).eq("id", user["id"]).execute()
+        except Exception as exc:
+            if "photo" in str(exc) and "does not exist" in str(exc):
+                from .store import ProfileNotReady
+
+                raise ProfileNotReady("Photo saving is not ready yet. Update the database first.") from exc
+            raise
+        self._forget("user:")
+        self._forget("emails")
+        updated = dict(user)
+        updated["photo"] = photo
+        return updated
+
+    def joined_at(self, employee_id: str) -> str:
+        rows = (
+            self.secret.table("employees").select("created_at").eq("id", employee_id).limit(1).execute().data or []
+        )
+        return str(rows[0].get("created_at") or "") if rows else ""
+
+    def update_profile(self, user: dict, *, name: str, email: str, location: str) -> dict | str | None:
+        email = email.strip().lower()
+        name = name.strip()
+        location = location.strip()
+        if email != (user.get("email") or "").strip().lower():
+            listed = self.secret.auth.admin.list_users()
+            users = listed if isinstance(listed, list) else getattr(listed, "users", []) or []
+            if any((row.email or "").lower() == email and row.id != user["id"] for row in users):
+                return "That email is already used"
+            self.secret.auth.admin.update_user_by_id(user["id"], {"email": email, "email_confirm": True})
+        self.secret.table("profiles").update({"name": name, "location": location}).eq("id", user["id"]).execute()
+        if user.get("employee_id"):
+            self.secret.table("employees").update({"name": name}).eq("id", user["employee_id"]).execute()
+        self._forget("user:")
+        self._forget("emails")
+        updated = dict(user)
+        updated["name"] = name
+        updated["email"] = email
+        updated["location"] = location
+        return updated
+
+    def change_password(self, user: dict, current_password: str, new_password: str) -> str | None:
+        if self.sign_in(user["email"], current_password) is None:
+            return "Current password is incorrect"
+        self.secret.auth.admin.update_user_by_id(user["id"], {"password": new_password})
+        return None
 
     def _accounts_by_employee(self) -> dict[str, dict]:
         return {key: dict(value) for key, value in self._once("emails", 60, self._load_accounts).items()}
@@ -166,10 +233,15 @@ class CloudStore:
     def _load_accounts(self) -> dict[str, dict]:
         try:
             profiles = (
-                self.secret.table("profiles").select("id, employee_id, location, phone").execute().data or []
+                self.secret.table("profiles").select("id, employee_id, location, phone, photo").execute().data or []
             )
         except Exception:
-            profiles = self.secret.table("profiles").select("id, employee_id, location").execute().data or []
+            try:
+                profiles = (
+                    self.secret.table("profiles").select("id, employee_id, location, phone").execute().data or []
+                )
+            except Exception:
+                profiles = self.secret.table("profiles").select("id, employee_id, location").execute().data or []
         listed = self.secret.auth.admin.list_users()
         users = listed if isinstance(listed, list) else getattr(listed, "users", []) or []
         email_by_id = {user.id: user.email or "" for user in users}
@@ -178,6 +250,7 @@ class CloudStore:
                 "email": email_by_id.get(row["id"], ""),
                 "location": row.get("location") or "",
                 "phone": row.get("phone") or "",
+                "photo": row.get("photo") or "",
             }
             for row in profiles
             if row.get("employee_id")
@@ -194,6 +267,7 @@ class CloudStore:
             "email": account.get("email") or "",
             "location": account.get("location") or "",
             "phone": account.get("phone") or "",
+            "photo": account.get("photo") or "",
             "per_day_fee": float(row["per_day_fee"]),
             "work_days": [int(day) for day in row.get("work_days") or []],
             "created_at": str(created),
@@ -247,6 +321,35 @@ class CloudStore:
     def _attendance_today(self, employee_id: str) -> dict | None:
         rows = self._attendance_rows(employee_id)
         return rows[0] if rows else None
+
+    def time_history(self, employee_id: str, year: int) -> list[dict] | None:
+        if self.get_employee(employee_id) is None:
+            return None
+        start = f"{year:04d}-01-01"
+        end = f"{year:04d}-12-31"
+
+        def read(columns: str) -> list[dict]:
+            return (
+                self.secret.table("attendance")
+                .select(columns)
+                .eq("employee_id", employee_id)
+                .gte("work_date", start)
+                .lte("work_date", end)
+                .order("work_date", desc=True)
+                .execute()
+                .data
+                or []
+            )
+
+        try:
+            rows = read("work_date,time_in,time_out,breaks")
+        except Exception as exc:
+            if "breaks" not in str(exc):
+                raise
+            rows = read("work_date,time_in,time_out")
+            for row in rows:
+                row["breaks"] = []
+        return [{"work_date": str(row.get("work_date") or "")[:10], **_punch_fields(row)} for row in rows]
 
     def today_punch(self, employee_id: str) -> dict | None:
         if self.get_employee(employee_id) is None:

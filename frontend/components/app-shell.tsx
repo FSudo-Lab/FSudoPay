@@ -1,12 +1,11 @@
 "use client";
 
-import { BarChart2, Bell, CalendarDays, CalendarOff, CircleDollarSign, ClipboardList, FileText, LayoutDashboard, LogOut, Menu, Settings, User, Users, Wallet, X } from "lucide-react";
+import { BarChart2, Bell, CalendarDays, CalendarOff, CircleDollarSign, ClipboardList, Clock, FileText, LayoutDashboard, LogOut, Menu, Settings, User, Users, Wallet, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { PROFILE_PHOTO_EVENT, readProfilePhoto } from "@/lib/profile-photo";
 import { unreadSessionRequests } from "@/lib/session-requests";
 import { Logo } from "./logo";
 import { Button } from "./ui";
@@ -25,6 +24,7 @@ const ADMIN_LINKS = [
 
 const EMPLOYEE_LINKS = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/attendance", label: "Attendance", icon: Clock },
   { href: "/salary-details", label: "Salary Details", icon: CircleDollarSign },
   { href: "/my-schedule", label: "My Schedule", icon: CalendarDays },
   { href: "/requests", label: "Requests", icon: ClipboardList },
@@ -115,12 +115,14 @@ function EmployeeMenu({
   pathname,
   name,
   role,
+  photo,
   onNavigate,
   onSignOut,
 }: {
   pathname: string;
   name?: string;
   role?: string;
+  photo?: string;
   onNavigate: () => void;
   onSignOut: () => void;
 }) {
@@ -151,9 +153,13 @@ function EmployeeMenu({
       </nav>
       <div className="mt-4 border-t border-white/10 p-4 lg:mt-auto">
         <div className="flex items-center gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-full bg-violet text-sm font-semibold text-white">
-            {name?.trim().charAt(0).toUpperCase() || "E"}
-          </span>
+          {photo ? (
+            <img src={photo} alt="" className="size-10 shrink-0 rounded-full object-cover" />
+          ) : (
+            <span className="grid size-10 shrink-0 place-items-center rounded-full bg-violet text-sm font-semibold text-white">
+              {name?.trim().charAt(0).toUpperCase() || "E"}
+            </span>
+          )}
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold text-white">{name}</p>
             <p className="text-xs capitalize text-white/60">{role}</p>
@@ -176,7 +182,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [pendingPath, setPendingPath] = useState<string | null>(null);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [unread, setUnread] = useState(0);
-  const [photo, setPhoto] = useState<string | null>(null);
+  const photo = user?.photo || null;
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -198,17 +204,6 @@ export function AppShell({ children }: { children: ReactNode }) {
       window.removeEventListener("fsudopay-notifications", load);
     };
   }, [isAdmin, pathname]);
-
-  useEffect(() => {
-    if (!isAdmin || !user) {
-      setPhoto(null);
-      return;
-    }
-    const load = () => setPhoto(readProfilePhoto(user.id));
-    load();
-    window.addEventListener(PROFILE_PHOTO_EVENT, load);
-    return () => window.removeEventListener(PROFILE_PHOTO_EVENT, load);
-  }, [isAdmin, user]);
 
   useEffect(() => {
     setMenuOpen(false);
@@ -411,6 +406,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             pathname={pathname}
             name={user?.name}
             role={user?.role}
+            photo={photo ?? undefined}
             onNavigate={() => setMenuOpen(false)}
             onSignOut={askSignOut}
           />
@@ -427,6 +423,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           pathname={pathname}
           name={user?.name}
           role={user?.role}
+          photo={photo ?? undefined}
           onNavigate={() => undefined}
           onSignOut={askSignOut}
         />

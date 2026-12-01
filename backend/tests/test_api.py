@@ -44,6 +44,7 @@ def test_hr_profile_includes_job_and_blank_location():
     assert me.status_code == 200
     assert me.json()["position"] == "HR"
     assert me.json()["location"] == ""
+    assert me.json()["joined_at"].startswith("2026-08-01")
 
 
 def test_login_rejects_bad_password():
@@ -321,6 +322,144 @@ def test_employee_time_in_and_out():
     row = next(item for item in listed if item["id"] == employee_id)
     assert row["clock_status"] == "out"
     assert row["time_out"] == finished.json()["time_out"]
+    history = client.get(f"/me/time/history?year={date.today().year}", headers=headers)
+    assert history.status_code == 200, history.text
+    assert history.json()[0]["work_date"] == date.today().isoformat()
+    assert history.json()[0]["time_out"] == finished.json()["time_out"]
+    assert client.get(f"/me/time/history?year={date.today().year}", headers=admin).status_code == 403
+    assert client.get("/me/time/history?year=1999", headers=headers).status_code == 422
+
+
+def test_profile_photo_and_password():
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Photo User",
+            "position": "Designer",
+            "department": "IT Department",
+            "per_day_fee": 800,
+            "email": "photo.user@gmail.com",
+            "password": "demo1234",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    employee_id = created.json()["id"]
+    headers = login("photo.user@gmail.com")
+    rejected = client.patch("/auth/photo", json={"photo": "not-an-image"}, headers=headers)
+    assert rejected.status_code == 422
+    saved = client.patch("/auth/photo", json={"photo": "data:image/jpeg;base64,aaa"}, headers=headers)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["photo"] == "data:image/jpeg;base64,aaa"
+    me = client.get("/auth/me", headers=headers)
+    assert me.json()["photo"] == "data:image/jpeg;base64,aaa"
+    listed = client.get("/employees", headers=admin).json()
+    row = next(item for item in listed if item["id"] == employee_id)
+    assert row["photo"] == "data:image/jpeg;base64,aaa"
+    wrong = client.post(
+        "/auth/password",
+        json={"current_password": "wrong", "new_password": "newpass1"},
+        headers=headers,
+    )
+    assert wrong.status_code == 401
+    changed = client.post(
+        "/auth/password",
+        json={"current_password": "demo1234", "new_password": "newpass1"},
+        headers=headers,
+    )
+    assert changed.status_code == 204, changed.text
+    assert client.post("/auth/login", json={"email": "photo.user@gmail.com", "password": "demo1234"}).status_code == 401
+    assert client.post("/auth/login", json={"email": "photo.user@gmail.com", "password": "newpass1"}).status_code == 200
+
+
+def test_employee_edits_name_email_and_address():
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Edit Me",
+            "position": "Designer",
+            "department": "IT Department",
+            "per_day_fee": 800,
+            "email": "edit.me@gmail.com",
+            "password": "demo1234",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    employee_id = created.json()["id"]
+    headers = login("edit.me@gmail.com")
+    me = client.get("/auth/me", headers=headers)
+    assert me.status_code == 200
+    assert me.json()["joined_at"]
+    admin_me = client.get("/auth/me", headers=admin)
+    assert admin_me.json()["joined_at"]
+    renamed = client.patch(
+        "/auth/profile",
+        json={"name": "Hanna Reyes", "email": "other@gmail.com", "location": "Somewhere"},
+        headers=admin,
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["name"] == "Hanna Reyes"
+    assert renamed.json()["email"] == "admin@fsudopay.demo"
+    assert renamed.json()["location"] == ""
+    restored = client.patch(
+        "/auth/profile",
+        json={"name": "Hannah Reyes", "email": "admin@fsudopay.demo", "location": ""},
+        headers=admin,
+    )
+    assert restored.status_code == 200, restored.text
+    kept = client.patch(
+        "/auth/profile",
+        json={"name": "Edited Name", "email": "edit.me@gmail.com", "location": "Quezon City"},
+        headers=headers,
+    )
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["name"] == "Edited Name"
+    assert kept.json()["email"] == "edit.me@gmail.com"
+    assert kept.json()["location"] == "Quezon City"
+    assert kept.json()["position"] == "Designer"
+    listed = client.get("/employees", headers=admin).json()
+    row = next(item for item in listed if item["id"] == employee_id)
+    assert row["name"] == "Edited Name"
+    assert row["location"] == "Quezon City"
+    other = client.patch(
+        "/auth/profile",
+        json={"name": "Edited Name", "email": "not-gmail@yahoo.com", "location": "Quezon City"},
+        headers=headers,
+    )
+    assert other.status_code == 422
+    used = client.post(
+        "/employees",
+        json={
+            "name": "Already Used",
+            "position": "Designer",
+            "department": "IT Department",
+            "per_day_fee": 800,
+            "email": "already.used@gmail.com",
+            "password": "demo1234",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert used.status_code == 201, used.text
+    taken = client.patch(
+        "/auth/profile",
+        json={"name": "Edited Name", "email": "already.used@gmail.com", "location": "Quezon City"},
+        headers=headers,
+    )
+    assert taken.status_code == 409
+    changed = client.patch(
+        "/auth/profile",
+        json={"name": "Edited Name", "email": "edited.me@gmail.com", "location": "Quezon City"},
+        headers=headers,
+    )
+    assert changed.status_code == 200, changed.text
+    assert client.post("/auth/login", json={"email": "edit.me@gmail.com", "password": "demo1234"}).status_code == 401
+    assert client.post("/auth/login", json={"email": "edited.me@gmail.com", "password": "demo1234"}).status_code == 200
 
 
 def test_validation():

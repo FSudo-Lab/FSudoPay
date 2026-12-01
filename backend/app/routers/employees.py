@@ -1,6 +1,6 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import auth, store
 from ..schemas import (
@@ -13,6 +13,7 @@ from ..schemas import (
     NotificationOut,
     SettingsOut,
     SettingsUpdate,
+    TimeLog,
     TimePunch,
 )
 
@@ -37,6 +38,20 @@ def _own_employee(user: dict) -> str:
     if not employee_id:
         raise HTTPException(403, "This account has no employee record")
     return employee_id
+
+
+@router.get("/me/time/history", response_model=list[TimeLog])
+def my_time_history(
+    year: int = Query(..., ge=2000, le=2100),
+    user: dict = Depends(auth.current_user),
+) -> list[dict]:
+    try:
+        rows = store.time_history(_own_employee(user), year)
+    except store.TimeTrackingNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if rows is None:
+        raise HTTPException(404, "Employee not found")
+    return rows
 
 
 @router.get("/me/time", response_model=TimePunch)

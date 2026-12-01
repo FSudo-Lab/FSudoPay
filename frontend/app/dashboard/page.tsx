@@ -1,14 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { CalendarDays, ChevronRight, Clock, Coffee, CreditCard, Loader2, Wallet } from "lucide-react";
+import { CalendarDays, Clock, CreditCard, Wallet } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
-import { Button, Card, ErrorNote, PageBanner, StatCard, StatusBadge } from "@/components/ui";
-import { api, ApiError, type PayrollDetail, type TimePunch } from "@/lib/api";
+import { Card, ErrorNote, PageBanner, StatCard, StatusBadge } from "@/components/ui";
+import { api, ApiError, type PayrollDetail } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
-import { formatClock, formatMonth, formatPeso, formatWorked, formatWorkedLength } from "@/lib/format";
+import { formatMonth, formatPeso } from "@/lib/format";
 
 function useClock() {
   const [now, setNow] = useState(() => new Date());
@@ -28,36 +28,6 @@ export default function EmployeeDashboard() {
   const [data, setData] = useState<PayrollDetail | null>(null);
   const [allData, setAllData] = useState<PayrollDetail[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [punch, setPunch] = useState<TimePunch | null>(null);
-  const [punchError, setPunchError] = useState<string | null>(null);
-  const [punching, setPunching] = useState<null | "in" | "break" | "back" | "out">(null);
-  const [confirmOut, setConfirmOut] = useState(false);
-
-  useEffect(() => {
-    if (!ready) return;
-    api.myTime().then(setPunch).catch((e: ApiError) => setPunchError(e.message));
-  }, [ready]);
-
-  async function clock(action: "in" | "break" | "back" | "out") {
-    setPunching(action);
-    setPunchError(null);
-    try {
-      const saved =
-        action === "in"
-          ? await api.timeIn()
-          : action === "break"
-            ? await api.timeBreak()
-            : action === "back"
-              ? await api.timeBack()
-              : await api.timeOut();
-      setPunch(saved);
-      if (action === "out") setConfirmOut(false);
-    } catch (e) {
-      setPunchError(e instanceof ApiError ? e.message : "Could not save the time");
-    } finally {
-      setPunching(null);
-    }
-  }
 
   useEffect(() => {
     if (!ready) return;
@@ -109,119 +79,6 @@ export default function EmployeeDashboard() {
           {now.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
         </span>
       </div>
-
-      <Card className="mb-6">
-        <div className="flex flex-wrap items-center justify-between gap-6">
-          <div className="flex min-w-0 items-start gap-4">
-            <svg viewBox="0 0 72 72" className="size-20 shrink-0 text-violet" aria-hidden>
-              <g fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round">
-                <path d="M23 19L20 14" />
-                <path d="M16 26L11 23" />
-                <path d="M15 34L9 34" />
-              </g>
-              <circle cx="36" cy="38" r="18" fill="currentColor" />
-              <circle cx="36" cy="38" r="12.5" fill="white" />
-              <path d="M36 38V29" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
-              <path d="M36 38l7 4.5" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
-              <circle cx="36" cy="38" r="2" fill="currentColor" />
-              <circle cx="50" cy="50" r="10" fill="currentColor" />
-              <path d="M46 50h8M50 46.5l3.5 3.5L50 53.5" fill="none" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-[0.12em] text-muted">
-                  <Clock className="size-3.5" />
-                  Today
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
-                    punch?.time_in && !punch.time_out && !punch.on_break
-                      ? "bg-emerald-50 text-emerald-700"
-                      : punch?.on_break
-                        ? "bg-violet/10 text-violet"
-                        : "bg-paper text-muted"
-                  }`}
-                >
-                  <span className="size-1.5 rounded-full bg-current" />
-                  {punch?.time_out ? "Timed out" : punch?.on_break ? "On break" : punch?.time_in ? "Timed in" : "Not timed in"}
-                </span>
-              </div>
-              <p className="mt-2 text-2xl font-semibold text-heading">
-                {punch?.time_out ? "Timed out" : punch?.on_break ? "On break" : punch?.time_in ? "Timed in" : "Not timed in"}
-                {punch?.time_in ? (
-                  <span className="ml-2 tabular-nums">{formatWorked(punch.time_in, punch.time_out, punch.breaks, now)}</span>
-                ) : null}
-              </p>
-              <p className="mt-2 flex items-center gap-2 text-sm text-muted">
-                <Clock className="size-3.5 shrink-0" />
-                Time in {formatClock(punch?.time_in)} · Time out {formatClock(punch?.time_out)}
-              </p>
-              {punch?.breaks?.map((item, index) => (
-                <p key={`${item.start}-${index}`} className="mt-1 flex items-center gap-2 text-sm text-muted">
-                  <Clock className="size-3.5 shrink-0" />
-                  Break {formatClock(item.start)} · {item.end ? `Back at ${formatClock(item.end)}` : "now"}
-                </p>
-              ))}
-              {punchError && <p className="mt-2 text-sm text-magenta">{punchError}</p>}
-            </div>
-          </div>
-          <div className="ml-auto flex w-full flex-col gap-3 sm:w-64">
-            <Button
-              className="w-full justify-between px-5 py-3 text-base"
-              onClick={() => (punch?.time_in ? setConfirmOut(true) : clock("in"))}
-              disabled={punching !== null || !punch || Boolean(punch.time_out)}
-            >
-              {punching === "in" ? <Loader2 className="size-5 animate-spin" /> : <Clock className="size-5" />}
-              <span className="flex-1 text-center">{punch?.time_in ? "Time out" : "Time in"}</span>
-              {punching === "in" ? <span className="size-5" /> : <ChevronRight className="size-5" />}
-            </Button>
-            <Button
-              variant="outline"
-              className={`w-full justify-between px-5 py-3 text-base${punching === "break" || punching === "back" ? " !opacity-100" : ""}`}
-              onClick={() => clock(punch?.on_break ? "back" : "break")}
-              disabled={punching !== null || !punch?.time_in || Boolean(punch.time_out)}
-            >
-              {punching === "break" || punching === "back" ? (
-                <Loader2 className="size-5 animate-spin" />
-              ) : (
-                <Coffee className="size-5" />
-              )}
-              <span className="flex-1 text-center">{punch?.on_break ? "Back to work" : "Break"}</span>
-              {punching === "break" || punching === "back" ? <span className="size-5" /> : <ChevronRight className="size-5" />}
-            </Button>
-          </div>
-        </div>
-      </Card>
-
-      {confirmOut && (
-        <div
-          className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6"
-          onClick={() => punching === null && setConfirmOut(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="timeout-title"
-            className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <p id="timeout-title" className="text-lg font-semibold text-heading">Time out now?</p>
-            <p className="mt-2 text-sm text-muted">
-              You worked {formatWorkedLength(punch?.time_in, punch?.time_out, punch?.breaks, now)} today. This ends your day, and you can't time in again today.
-            </p>
-            {punchError && <p className="mt-2 text-sm text-magenta">{punchError}</p>}
-            <div className="mt-6 flex justify-end gap-2">
-              <Button variant="outline" disabled={punching !== null} onClick={() => setConfirmOut(false)}>
-                Cancel
-              </Button>
-              <Button disabled={punching !== null} onClick={() => clock("out")}>
-                {punching === "out" ? <Loader2 className="size-4 animate-spin" /> : null}
-                {punching === "out" ? "Saving…" : "Time out"}
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {error && (
         <div className="mb-6">
@@ -281,6 +138,7 @@ export default function EmployeeDashboard() {
             <Card>
               <h2 className="mb-4 text-xl font-semibold text-heading">Quick actions</h2>
               <div className="space-y-2.5">
+                <NavLink href="/attendance" label="Time in and time out" />
                 <NavLink href="/salary-details" label="View salary breakdown" />
                 <NavLink href="/my-schedule" label="My schedule" />
               </div>

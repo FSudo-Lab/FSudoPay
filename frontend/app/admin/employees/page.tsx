@@ -527,7 +527,7 @@ export default function ManageEmployees() {
                     <tr key={employee.id} className="border-b border-line/70 last:border-0">
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-3">
-                          <Avatar name={employee.name} createdAt={employee.created_at} />
+                          <Avatar name={employee.name} createdAt={employee.created_at} photo={employee.photo} />
                           <p className="font-semibold text-heading">{employee.name}</p>
                         </div>
                       </td>
@@ -1011,7 +1011,7 @@ function ProfilePanel({
           <div className="overflow-hidden rounded-3xl border border-violet/15 bg-white shadow-sm">
             <div className="bg-linear-to-b from-violet/25 via-lilac/40 to-white px-3 pt-6 pb-5 text-center">
               <div className="mx-auto w-fit">
-                <Avatar name={employee.name} createdAt={employee.created_at} large />
+                <Avatar name={employee.name} createdAt={employee.created_at} photo={employee.photo} large />
               </div>
               <p className="mt-3 text-base font-bold text-heading">{employee.name}</p>
               <p className="mt-0.5 text-sm text-muted">{shown(employee.position)}</p>
@@ -1555,11 +1555,13 @@ function isNewHire(createdAt: string | undefined) {
 function Avatar({
   name,
   createdAt,
+  photo,
   large = false,
   medium = false,
 }: {
   name: string;
   createdAt?: string;
+  photo?: string;
   large?: boolean;
   medium?: boolean;
 }) {
@@ -1571,11 +1573,13 @@ function Avatar({
           New
         </span>
       )}
-      <span
-        className={`grid place-items-center rounded-full bg-violet/15 font-semibold text-violet ${size}`}
-      >
-        {name.trim().charAt(0).toUpperCase() || "?"}
-      </span>
+      {photo ? (
+        <img src={photo} alt="" className={`rounded-full object-cover ${size}`} />
+      ) : (
+        <span className={`grid place-items-center rounded-full bg-violet/15 font-semibold text-violet ${size}`}>
+          {name.trim().charAt(0).toUpperCase() || "?"}
+        </span>
+      )}
     </span>
   );
 }

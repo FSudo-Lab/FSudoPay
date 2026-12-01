@@ -1,233 +1,135 @@
 "use client";
 
-import {
-  BadgeCheck,
-  Briefcase,
-  CalendarDays,
-  Clock,
-  LifeBuoy,
-  Lock,
-  Mail,
-  MapPin,
-  Phone,
-  Shield,
-  UserRound,
-} from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Button, Card, ErrorNote, PageBanner } from "@/components/ui";
-import { useRequireRole } from "@/lib/auth";
-import { photoFromFile, readProfilePhoto, saveProfilePhoto, clearProfilePhotos } from "@/lib/profile-photo";
+import { Building2, Mail, MapPin, Shield, User } from "lucide-react";
+import { useState, type FormEvent, type ReactNode } from "react";
+import { ChangePassword, PhotoAvatar } from "@/components/profile-account";
+import { Button, Card, PageBanner } from "@/components/ui";
+import { api, ApiError } from "@/lib/api";
+import { useAuth, useRequireRole } from "@/lib/auth";
 
-function detail(value: string) {
-  const text = value.trim();
-  return text || "—";
-}
-
-function Panel({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
+function InfoRow({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
   return (
-    <Card className="h-full">
-      <div className="mb-1 flex items-center gap-2 text-sm font-semibold text-heading">
-        <span className="text-violet">{icon}</span>
-        {title}
-      </div>
-      {children}
-    </Card>
-  );
-}
-
-function Field({
-  icon,
-  label,
-  value,
-  tone = "default",
-}: {
-  icon: ReactNode;
-  label: string;
-  value: string;
-  tone?: "default" | "good";
-}) {
-  return (
-    <div className="flex items-start gap-3 py-3">
-      <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-violet/10 text-violet">{icon}</span>
-      <div className="min-w-0">
-        <p className="text-xs text-muted">{label}</p>
-        <p className={`mt-0.5 break-words text-sm font-medium ${tone === "good" ? "text-emerald-600" : "text-heading"}`}>
-          {value}
-        </p>
+    <div className="flex items-start gap-3 border-b border-line py-3 last:border-0">
+      <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-xl bg-violet/10 text-violet">
+        {icon}
+      </span>
+      <div>
+        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">{label}</p>
+        <p className="mt-0.5 text-sm font-medium text-heading">{value || "—"}</p>
       </div>
     </div>
   );
 }
 
+const fieldClass =
+  "mt-1.5 w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20";
+
+function joinedLabel(value: string | undefined): string | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
+}
+
+function jobTitle(position: string): string {
+  const value = position.trim();
+  if (!value) return "";
+  if (value.toLowerCase() === "hr") return "Human Resources";
+  return value;
+}
+
 export default function ProfilePage() {
-  const { user } = useRequireRole("admin");
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [photo, setPhoto] = useState<string | null>(null);
-  const [saved, setSaved] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ text: string; tone: "good" | "plain" } | null>(null);
+  const { ready } = useRequireRole("admin");
+  const { user, updateUser } = useAuth();
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  if (!ready || !user) return null;
 
-  useEffect(() => {
-    if (!user) return;
-    const stored = readProfilePhoto(user.id);
-    setPhoto(stored);
-    setSaved(stored);
-  }, [user]);
+  const position = jobTitle(user.position ?? "");
+  const joined = joinedLabel(user.joined_at);
 
-  if (!user) return null;
+  function startEdit() {
+    setName(user?.name ?? "");
+    setFormError(null);
+    setEditing(true);
+  }
 
-  const initial = user.name.trim().charAt(0).toUpperCase() || "H";
-  const job = detail(user.position ?? "");
-
-  async function onFile(file: File | undefined) {
-    if (!file) return;
+  async function saveProfile(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setFormError(null);
     try {
-      const dataUrl = await photoFromFile(file);
-      setPhoto(dataUrl);
-      setNotice(null);
-      setError(null);
+      updateUser(
+        await api.updateProfile({
+          name: name.trim(),
+          email: user?.email ?? "",
+          location: user?.location ?? "",
+        }),
+      );
+      setEditing(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not read that photo.");
+      setFormError(e instanceof ApiError ? e.message : "Could not save the profile.");
+    } finally {
+      setSaving(false);
     }
-  }
-
-  function removePhoto() {
-    setPhoto(null);
-    setNotice(null);
-  }
-
-  function savePhoto() {
-    if (photo) saveProfilePhoto(user.id, photo);
-    else clearProfilePhotos();
-    setSaved(photo);
-    setError(null);
-    setNotice({ text: "Photo saved.", tone: "good" });
   }
 
   return (
     <>
-      <PageBanner art="profile" title="My Profile" subtitle="Manage your HR account and personal information." />
-      {error && (
-        <div className="mb-6">
-          <ErrorNote message={error} />
-        </div>
-      )}
-      {notice && (
-        <p
-          role="status"
-          className={`mb-6 rounded-xl border px-4 py-3 text-sm ${
-            notice.tone === "good"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-              : "border-line bg-paper text-heading"
-          }`}
-        >
-          {notice.text}
-        </p>
-      )}
+      <PageBanner art="profile" title="My Profile" subtitle="Manage your personal information and account settings." />
 
-      <Card className="mb-4">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-          <div className="relative shrink-0">
-            {photo ? (
-              <img src={photo} alt="" className="size-16 rounded-full object-cover" />
-            ) : (
-              <span className="grid size-16 place-items-center rounded-full bg-violet text-xl font-semibold text-white">
-                {initial}
-              </span>
-            )}
-            <span className="absolute right-0 bottom-0 size-3.5 rounded-full border-2 border-white bg-emerald-500" aria-hidden />
-          </div>
-          <div className="min-w-0 flex-1">
-            <h2 className="break-words text-lg font-semibold text-heading">{user.name}</h2>
-            <p className="text-sm text-muted">{job === "—" ? "HR" : job}</p>
-            <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600">
-              <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden />
-              Active account
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={(event) => {
-                void onFile(event.target.files?.[0]);
-                event.target.value = "";
-              }}
-            />
-            <Button type="button" onClick={() => fileRef.current?.click()}>
+      <div className="grid items-start gap-6 lg:grid-cols-[280px_1fr]">
+        <Card className="flex h-fit flex-col items-center py-8 text-center">
+          <PhotoAvatar name={user.name} photo={user.photo} />
+          <h2 className="mt-4 text-xl font-semibold text-heading">{user.name}</h2>
+          <p className="mt-1 text-sm text-muted">Human Resources</p>
+          {position && (
+            <span className="mt-3 inline-flex items-center rounded-full bg-violet/10 px-3 py-1 text-xs font-semibold text-violet">
+              {position}
+            </span>
+          )}
+          {joined && <p className="mt-4 text-xs text-muted">Joined {joined}</p>}
+          {!editing && (
+            <Button type="button" className="mt-4" onClick={startEdit}>
               Edit profile
             </Button>
-            {photo && (
-              <Button type="button" variant="ghost" onClick={removePhoto}>
-                Remove
-              </Button>
-            )}
-            <Button type="button" variant="outline" onClick={savePhoto} disabled={photo === saved}>
-              Save
-            </Button>
-          </div>
-        </div>
-        <p className="mt-3 text-xs text-muted">Press Save to keep this photo for this browser session.</p>
-      </Card>
+          )}
+        </Card>
 
-      <div className="grid items-start gap-4 lg:grid-cols-3">
-        <Panel icon={<UserRound className="size-4" />} title="Personal information">
-          <Field icon={<UserRound className="size-4" />} label="Full name" value={user.name} />
-          <Field icon={<Mail className="size-4" />} label="Email address" value={user.email} />
-          <Field icon={<Phone className="size-4" />} label="Contact number" value="—" />
-          <Field icon={<MapPin className="size-4" />} label="Address" value={detail(user.location ?? "")} />
-        </Panel>
-
-        <Panel icon={<Briefcase className="size-4" />} title="Employment details">
-          <Field icon={<Briefcase className="size-4" />} label="Job position" value={job} />
-          <Field icon={<Clock className="size-4" />} label="Employment type" value="—" />
-          <Field icon={<CalendarDays className="size-4" />} label="Date hired" value="—" />
-        </Panel>
-
-        <div className="flex flex-col gap-4">
-          <Panel icon={<Shield className="size-4" />} title="Account information">
-            <Field icon={<Shield className="size-4" />} label="Account role" value="HR" />
-            <Field icon={<BadgeCheck className="size-4" />} label="Account status" value="Active" tone="good" />
-            <Field icon={<Clock className="size-4" />} label="Last login" value="—" />
-          </Panel>
+        <div className="space-y-6">
           <Card>
-            <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-heading">
-              <Lock className="size-4 text-violet" />
-              Security
-            </div>
-            <p className="text-sm text-muted">Keep your account secure by using a strong password and updating it regularly.</p>
-            <Button
-              type="button"
-              variant="outline"
-              className="mt-4"
-              onClick={() => setNotice({ text: "Password changes are not available yet.", tone: "plain" })}
-            >
-              Change password
-            </Button>
+            <h3 className="mb-2 text-xl font-semibold text-heading">Account Details</h3>
+            {editing ? (
+              <form className="mt-4 space-y-3" onSubmit={saveProfile}>
+                <label className="block text-sm font-medium text-heading">
+                  Full name
+                  <input className={fieldClass} value={name} onChange={(event) => setName(event.target.value)} required />
+                </label>
+                {formError && <p className="text-sm text-magenta">{formError}</p>}
+                <div className="flex gap-3 pt-1">
+                  <Button type="submit" disabled={saving}>
+                    {saving ? "Saving…" : "Save"}
+                  </Button>
+                  <Button type="button" variant="outline" disabled={saving} onClick={() => setEditing(false)}>
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <div className="mt-4">
+                <InfoRow icon={<User className="size-4" />} label="Full Name" value={user.name} />
+                <InfoRow icon={<Mail className="size-4" />} label="Email" value={user.email} />
+                <InfoRow icon={<Shield className="size-4" />} label="Role" value="Human Resources" />
+                <InfoRow icon={<Building2 className="size-4" />} label="Position" value={position || "—"} />
+                <InfoRow icon={<MapPin className="size-4" />} label="Address" value={user.location?.trim() || "—"} />
+              </div>
+            )}
           </Card>
+          <ChangePassword />
         </div>
       </div>
-
-      <Card className="mt-4">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-3">
-            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-violet/10 text-violet">
-              <LifeBuoy className="size-4" />
-            </span>
-            <div>
-              <p className="text-sm font-semibold text-heading">Need help?</p>
-              <p className="mt-0.5 text-sm text-muted">
-                If you have any questions or need assistance, please contact your system administrator.
-              </p>
-            </div>
-          </div>
-          <Button type="button" variant="outline" onClick={() => setNotice({ text: "Contact your system administrator for help.", tone: "plain" })}>
-            Contact support
-          </Button>
-        </div>
-      </Card>
     </>
   );
 }

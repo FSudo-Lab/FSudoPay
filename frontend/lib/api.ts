@@ -10,6 +10,8 @@ export interface User {
   employee_id: string | null;
   position?: string;
   location?: string;
+  photo?: string;
+  joined_at?: string;
 }
 
 export interface Settings {
@@ -60,6 +62,7 @@ export interface Employee {
   time_in?: string | null;
   time_out?: string | null;
   breaks?: BreakSpan[];
+  photo?: string;
 }
 
 export interface BreakSpan {
@@ -73,6 +76,10 @@ export interface TimePunch {
   time_out: string | null;
   on_break: boolean;
   breaks: BreakSpan[];
+}
+
+export interface TimeLog extends TimePunch {
+  work_date: string;
 }
 
 export interface PayrollRow {
@@ -194,9 +201,19 @@ export const api = {
       body: JSON.stringify({ email, password }),
     }),
   me: () => request<User>("/auth/me"),
+  updateProfile: (body: { name: string; email: string; location: string }) =>
+    request<User>("/auth/profile", { method: "PATCH", body: JSON.stringify(body) }),
+  setPhoto: (photo: string) =>
+    request<User>("/auth/photo", { method: "PATCH", body: JSON.stringify({ photo }) }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<null>("/auth/password", {
+      method: "POST",
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
   months: () => request<string[]>("/months"),
   mySalary: (month?: string) => request<PayrollDetail>(`/me/salary${month ? `?month=${month}` : ""}`),
   myTime: () => request<TimePunch>("/me/time"),
+  timeHistory: (year: number) => request<TimeLog[]>(`/me/time/history?year=${year}`),
   timeIn: () => request<TimePunch>("/me/time-in", { method: "POST" }),
   timeBreak: () => request<TimePunch>("/me/break", { method: "POST" }),
   timeBack: () => request<TimePunch>("/me/back", { method: "POST" }),

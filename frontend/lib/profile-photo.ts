@@ -43,6 +43,10 @@ export function photoFromFile(file: File): Promise<string> {
       reject(new Error("Choose an image file."));
       return;
     }
+    if (file.size > 5 * 1024 * 1024) {
+      reject(new Error("Use an image that is 5 MB or smaller."));
+      return;
+    }
     const image = new Image();
     const url = URL.createObjectURL(file);
     image.onload = () => {

@@ -30,6 +30,7 @@ USERS = [
         "employee_id": None,
         "position": "HR",
         "location": "",
+        "created_at": "2026-08-01T09:00:00",
     },
     {
         "id": "u-emp-1",

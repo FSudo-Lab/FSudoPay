@@ -1,12 +1,11 @@
 "use client";
 
-import { Briefcase, CalendarClock, CalendarDays, ChevronDown, CircleCheck, Clock, Eye, EyeOff, FileText, Info, LogIn, LogOut, Mail, MapPin, Pencil, Phone, Search, Send, Shield, Trash2, UserPlus, UserRound, Wallet, X } from "lucide-react";
+import { Briefcase, CalendarDays, ChevronDown, Clock, Eye, EyeOff, LogIn, LogOut, Mail, MapPin, Pencil, Phone, Search, Shield, Trash2, UserPlus, UserRound, Wallet, X } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
 import { api, ApiError, notifyNotificationsChanged, type Employee, type PayrollDetail, type PayrollSummary } from "@/lib/api";
 import { useAuth, useRequireRole } from "@/lib/auth";
-import { addSessionRequest, findSessionRequest, requestDetails } from "@/lib/session-requests";
 import { formatClock, formatMonth, formatPeso, formatWorkWeek, WEEKDAY_LETTER, WEEKDAY_SHORT } from "@/lib/format";
 
 const controlClass =
@@ -56,18 +55,6 @@ export default function ManageEmployees() {
   } | null>(null);
   const [adding, setAdding] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [otOpen, setOtOpen] = useState(false);
-  const [otDate, setOtDate] = useState("");
-  const [otLength, setOtLength] = useState<"whole" | "half">("whole");
-  const [otReason, setOtReason] = useState("");
-  const [otReasonError, setOtReasonError] = useState("");
-  const [otPickError, setOtPickError] = useState<string | null>(null);
-  const [otQuery, setOtQuery] = useState("");
-  const [otPosition, setOtPosition] = useState("all");
-  const [otDialog, setOtDialog] = useState<null | "confirm" | "duplicate" | "sent">(null);
-  const [otTargets, setOtTargets] = useState<Employee[]>([]);
-  const [otSkipped, setOtSkipped] = useState(0);
   const [profileId, setProfileId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -128,14 +115,6 @@ export default function ManageEmployees() {
       })
       .catch((e: ApiError) => setError(e.message));
   }, [ready]);
-
-  const overtimeChoices = useMemo(() => {
-    const needle = otQuery.trim().toLowerCase();
-    return [...employees]
-      .filter((employee) => otPosition === "all" || employee.position === otPosition)
-      .filter((employee) => !needle || employee.name.toLowerCase().includes(needle))
-      .sort((a, b) => a.position.localeCompare(b.position) || a.name.localeCompare(b.name));
-  }, [employees, otQuery, otPosition]);
 
   const listed = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -240,78 +219,6 @@ export default function ManageEmployees() {
     }
   }
 
-  function toggleSelected(id: string) {
-    setOtPickError(null);
-    setSelectedIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
-  }
-
-  function openOvertime() {
-    setOtPickError(null);
-    setOtQuery("");
-    setOtPosition("all");
-    setShowAdd(false);
-    setOtOpen(true);
-  }
-
-  function askOvertime(event: FormEvent) {
-    event.preventDefault();
-    const reason = otReason.trim();
-    if (selectedIds.length === 0) {
-      setOtPickError("Select at least one employee.");
-      return;
-    }
-    if (!otDate || otDate < todayIso()) {
-      setOtPickError("Choose today or a later day.");
-      return;
-    }
-    if (!reason) {
-      setOtReasonError("Reason is required.");
-      setOtPickError(null);
-      return;
-    }
-    setOtReasonError("");
-    setOtPickError(null);
-    const chosen = employees.filter((employee) => selectedIds.includes(employee.id));
-    const skipped = chosen.filter((employee) => findSessionRequest(employee.id, otDate));
-    const fresh = chosen.filter((employee) => !findSessionRequest(employee.id, otDate));
-    setOtSkipped(skipped.length);
-    setOtTargets(fresh.length > 0 ? fresh : skipped);
-    setOtDialog(fresh.length > 0 ? "confirm" : "duplicate");
-  }
-
-  function sendOvertime() {
-    const length = otLength === "whole" ? "a whole day" : "a half day";
-    const reason = otReason.trim();
-    const hrName = user?.name || "HR";
-    for (const employee of otTargets) {
-      addSessionRequest({
-        title: "Overtime request",
-        kind: "payroll",
-        employeeId: employee.id,
-        workDate: otDate,
-        dayLength: otLength,
-        reason,
-        message: `${hrName} requested ${employee.name} to work on ${formatRequestDay(otDate)} for ${length}. Reason: ${reason}`,
-      });
-    }
-    setOtDialog("sent");
-  }
-
-  function closeOvertimeSent() {
-    setOtDialog(null);
-    setOtOpen(false);
-    setOtDate("");
-    setOtLength("whole");
-    setOtReason("");
-    setOtReasonError("");
-    setOtPickError(null);
-    setSelectedIds([]);
-    setOtTargets([]);
-    setOtSkipped(0);
-    setOtQuery("");
-    setOtPosition("all");
-  }
-
   function closeProfile() {
     setProfileId(null);
     setNotice(null);
@@ -342,21 +249,11 @@ export default function ManageEmployees() {
             <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-wrap gap-2">
               {!showAdd && (
-                <Button
-                  type="button"
-                  onClick={() => {
-                    setOtOpen(false);
-                    setShowAdd(true);
-                  }}
-                >
+                <Button type="button" onClick={() => setShowAdd(true)}>
                   <UserPlus className="size-4" />
                   Add employee
                 </Button>
               )}
-              <Button type="button" onClick={openOvertime}>
-                <Clock className="size-4" />
-                Request overtime
-              </Button>
             </div>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
               <span className="relative block">
@@ -578,152 +475,6 @@ export default function ManageEmployees() {
           </div>
           </div>
         </div>
-      )}
-
-      {otOpen && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-4" onClick={() => setOtOpen(false)}>
-          <form
-            noValidate
-            onSubmit={askOvertime}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="overtime-request-title"
-            className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-line bg-white p-6 shadow-xl"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 id="overtime-request-title" className="text-xl font-bold text-heading">Request overtime</h3>
-                <p className="mt-1 text-sm text-muted">Choose who should receive this request. You can select more than one.</p>
-              </div>
-              <button type="button" className="rounded-full p-1 text-muted hover:text-violet" aria-label="Close" onClick={() => setOtOpen(false)}>
-                <X className="size-5" />
-              </button>
-            </div>
-            <div className="mt-4 flex flex-col gap-3 sm:flex-row">
-              <span className="relative block flex-1">
-                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
-                <input
-                  value={otQuery}
-                  onChange={(event) => setOtQuery(event.target.value)}
-                  placeholder="Search names..."
-                  className="w-full rounded-xl border border-line bg-white py-2.5 pr-4 pl-9 text-sm text-heading placeholder:text-muted/70 focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
-                />
-              </span>
-              <span className="sm:w-52">
-                <ChoiceSelect flush value={otPosition} onChange={setOtPosition} placeholder="All positions" options={jobs} allowAll />
-              </span>
-            </div>
-            <div className="mt-3 overflow-hidden rounded-2xl border border-line">
-              <div className="grid grid-cols-[1fr_11rem] items-center border-b border-line px-4 py-3 text-xs font-semibold tracking-[0.12em] text-muted uppercase">
-                <label className="flex items-center gap-3">
-                  <input
-                    type="checkbox"
-                    className="size-4 accent-navy"
-                    aria-label="Select shown employees"
-                    checked={overtimeChoices.length > 0 && overtimeChoices.every((employee) => selectedIds.includes(employee.id))}
-                    onChange={() => {
-                      setOtPickError(null);
-                      const ids = overtimeChoices.map((employee) => employee.id);
-                      const every = ids.length > 0 && ids.every((id) => selectedIds.includes(id));
-                      setSelectedIds((current) => (every ? current.filter((id) => !ids.includes(id)) : [...new Set([...current, ...ids])]));
-                    }}
-                  />
-                  Employees
-                </label>
-                <span>Position</span>
-              </div>
-              <div className="max-h-52 overflow-y-auto">
-                {overtimeChoices.length === 0 ? (
-                  <p className="px-4 py-6 text-sm text-muted">No employees match this search.</p>
-                ) : (
-                  overtimeChoices.map((employee) => (
-                    <label key={employee.id} className="grid grid-cols-[1fr_11rem] items-center border-b border-line/70 px-4 py-2.5 text-sm last:border-0">
-                      <span className="flex min-w-0 items-center gap-3">
-                        <input
-                          type="checkbox"
-                          className="size-4 accent-navy"
-                          checked={selectedIds.includes(employee.id)}
-                          onChange={() => toggleSelected(employee.id)}
-                        />
-                        <span className="truncate font-semibold text-heading">{employee.name}</span>
-                      </span>
-                      <span className="truncate text-heading">{employee.position}</span>
-                    </label>
-                  ))
-                )}
-              </div>
-            </div>
-            {otPickError && <p className="mt-3 text-sm text-red-600">{otPickError}</p>}
-            <div className="mt-4 grid gap-4 sm:grid-cols-2">
-              <Field label="Work day">
-                <input type="date" min={todayIso()} value={otDate} onChange={(event) => setOtDate(event.target.value)} className={fieldClass} />
-              </Field>
-              <div>
-                <p className="text-sm font-medium text-heading">Length</p>
-                <div className="mt-1.5 flex gap-2">
-                  <LengthChoice current={otLength} value="whole" label="Whole day" onClick={setOtLength} />
-                  <LengthChoice current={otLength} value="half" label="Half day" onClick={setOtLength} />
-                </div>
-              </div>
-              <div className="sm:col-span-2">
-                <Field label="Reason" error={otReasonError}>
-                  <textarea
-                    value={otReason}
-                    rows={3}
-                    placeholder="Why is this overtime needed?"
-                    onChange={(event) => {
-                      setOtReason(event.target.value);
-                      if (otReasonError) setOtReasonError("");
-                    }}
-                    className={fieldClass}
-                  />
-                </Field>
-              </div>
-            </div>
-            <div className="mt-5 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setOtOpen(false);
-                  setOtReasonError("");
-                  setOtPickError(null);
-                }}
-              >
-                Cancel
-              </Button>
-              <Button type="submit">
-                <Send className="size-4" />
-                Send request
-              </Button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {otDialog && otDate && otTargets.length > 0 && (
-        <ConfirmRequestDialog
-          people={otTargets.map((employee) => ({ name: employee.name, position: shown(employee.position) }))}
-          date={formatRequestDay(otDate)}
-          length={
-            otDialog === "duplicate"
-              ? requestDetails(findSessionRequest(otTargets[0].id, otDate)).length
-              : otLength === "whole"
-                ? "Whole day"
-                : "Half day"
-          }
-          reason={
-            otDialog === "duplicate"
-              ? requestDetails(findSessionRequest(otTargets[0].id, otDate)).reason
-              : otReason.trim()
-          }
-          sent={otDialog === "sent"}
-          duplicate={otDialog === "duplicate"}
-          extra={otDialog === "confirm" && otSkipped > 0 ? `${otSkipped} selected ${otSkipped === 1 ? "employee already has" : "employees already have"} a request for this day and will be skipped.` : undefined}
-          onCancel={otDialog === "sent" ? closeOvertimeSent : () => setOtDialog(null)}
-          onConfirm={otDialog === "confirm" ? sendOvertime : otDialog === "sent" ? closeOvertimeSent : () => setOtDialog(null)}
-        />
       )}
 
       {notice && (
@@ -1156,165 +907,6 @@ function ProfilePanel({
         <Button type="button" onClick={onClose}>Close</Button>
       </div>
     </div>
-  );
-}
-
-function ConfirmRequestDialog({
-  people,
-  date,
-  length,
-  reason,
-  sent = false,
-  duplicate = false,
-  extra,
-  onCancel,
-  onConfirm,
-}: {
-  people: { name: string; position: string }[];
-  date: string;
-  length: string;
-  reason: string;
-  sent?: boolean;
-  duplicate?: boolean;
-  extra?: string;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const count = people.length;
-  const lead = people[0]?.name ?? "this employee";
-  const summary = duplicate
-    ? count === 1
-      ? `You already sent a request for ${lead}.`
-      : `You already sent a request for these ${count} employees.`
-    : sent
-      ? count === 1
-        ? `The request for ${lead} was sent.`
-        : `The request was sent to ${count} employees.`
-      : count === 1
-        ? `Are you sure you want to request ${lead} to work?`
-        : `Are you sure you want to request ${count} employees to work?`;
-  return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-4">
-      <div role="dialog" aria-modal="true" aria-labelledby="confirm-request-title" className="w-full max-w-2xl overflow-hidden rounded-3xl border border-line bg-white shadow-xl">
-        <div className="relative bg-white px-8 pt-8 pb-5 text-center">
-          <button type="button" className="absolute top-4 right-4 z-10 rounded-full p-1 text-muted hover:text-violet" aria-label="Close" onClick={onCancel}>
-            <X className="size-5" />
-          </button>
-          <span className="relative inline-flex h-16 w-16 items-center justify-center rounded-full border border-line bg-white text-violet shadow-sm">
-            {sent && !duplicate ? <CircleCheck className="size-8" /> : <CalendarClock className="size-8" />}
-          </span>
-          <h3 id="confirm-request-title" className="relative mt-3 text-xl font-bold text-heading">
-            {duplicate ? "Request already sent" : sent ? "Request sent" : "Send this request?"}
-          </h3>
-          <p className="relative mt-1 text-sm text-heading">{summary}</p>
-          {!sent && !duplicate && <p className="relative mt-1 text-xs text-muted">Please review the summary below before proceeding.</p>}
-        </div>
-        <div className="px-6 pb-6">
-          <section className="overflow-hidden rounded-2xl border border-line bg-white">
-            <div className="flex items-center gap-2 border-b border-line bg-white px-4 py-2.5 text-sm font-semibold text-heading">
-              <UserRound className="size-4 text-violet" />
-              Request Summary
-            </div>
-            <div className="flex items-center gap-6 px-5 py-4">
-              <div className={`shrink-0 space-y-3 ${count > 1 ? "max-h-44 w-56 overflow-y-auto" : "w-52"}`}>
-                {people.map((person, index) => (
-                  <div key={`${person.name}-${index}`} className="flex items-center gap-3">
-                    <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-line bg-white text-lg font-semibold text-violet">
-                      {person.name.trim().charAt(0).toUpperCase() || "?"}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="font-bold text-heading">{person.name}</p>
-                      <p className="truncate text-sm text-muted">{person.position}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <div className="min-w-0 flex-1 space-y-3 border-l border-line pl-6">
-                <SummaryLine icon={<CalendarDays className="size-4" />} label="Date" value={date} />
-                <SummaryLine icon={<Clock className="size-4" />} label="Length" value={length} />
-                <SummaryLine icon={<FileText className="size-4" />} label="Reason" value={reason} />
-              </div>
-            </div>
-          </section>
-          <p className="mt-3 flex items-center gap-2 rounded-xl border border-line bg-white px-3 py-2.5 text-sm text-heading">
-            <Info className="size-4 shrink-0 text-violet" />
-            {extra
-              ? extra
-              : duplicate
-                ? `This request is already waiting for the ${count === 1 ? "employee" : "employees"}.`
-                : sent
-                  ? `The ${count === 1 ? "employee" : "employees"} can now review this request.`
-                  : `This request will be sent to the ${count === 1 ? "employee" : "employees"} for approval.`}
-          </p>
-          <div className="mt-5 flex justify-center gap-3">
-            {sent || duplicate ? (
-              <Button onClick={onConfirm}>OK</Button>
-            ) : (
-              <>
-                <Button variant="outline" onClick={onCancel}>
-                  Cancel
-      </Button>
-                <Button onClick={onConfirm}>
-                  <Send className="size-4" />
-                  Send Request
-                </Button>
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function SummaryLine({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
-  return (
-    <div className="flex items-center gap-3 text-sm">
-      <span className="shrink-0 text-violet">{icon}</span>
-      <span className="w-16 shrink-0 text-muted">{label}</span>
-      <span className="min-w-0 font-semibold break-words text-heading">{value}</span>
-    </div>
-  );
-}
-
-function todayIso() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-}
-
-function formatRequestDay(iso: string) {
-  const [year, month, day] = iso.split("-").map(Number);
-  return new Date(year, month - 1, day).toLocaleDateString("en-PH", {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-  });
-}
-
-function LengthChoice({
-  current,
-  value,
-  label,
-  onClick,
-}: {
-  current: "whole" | "half";
-  value: "whole" | "half";
-  label: string;
-  onClick: (value: "whole" | "half") => void;
-}) {
-  const active = current === value;
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      onClick={() => onClick(value)}
-      className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
-        active ? "bg-navy text-white" : "bg-white text-muted hover:text-violet"
-      }`}
-    >
-      {label}
-    </button>
   );
 }
 

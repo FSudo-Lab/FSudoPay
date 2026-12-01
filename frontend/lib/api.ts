@@ -34,6 +34,42 @@ export interface LeaveRecord {
   created_at: string;
 }
 
+export interface RequestHours {
+  work_date: string;
+  time_from: string;
+  time_to: string;
+}
+
+export interface EmployeeRequestRecord {
+  id: string;
+  employee_id: string;
+  name: string;
+  type: string;
+  start_date: string;
+  end_date: string;
+  reason: string;
+  status: string;
+  decision_note: string;
+  attachment_name: string;
+  attachment_data: string;
+  schedule: RequestHours[];
+  created_at: string;
+  decided_at: string;
+}
+
+export interface HrOvertimeRecord {
+  id: string;
+  employee_id: string;
+  name: string;
+  work_date: string;
+  day_length: "whole" | "half" | string;
+  reason: string;
+  status: string;
+  decision_note: string;
+  created_at: string;
+  decided_at: string;
+}
+
 export interface NotificationItem {
   id: string;
   title: string;
@@ -240,6 +276,35 @@ export const api = {
     request<LeaveRecord>("/leaves", { method: "POST", body: JSON.stringify(body) }),
   setLeaveStatus: (id: string, status: "approved" | "rejected", decisionNote = "") =>
     request<LeaveRecord>(`/leaves/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status, decision_note: decisionNote }),
+    }),
+  myRequests: () => request<EmployeeRequestRecord[]>("/me/requests"),
+  addMyRequest: (body: {
+    type: string;
+    start_date: string;
+    end_date: string;
+    reason: string;
+    attachment_name?: string;
+    attachment_data?: string;
+    schedule?: RequestHours[];
+  }) => request<EmployeeRequestRecord>("/me/requests", { method: "POST", body: JSON.stringify(body) }),
+  cancelMyRequest: (id: string) => request<null>(`/me/requests/${id}`, { method: "DELETE" }),
+  hrOvertime: () => request<HrOvertimeRecord[]>("/overtime-requests"),
+  myHrOvertime: () => request<HrOvertimeRecord[]>("/me/overtime-requests"),
+  setMyHrOvertime: (id: string, status: "accepted" | "rejected", decisionNote = "") =>
+    request<HrOvertimeRecord>(`/me/overtime-requests/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status, decision_note: decisionNote }),
+    }),
+  sendHrOvertime: (body: { employee_ids: string[]; work_date: string; day_length: "whole" | "half"; reason: string }) =>
+    request<{ created: HrOvertimeRecord[]; skipped: string[] }>("/overtime-requests", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  requests: () => request<EmployeeRequestRecord[]>("/requests"),
+  setRequestStatus: (id: string, status: "approved" | "rejected", decisionNote = "") =>
+    request<EmployeeRequestRecord>(`/requests/${id}`, {
       method: "PATCH",
       body: JSON.stringify({ status, decision_note: decisionNote }),
     }),

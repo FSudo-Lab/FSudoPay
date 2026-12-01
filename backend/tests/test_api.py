@@ -479,3 +479,153 @@ def test_validation():
     assert client.patch("/employees/e-1", json={"per_day_fee": -5}, headers=admin).status_code == 422
     assert client.patch("/employees/nope", json={"per_day_fee": 900}, headers=admin).status_code == 404
     assert client.patch("/settings", json={"ot_hourly_rate": 0}, headers=admin).status_code == 422
+
+
+def test_employee_request_is_saved_for_hr():
+    employee = login("employee@fsudopay.demo")
+    admin = login("admin@fsudopay.demo")
+    assert client.get("/requests", headers=employee).status_code == 403
+    assert client.get("/me/requests", headers=admin).status_code == 403
+    created = client.post(
+        "/me/requests",
+        json={
+            "type": "leave",
+            "start_date": "2026-12-10",
+            "end_date": "2026-12-14",
+            "reason": "Vacation",
+        },
+        headers=employee,
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["name"] == "Miguel Santos"
+    assert body["status"] == "pending"
+    assert body["end_date"] == "2026-12-14"
+    assert body["schedule"] == []
+    mine = client.get("/me/requests", headers=employee)
+    assert mine.status_code == 200, mine.text
+    assert any(row["id"] == body["id"] for row in mine.json())
+    listed = client.get("/requests", headers=admin)
+    assert listed.status_code == 200, listed.text
+    assert any(row["id"] == body["id"] and row["reason"] == "Vacation" for row in listed.json())
+    assert client.patch(f"/requests/{body['id']}", json={"status": "rejected"}, headers=admin).status_code == 422
+    rejected = client.patch(
+        f"/requests/{body['id']}",
+        json={"status": "rejected", "decision_note": "Team is short that week"},
+        headers=admin,
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["decision_note"] == "Team is short that week"
+    assert rejected.json()["decided_at"]
+    assert client.delete(f"/me/requests/{body['id']}", headers=employee).status_code == 409
+    again = client.post(
+        "/me/requests",
+        json={"type": "overtime", "start_date": "2026-12-20", "end_date": "2026-12-19", "reason": "Release"},
+        headers=employee,
+    )
+    assert again.status_code == 422
+    overtime = client.post(
+        "/me/requests",
+        json={"type": "overtime", "start_date": "2026-12-20", "end_date": "2026-12-20", "reason": "Release"},
+        headers=employee,
+    )
+    assert overtime.status_code == 422
+    overtime = client.post(
+        "/me/requests",
+        json={
+            "type": "overtime",
+            "start_date": "2026-12-02",
+            "end_date": "2026-12-04",
+            "reason": "Release",
+            "schedule": [
+                {"work_date": "2026-12-02", "time_from": "08:00", "time_to": "12:00"},
+                {"work_date": "2026-12-03", "time_from": "08:00", "time_to": "11:00"},
+                {"work_date": "2026-12-04", "time_from": "13:00", "time_to": "17:00"},
+            ],
+        },
+        headers=employee,
+    )
+    assert overtime.status_code == 201, overtime.text
+    assert len(overtime.json()["schedule"]) == 3
+    assert overtime.json()["schedule"][0]["time_from"] == "08:00"
+    assert client.delete(f"/me/requests/{overtime.json()['id']}", headers=employee).status_code == 204
+    remaining = client.get("/requests", headers=admin).json()
+    assert all(row["id"] != overtime.json()["id"] for row in remaining)
+
+
+def test_hr_overtime_reaches_the_employee():
+    employee = login("employee@fsudopay.demo")
+    admin = login("admin@fsudopay.demo")
+    assert client.get("/overtime-requests", headers=employee).status_code == 403
+    assert client.get("/me/overtime-requests", headers=admin).status_code == 403
+    assert client.post(
+        "/overtime-requests",
+        json={"employee_ids": ["e-1"], "work_date": "2026-12-20", "day_length": "whole", "reason": "Release"},
+        headers=employee,
+    ).status_code == 403
+    day = date.today().isoformat()
+    created = client.post(
+        "/overtime-requests",
+        json={"employee_ids": ["e-1", "e-2"], "work_date": day, "day_length": "half", "reason": "Need you on site"},
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert {row["employee_id"] for row in body["created"]} == {"e-1", "e-2"}
+    assert body["created"][0]["day_length"] == "half"
+    mine = client.get("/me/overtime-requests", headers=employee)
+    assert mine.status_code == 200, mine.text
+    assert [row for row in mine.json() if row["reason"] == "Need you on site" and row["employee_id"] == "e-1"]
+    listed = client.get("/overtime-requests", headers=admin)
+    assert any(row["name"] == "Miguel Santos" and row["work_date"] == day for row in listed.json())
+    again = client.post(
+        "/overtime-requests",
+        json={"employee_ids": ["e-1"], "work_date": day, "day_length": "whole", "reason": "Again"},
+        headers=admin,
+    )
+    assert again.status_code == 409
+    partial = client.post(
+        "/overtime-requests",
+        json={"employee_ids": ["e-1", "e-3"], "work_date": day, "day_length": "whole", "reason": "Cover"},
+        headers=admin,
+    )
+    assert partial.status_code == 201, partial.text
+    assert [row["employee_id"] for row in partial.json()["created"]] == ["e-3"]
+    assert partial.json()["skipped"] == ["e-1"]
+    assert client.post(
+        "/overtime-requests",
+        json={"employee_ids": ["missing"], "work_date": day, "day_length": "whole", "reason": "Nobody"},
+        headers=admin,
+    ).status_code == 404
+    assert client.post(
+        "/overtime-requests",
+        json={"employee_ids": ["e-1"], "work_date": "2020-01-01", "day_length": "whole", "reason": "Old"},
+        headers=admin,
+    ).status_code == 422
+    mine_id = next(row["id"] for row in mine.json() if row["reason"] == "Need you on site")
+    assert client.patch(f"/me/overtime-requests/{mine_id}", json={"status": "rejected"}, headers=employee).status_code == 422
+    assert client.patch(f"/me/overtime-requests/{mine_id}", json={"status": "accepted"}, headers=admin).status_code == 403
+    accepted = client.patch(f"/me/overtime-requests/{mine_id}", json={"status": "accepted"}, headers=employee)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["status"] == "accepted"
+    assert accepted.json()["decided_at"]
+    assert client.patch(f"/me/overtime-requests/{mine_id}", json={"status": "rejected", "decision_note": "Changed my mind"}, headers=employee).status_code == 409
+    later = date.fromordinal(date.today().toordinal() + 1).isoformat()
+    second = client.post(
+        "/overtime-requests",
+        json={"employee_ids": ["e-1"], "work_date": later, "day_length": "whole", "reason": "Cover the release"},
+        headers=admin,
+    )
+    assert second.status_code == 201, second.text
+    second_id = second.json()["created"][0]["id"]
+    rejected = client.patch(
+        f"/me/overtime-requests/{second_id}",
+        json={"status": "rejected", "decision_note": "I am on leave"},
+        headers=employee,
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["decision_note"] == "I am on leave"
+    assert rejected.json()["decided_at"]
+    listed_again = client.get("/overtime-requests", headers=admin).json()
+    assert any(row["id"] == mine_id and row["status"] == "accepted" for row in listed_again)
+    assert any(row["id"] == second_id and row["status"] == "rejected" for row in listed_again)

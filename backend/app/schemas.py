@@ -128,6 +128,74 @@ class LeaveStatusUpdate(BaseModel):
     decision_note: str = Field(default="", max_length=200)
 
 
+class RequestHours(BaseModel):
+    work_date: str
+    time_from: str
+    time_to: str
+
+
+class EmployeeRequestOut(BaseModel):
+    id: str
+    employee_id: str
+    name: str
+    type: str
+    start_date: str
+    end_date: str
+    reason: str = ""
+    status: str
+    decision_note: str = ""
+    attachment_name: str = ""
+    attachment_data: str = ""
+    schedule: list[RequestHours] = Field(default_factory=list)
+    created_at: str
+    decided_at: str = ""
+
+
+class EmployeeRequestCreate(BaseModel):
+    type: str = Field(min_length=1, max_length=20)
+    start_date: str
+    end_date: str
+    reason: str = Field(min_length=1, max_length=500)
+    attachment_name: str = Field(default="", max_length=200)
+    attachment_data: str = Field(default="", max_length=7_000_000)
+    schedule: list[RequestHours] = Field(default_factory=list)
+
+
+class EmployeeRequestStatusUpdate(BaseModel):
+    status: str
+    decision_note: str = Field(default="", max_length=200)
+
+
+class HrOvertimeOut(BaseModel):
+    id: str
+    employee_id: str
+    name: str
+    work_date: str
+    day_length: str
+    reason: str
+    status: str = "pending"
+    decision_note: str = ""
+    created_at: str
+    decided_at: str = ""
+
+
+class HrOvertimeStatusUpdate(BaseModel):
+    status: str
+    decision_note: str = Field(default="", max_length=200)
+
+
+class HrOvertimeCreate(BaseModel):
+    employee_ids: list[str] = Field(min_length=1)
+    work_date: str
+    day_length: str
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class HrOvertimeBatch(BaseModel):
+    created: list[HrOvertimeOut]
+    skipped: list[str] = Field(default_factory=list)
+
+
 class SettingsOut(BaseModel):
     ot_hourly_rate: float
     holiday_day_rate: float

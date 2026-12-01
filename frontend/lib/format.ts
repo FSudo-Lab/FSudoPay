@@ -8,6 +8,63 @@ export function formatPeso(value: number): string {
   return peso.format(value);
 }
 
+function workedSeconds(
+  timeIn: string | null | undefined,
+  timeOut: string | null | undefined,
+  breaks: { start: string; end: string | null }[] | undefined,
+  now: Date,
+): number | null {
+  if (!timeIn) return null;
+  const start = new Date(timeIn).getTime();
+  const end = timeOut ? new Date(timeOut).getTime() : now.getTime();
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return null;
+  let ms = end - start;
+  for (const item of breaks ?? []) {
+    const breakStart = new Date(item.start).getTime();
+    const breakEnd = item.end ? new Date(item.end).getTime() : now.getTime();
+    if (Number.isNaN(breakStart) || Number.isNaN(breakEnd) || breakEnd <= breakStart) continue;
+    ms -= Math.min(breakEnd, end) - Math.max(breakStart, start);
+  }
+  return Math.max(0, Math.floor(ms / 1000));
+}
+
+export function formatWorked(
+  timeIn: string | null | undefined,
+  timeOut: string | null | undefined,
+  breaks: { start: string; end: string | null }[] | undefined,
+  now: Date,
+): string {
+  const totalSeconds = workedSeconds(timeIn, timeOut, breaks, now);
+  if (totalSeconds === null) return "—";
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${hours}:${pad(minutes)}:${pad(seconds)}`;
+}
+
+export function formatWorkedLength(
+  timeIn: string | null | undefined,
+  timeOut: string | null | undefined,
+  breaks: { start: string; end: string | null }[] | undefined,
+  now: Date,
+): string {
+  const totalSeconds = workedSeconds(timeIn, timeOut, breaks, now) ?? 0;
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const hourLabel = hours === 1 ? "1 hour" : `${hours} hours`;
+  const minuteLabel = minutes === 1 ? "1 minute" : `${minutes} minutes`;
+  if (hours === 0) return minuteLabel;
+  return `${hourLabel} ${minuteLabel}`;
+}
+
+export function formatClock(value: string | null | undefined): string {
+  if (!value) return "—";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  return parsed.toLocaleTimeString("en-PH", { hour: "numeric", minute: "2-digit" });
+}
+
 export function formatMonth(month: string): string {
   const [y, m] = month.split("-").map(Number);
   return new Date(y, m - 1, 1).toLocaleDateString("en-PH", { month: "long", year: "numeric" });

@@ -23,6 +23,11 @@ class LoginResponse(BaseModel):
     user: UserOut
 
 
+class BreakSpan(BaseModel):
+    start: str
+    end: str | None = None
+
+
 class EmployeeOut(BaseModel):
     id: str
     name: str
@@ -32,6 +37,18 @@ class EmployeeOut(BaseModel):
     per_day_fee: float
     work_days: list[int]  # Monday = 0 ... Sunday = 6
     created_at: str = ""
+    clock_status: str = "out"  # "in" while timed in today, otherwise "out"
+    time_in: str | None = None
+    time_out: str | None = None
+    breaks: list[BreakSpan] = Field(default_factory=list)
+
+
+class TimePunch(BaseModel):
+    clock_status: str
+    time_in: str | None = None
+    time_out: str | None = None
+    on_break: bool = False
+    breaks: list[BreakSpan] = Field(default_factory=list)
 
 
 class EmployeeCreate(BaseModel):

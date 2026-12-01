@@ -268,6 +268,61 @@ def test_leave_management():
     ).status_code == 404
 
 
+def test_employee_time_in_and_out():
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Time Punch",
+            "position": "QA Engineer",
+            "department": "IT Department",
+            "per_day_fee": 900,
+            "email": "time.punch@gmail.com",
+            "password": "demo1234",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    employee_id = created.json()["id"]
+    assert created.json()["clock_status"] == "out"
+    headers = login("time.punch@gmail.com")
+    assert client.post("/me/break", headers=headers).status_code == 409
+    assert client.post("/me/time-out", headers=headers).status_code == 409
+    assert client.post("/me/time-in", headers=login("admin@fsudopay.demo")).status_code == 403
+    clocked = client.post("/me/time-in", headers=headers)
+    assert clocked.status_code == 200, clocked.text
+    assert clocked.json()["clock_status"] == "in"
+    assert clocked.json()["time_in"]
+    assert clocked.json()["time_out"] is None
+    again = client.post("/me/time-in", headers=headers)
+    assert again.json()["time_in"] == clocked.json()["time_in"]
+    assert client.post("/me/break", headers=headers).status_code == 200
+    assert client.post("/me/break", headers=headers).status_code == 409
+    paused = client.get("/me/time", headers=headers).json()
+    assert paused["on_break"] is True
+    assert paused["breaks"][0]["end"] is None
+    assert client.post("/me/back", headers=headers).status_code == 200
+    assert client.post("/me/back", headers=headers).status_code == 409
+    resumed = client.get("/me/time", headers=headers).json()
+    assert resumed["on_break"] is False
+    assert resumed["breaks"][0]["end"]
+    listed = client.get("/employees", headers=admin).json()
+    row = next(item for item in listed if item["id"] == employee_id)
+    assert row["clock_status"] == "in"
+    assert row["time_in"] == clocked.json()["time_in"]
+    assert len(row["breaks"]) == 1
+    assert row["breaks"][0]["end"]
+    finished = client.post("/me/time-out", headers=headers)
+    assert finished.status_code == 200, finished.text
+    assert finished.json()["clock_status"] == "out"
+    assert finished.json()["time_out"]
+    listed = client.get("/employees", headers=admin).json()
+    row = next(item for item in listed if item["id"] == employee_id)
+    assert row["clock_status"] == "out"
+    assert row["time_out"] == finished.json()["time_out"]
+
+
 def test_validation():
     admin = login("admin@fsudopay.demo")
     assert client.get("/payroll?month=2026-13", headers=admin).status_code == 422

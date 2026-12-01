@@ -1,13 +1,13 @@
 "use client";
 
-import { Briefcase, CalendarClock, CalendarDays, ChevronDown, CircleCheck, Clock, Eye, EyeOff, FileText, Info, Mail, MapPin, Pencil, Phone, Search, Send, Shield, Trash2, UserPlus, UserRound, Wallet, X } from "lucide-react";
+import { Briefcase, CalendarClock, CalendarDays, ChevronDown, CircleCheck, Clock, Eye, EyeOff, FileText, Info, LogIn, LogOut, Mail, MapPin, Pencil, Phone, Search, Send, Shield, Trash2, UserPlus, UserRound, Wallet, X } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
 import { api, ApiError, notifyNotificationsChanged, type Employee, type PayrollDetail, type PayrollSummary } from "@/lib/api";
 import { useAuth, useRequireRole } from "@/lib/auth";
 import { addSessionRequest, findSessionRequest, requestDetails } from "@/lib/session-requests";
-import { formatMonth, formatPeso, formatWorkWeek, WEEKDAY_LETTER, WEEKDAY_SHORT } from "@/lib/format";
+import { formatClock, formatMonth, formatPeso, formatWorked, formatWorkWeek, WEEKDAY_LETTER, WEEKDAY_SHORT } from "@/lib/format";
 
 const controlClass =
   "w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-heading placeholder:text-muted/70 focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20";
@@ -22,6 +22,12 @@ function feeDigits(value: string): string {
 
 function isGmailAddress(value: string): boolean {
   return /^[^\s@]+@gmail\.com$/i.test(value.trim());
+}
+
+function isOnBreak(employee: Employee): boolean {
+  if (employee.clock_status !== "in") return false;
+  const last = employee.breaks?.[employee.breaks.length - 1];
+  return Boolean(last && !last.end);
 }
 
 export default function ManageEmployees() {
@@ -70,6 +76,12 @@ export default function ManageEmployees() {
   const [otSkipped, setOtSkipped] = useState(0);
   const [profileId, setProfileId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!notice) return;
@@ -506,6 +518,7 @@ export default function ManageEmployees() {
                     <th className="px-4 py-4 font-semibold">Position</th>
                     <th className="px-4 py-4 text-right font-semibold">Per day</th>
                     <th className="px-4 py-4 font-semibold">Status</th>
+                    <th className="px-4 py-4 font-semibold">Worked</th>
                     <th className="px-6 py-4 text-center font-semibold">Action</th>
                   </tr>
                 </thead>
@@ -523,9 +536,20 @@ export default function ManageEmployees() {
                         {formatPeso(employee.per_day_fee)}
                       </td>
                       <td className="px-4 py-4">
-                        <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
-                          Active
-                        </span>
+                        {employee.clock_status === "in" ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                            In
+                            {employee.time_in ? <span className="tabular-nums">{formatClock(employee.time_in)}</span> : null}
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-paper px-2.5 py-1 text-xs font-semibold text-muted">
+                            Out
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-4 font-semibold tabular-nums text-heading">
+                        {formatWorked(employee.time_in, employee.time_out, employee.breaks, now)}
+                        {isOnBreak(employee) ? <span className="ml-1.5 font-semibold text-violet">Break</span> : null}
                       </td>
                       <td className="px-6 py-4 text-center">
                         <div className="flex flex-wrap justify-center gap-2">
@@ -560,7 +584,7 @@ export default function ManageEmployees() {
 
       {profile && (
         <div
-          className="fixed inset-0 z-50 overflow-y-auto bg-navy/40 px-4 py-8"
+          className="fixed inset-0 z-50 overflow-y-auto bg-navy/70 px-4 py-8 backdrop-blur-sm"
           onClick={closeProfile}
         >
           <div className="mx-auto flex min-h-full w-full max-w-3xl items-center">
@@ -1119,6 +1143,10 @@ function ProfilePanel({
                 <CountCard icon={<CalendarDays className="size-4" />} label="Days worked" value={attendance ? String(attendance.days_worked) : "—"} />
                 <CountCard icon={<Clock className="size-4" />} label="Overtime days" value={attendance ? String(attendance.ot_days) : "—"} />
                 <CountCard icon={<CalendarDays className="size-4" />} label="Holiday days" value={attendance ? String(attendance.holiday_days) : "—"} />
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <CountCard icon={<LogIn className="size-4" />} label="Time in today" value={formatClock(employee.time_in)} />
+                <CountCard icon={<LogOut className="size-4" />} label="Time out today" value={formatClock(employee.time_out)} />
               </div>
             </div>
             )}

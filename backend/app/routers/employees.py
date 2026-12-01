@@ -13,12 +13,70 @@ from ..schemas import (
     NotificationOut,
     SettingsOut,
     SettingsUpdate,
+    TimePunch,
 )
 
 LEAVE_TYPES = {"vacation", "sick", "emergency"}
 LEAVE_STATUSES = {"approved", "rejected"}
 
 router = APIRouter(tags=["employees"])
+
+
+def _saved_punch(punch: dict | None | bool | str) -> dict:
+    if punch is None:
+        raise HTTPException(404, "Employee not found")
+    if punch is False:
+        raise HTTPException(409, "Time in first")
+    if isinstance(punch, str):
+        raise HTTPException(409, punch)
+    return punch
+
+
+def _own_employee(user: dict) -> str:
+    employee_id = user.get("employee_id")
+    if not employee_id:
+        raise HTTPException(403, "This account has no employee record")
+    return employee_id
+
+
+@router.get("/me/time", response_model=TimePunch)
+def my_time(user: dict = Depends(auth.current_user)) -> dict:
+    punch = store.today_punch(_own_employee(user))
+    if punch is None:
+        raise HTTPException(404, "Employee not found")
+    return punch
+
+
+@router.post("/me/time-in", response_model=TimePunch)
+def clock_in(user: dict = Depends(auth.current_user)) -> dict:
+    try:
+        return _saved_punch(store.time_in(_own_employee(user)))
+    except store.TimeTrackingNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.post("/me/break", response_model=TimePunch)
+def clock_break(user: dict = Depends(auth.current_user)) -> dict:
+    try:
+        return _saved_punch(store.start_break(_own_employee(user)))
+    except store.TimeTrackingNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.post("/me/back", response_model=TimePunch)
+def clock_back(user: dict = Depends(auth.current_user)) -> dict:
+    try:
+        return _saved_punch(store.end_break(_own_employee(user)))
+    except store.TimeTrackingNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.post("/me/time-out", response_model=TimePunch)
+def clock_out(user: dict = Depends(auth.current_user)) -> dict:
+    try:
+        return _saved_punch(store.time_out(_own_employee(user)))
+    except store.TimeTrackingNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 @router.get("/employees", response_model=list[EmployeeOut])

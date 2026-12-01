@@ -10,6 +10,11 @@ Run these files in the Supabase SQL Editor, in order:
 4. `migrations/005_attendance_times.sql` — time in and time out on each attendance day
 5. `migrations/006_attendance_breaks.sql` — break and back to work on each attendance day
 6. `migrations/007_profile_photo.sql` — profile photo on each account
+7. `migrations/008_employee_requests.sql` — employee leave, overtime, and half-day requests
+8. `migrations/009_request_schedule.sql` — overtime hours for each day of a request
+9. `migrations/010_hr_overtime.sql` — overtime requests HR sends to employees
+10. `migrations/011_hr_overtime_status.sql` — employee accept or reject on those requests
+11. `migrations/012_request_decision_time.sql` — time a request was accepted or rejected
 
 Login accounts are not in the seed. Create them under Authentication, after the SQL has run, and set user metadata so the trigger can fill `profiles`:
 

@@ -26,6 +26,10 @@ class TimeTrackingNotReady(Exception):
 
 class ProfileNotReady(Exception):
     """The profiles table has no photo column yet."""
+
+
+class RequestsNotReady(Exception):
+    """The employee request table has not been created yet."""
 _state: dict
 _cloud_store = None
 _cloud_checked = False
@@ -145,6 +149,38 @@ def _apply(doc: dict) -> None:
             }
             for item in doc.get("leaves", [])
         ]
+        employee_requests = [
+            {
+                "id": str(item["id"]),
+                "employee_id": str(item["employee_id"]),
+                "type": str(item["type"]),
+                "start_date": date.fromisoformat(item["start_date"]).isoformat(),
+                "end_date": date.fromisoformat(item["end_date"]).isoformat(),
+                "reason": str(item.get("reason") or "").strip(),
+                "status": str(item.get("status") or "pending"),
+                "decision_note": str(item.get("decision_note") or "").strip(),
+                "attachment_name": str(item.get("attachment_name") or ""),
+                "attachment_data": str(item.get("attachment_data") or ""),
+                "schedule": _saved_schedule(item.get("schedule")),
+                "created_at": str(item.get("created_at") or ""),
+                "decided_at": str(item.get("decided_at") or ""),
+            }
+            for item in doc.get("employee_requests", [])
+        ]
+        hr_overtime_requests = [
+            {
+                "id": str(item["id"]),
+                "employee_id": str(item["employee_id"]),
+                "work_date": date.fromisoformat(str(item["work_date"])).isoformat(),
+                "day_length": str(item.get("day_length") or "whole"),
+                "reason": str(item.get("reason") or "").strip(),
+                "status": str(item.get("status") or "pending"),
+                "decision_note": str(item.get("decision_note") or "").strip(),
+                "created_at": str(item.get("created_at") or ""),
+                "decided_at": str(item.get("decided_at") or ""),
+            }
+            for item in doc.get("hr_overtime_requests", [])
+        ]
         users = []
         for user in doc["users"]:
             row = deepcopy(user)
@@ -167,6 +203,8 @@ def _apply(doc: dict) -> None:
         "notifications": notifications,
         "reports": reports,
         "leaves": leaves,
+        "employee_requests": employee_requests,
+        "hr_overtime_requests": hr_overtime_requests,
     }
 
 
@@ -185,6 +223,8 @@ def _document() -> dict:
         "notifications": list(_state["notifications"]),
         "reports": list(_state["reports"]),
         "leaves": list(_state["leaves"]),
+        "employee_requests": list(_state["employee_requests"]),
+        "hr_overtime_requests": list(_state["hr_overtime_requests"]),
         "users": _state["users"],
         "employees": list(_state["employees"].values()),
         "attendance": {
@@ -972,6 +1012,282 @@ def add_leave(
         )
         _save()
         return _public_leave(item)
+
+
+def _public_employee_request(item: dict) -> dict:
+    employee = _state["employees"].get(item["employee_id"], {})
+    row = deepcopy(item)
+    row["name"] = employee.get("name", "")
+    return row
+
+
+def _cloud_overtime(call):
+    try:
+        return call()
+    except RequestsNotReady:
+        raise
+    except Exception as exc:
+        if "hr_overtime_requests" in str(exc).lower():
+            text = str(exc).lower()
+            if "decided_at" in text:
+                script = "012_request_decision_time.sql"
+            elif "status" in text or "decision_note" in text:
+                script = "011_hr_overtime_status.sql"
+            else:
+                script = "010_hr_overtime.sql"
+            raise RequestsNotReady(
+                f"HR overtime requests are not set up yet. Run database/migrations/{script} in the Supabase SQL editor."
+            ) from exc
+        raise
+
+
+def _cloud_requests(call):
+    try:
+        return call()
+    except RequestsNotReady:
+        raise
+    except Exception as exc:
+        if "employee_requests" in str(exc).lower():
+            text = str(exc).lower()
+            if "decided_at" in text:
+                script = "012_request_decision_time.sql"
+            elif "schedule" in text:
+                script = "009_request_schedule.sql"
+            else:
+                script = "008_employee_requests.sql"
+            raise RequestsNotReady(
+                f"Employee requests are not set up yet. Run database/migrations/{script} in the Supabase SQL editor."
+            ) from exc
+        raise
+
+
+def _saved_schedule(raw) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    rows = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        rows.append(
+            {
+                "work_date": date.fromisoformat(str(item["work_date"])).isoformat(),
+                "time_from": str(item["time_from"])[:5],
+                "time_to": str(item["time_to"])[:5],
+            }
+        )
+    return rows
+
+
+def list_employee_requests(employee_id: str | None = None) -> list[dict]:
+    if (cloud := _cloud()) is not None:
+        return _cloud_requests(lambda: cloud.list_employee_requests(employee_id))
+    with _lock:
+        rows = [
+            _public_employee_request(item)
+            for item in _state["employee_requests"]
+            if employee_id is None or item["employee_id"] == employee_id
+        ]
+    return sorted(rows, key=lambda item: item["created_at"], reverse=True)
+
+
+def add_employee_request(
+    *,
+    employee_id: str,
+    request_type: str,
+    start_date: str,
+    end_date: str,
+    reason: str,
+    attachment_name: str = "",
+    attachment_data: str = "",
+    schedule: list[dict] | None = None,
+) -> dict | None:
+    hours = list(schedule or [])
+    if (cloud := _cloud()) is not None:
+        return _cloud_requests(lambda: cloud.add_employee_request(
+            employee_id=employee_id,
+            request_type=request_type,
+            start_date=start_date,
+            end_date=end_date,
+            reason=reason,
+            attachment_name=attachment_name,
+            attachment_data=attachment_data,
+            schedule=hours,
+        ))
+    with _lock:
+        employee = _state["employees"].get(employee_id)
+        if employee is None:
+            return None
+        numbers = [
+            int(item["id"][2:])
+            for item in _state["employee_requests"]
+            if str(item["id"]).startswith("r-") and str(item["id"])[2:].isdigit()
+        ]
+        item = {
+            "id": f"r-{(max(numbers) if numbers else 0) + 1}",
+            "employee_id": employee_id,
+            "type": request_type,
+            "start_date": start_date,
+            "end_date": end_date,
+            "reason": reason.strip(),
+            "status": "pending",
+            "decision_note": "",
+            "attachment_name": attachment_name,
+            "attachment_data": attachment_data,
+            "schedule": hours,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "decided_at": "",
+        }
+        _state["employee_requests"].insert(0, item)
+        _push_notification(
+            "Request filed",
+            f"{employee['name']} requested {request_type} from {start_date} to {end_date}.",
+            "employee",
+        )
+        _save()
+        return _public_employee_request(item)
+
+
+def set_employee_request_status(request_id: str, status: str, decision_note: str = "") -> dict | None | bool:
+    if (cloud := _cloud()) is not None:
+        return _cloud_requests(lambda: cloud.set_employee_request_status(request_id, status, decision_note))
+    with _lock:
+        item = next((row for row in _state["employee_requests"] if row["id"] == request_id), None)
+        if item is None:
+            return None
+        if item["status"] != "pending":
+            return False
+        item["status"] = status
+        item["decision_note"] = decision_note.strip()
+        item["decided_at"] = datetime.now().isoformat(timespec="seconds")
+        employee = _state["employees"].get(item["employee_id"], {})
+        name = employee.get("name", "Employee")
+        detail = f" {decision_note.strip()}" if decision_note.strip() else ""
+        _push_notification(
+            "Request updated",
+            f"{name}'s {item['type']} request was {status}.{detail}",
+            "employee",
+        )
+        _save()
+        return _public_employee_request(item)
+
+
+def cancel_employee_request(request_id: str, employee_id: str) -> bool | None:
+    if (cloud := _cloud()) is not None:
+        return _cloud_requests(lambda: cloud.cancel_employee_request(request_id, employee_id))
+    with _lock:
+        item = next((row for row in _state["employee_requests"] if row["id"] == request_id), None)
+        if item is None or item["employee_id"] != employee_id:
+            return None
+        if item["status"] != "pending":
+            return False
+        _state["employee_requests"] = [row for row in _state["employee_requests"] if row["id"] != request_id]
+        employee = _state["employees"].get(employee_id, {})
+        _push_notification(
+            "Request cancelled",
+            f"{employee.get('name', 'Employee')} cancelled a {item['type']} request.",
+            "employee",
+        )
+        _save()
+        return True
+
+
+def _public_hr_overtime(item: dict) -> dict:
+    employee = _state["employees"].get(item["employee_id"], {})
+    row = deepcopy(item)
+    row["name"] = employee.get("name", "")
+    return row
+
+
+def list_hr_overtime(employee_id: str | None = None) -> list[dict]:
+    if (cloud := _cloud()) is not None:
+        return _cloud_overtime(lambda: cloud.list_hr_overtime(employee_id))
+    with _lock:
+        rows = [
+            _public_hr_overtime(item)
+            for item in _state["hr_overtime_requests"]
+            if employee_id is None or item["employee_id"] == employee_id
+        ]
+    return sorted(rows, key=lambda item: item["created_at"], reverse=True)
+
+
+def add_hr_overtime(*, employee_ids: list[str], work_date: str, day_length: str, reason: str) -> dict:
+    unique_ids = list(dict.fromkeys(employee_ids))
+    if (cloud := _cloud()) is not None:
+        return _cloud_overtime(lambda: cloud.add_hr_overtime(
+            employee_ids=unique_ids,
+            work_date=work_date,
+            day_length=day_length,
+            reason=reason,
+        ))
+    with _lock:
+        missing = [item for item in unique_ids if item not in _state["employees"]]
+        if missing:
+            return {"created": [], "skipped": [], "missing": missing}
+        existing = {
+            item["employee_id"]
+            for item in _state["hr_overtime_requests"]
+            if item["work_date"] == work_date
+        }
+        skipped = [item for item in unique_ids if item in existing]
+        fresh = [item for item in unique_ids if item not in existing]
+        numbers = [
+            int(item["id"][3:])
+            for item in _state["hr_overtime_requests"]
+            if str(item["id"]).startswith("ot-") and str(item["id"])[3:].isdigit()
+        ]
+        next_number = (max(numbers) if numbers else 0) + 1
+        created = []
+        now = datetime.now().isoformat(timespec="seconds")
+        for employee_id in fresh:
+            item = {
+                "id": f"ot-{next_number}",
+                "employee_id": employee_id,
+                "work_date": work_date,
+                "day_length": day_length,
+                "reason": reason.strip(),
+                "status": "pending",
+                "decision_note": "",
+                "created_at": now,
+                "decided_at": "",
+            }
+            next_number += 1
+            _state["hr_overtime_requests"].insert(0, item)
+            created.append(_public_hr_overtime(item))
+        if created:
+            names = ", ".join(row["name"] or "Employee" for row in created)
+            length = "a half day" if day_length == "half" else "a whole day"
+            _push_notification(
+                "Overtime requested",
+                f"HR asked {names} to work on {work_date} for {length}.",
+                "payroll",
+            )
+            _save()
+        return {"created": created, "skipped": skipped, "missing": []}
+
+
+def set_hr_overtime_status(request_id: str, employee_id: str, status: str, decision_note: str = "") -> dict | None | bool:
+    if (cloud := _cloud()) is not None:
+        return _cloud_overtime(lambda: cloud.set_hr_overtime_status(request_id, employee_id, status, decision_note))
+    with _lock:
+        item = next((row for row in _state["hr_overtime_requests"] if row["id"] == request_id), None)
+        if item is None or item["employee_id"] != employee_id:
+            return None
+        if item.get("status", "pending") != "pending":
+            return False
+        item["status"] = status
+        item["decision_note"] = decision_note.strip()
+        item["decided_at"] = datetime.now().isoformat(timespec="seconds")
+        employee = _state["employees"].get(employee_id, {})
+        name = employee.get("name", "Employee")
+        verb = "accepted" if status == "accepted" else "rejected"
+        detail = f" {decision_note.strip()}" if decision_note.strip() else ""
+        _push_notification(
+            "Overtime updated",
+            f"{name} {verb} the overtime request for {item['work_date']}.{detail}",
+            "payroll",
+        )
+        _save()
+        return _public_hr_overtime(item)
 
 
 def set_leave_status(leave_id: str, status: str, decision_note: str = "") -> dict | None:

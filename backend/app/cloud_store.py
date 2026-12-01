@@ -895,6 +895,223 @@ class CloudStore:
         self._notify("Leave updated", f"{name}'s {item['type']} leave was {status}.{detail}", "employee")
         return self._leave(item, name)
 
+    def list_employee_requests(self, employee_id: str | None = None) -> list[dict]:
+        query = self.secret.table("employee_requests").select("*").order("created_at", desc=True)
+        if employee_id is not None:
+            query = query.eq("employee_id", employee_id)
+        rows = query.execute().data or []
+        names = {row["id"]: row["name"] for row in (self.secret.table("employees").select("id, name").execute().data or [])}
+        return [self._employee_request(row, names.get(row["employee_id"], "")) for row in rows]
+
+    def add_employee_request(
+        self,
+        *,
+        employee_id: str,
+        request_type: str,
+        start_date: str,
+        end_date: str,
+        reason: str,
+        attachment_name: str = "",
+        attachment_data: str = "",
+        schedule: list[dict] | None = None,
+    ) -> dict | None:
+        employee = self.get_employee(employee_id)
+        if employee is None:
+            return None
+        rows = self.secret.table("employee_requests").select("id").execute().data or []
+        numbers = [int(row["id"][2:]) for row in rows if str(row["id"]).startswith("r-") and str(row["id"])[2:].isdigit()]
+        item = {
+            "id": f"r-{(max(numbers) if numbers else 0) + 1}",
+            "employee_id": employee_id,
+            "type": request_type,
+            "start_date": start_date,
+            "end_date": end_date,
+            "reason": reason.strip(),
+            "status": "pending",
+            "decision_note": "",
+            "attachment_name": attachment_name,
+            "attachment_data": attachment_data,
+            "schedule": list(schedule or []),
+            "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+        self.secret.table("employee_requests").insert(item).execute()
+        self._notify(
+            "Request filed",
+            f"{employee['name']} requested {request_type} from {start_date} to {end_date}.",
+            "employee",
+        )
+        return self._employee_request(item, employee["name"])
+
+    def set_employee_request_status(self, request_id: str, status: str, decision_note: str = "") -> dict | None | bool:
+        rows = self.secret.table("employee_requests").select("*").eq("id", request_id).limit(1).execute().data or []
+        if not rows:
+            return None
+        if rows[0].get("status") != "pending":
+            return False
+        decided_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        updated = (
+            self.secret.table("employee_requests")
+            .update({"status": status, "decision_note": decision_note.strip(), "decided_at": decided_at})
+            .eq("id", request_id)
+            .execute()
+            .data
+            or []
+        )
+        item = updated[0] if updated else {**rows[0], "status": status, "decision_note": decision_note.strip(), "decided_at": decided_at}
+        employee = self.get_employee(item["employee_id"])
+        name = employee["name"] if employee else "Employee"
+        detail = f" {decision_note.strip()}" if decision_note.strip() else ""
+        self._notify("Request updated", f"{name}'s {item['type']} request was {status}.{detail}", "employee")
+        return self._employee_request(item, name)
+
+    def cancel_employee_request(self, request_id: str, employee_id: str) -> bool | None:
+        rows = (
+            self.secret.table("employee_requests")
+            .select("*")
+            .eq("id", request_id)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if not rows or rows[0]["employee_id"] != employee_id:
+            return None
+        if rows[0].get("status") != "pending":
+            return False
+        self.secret.table("employee_requests").delete().eq("id", request_id).execute()
+        employee = self.get_employee(employee_id)
+        name = employee["name"] if employee else "Employee"
+        self._notify("Request cancelled", f"{name} cancelled a {rows[0]['type']} request.", "employee")
+        return True
+
+    def list_hr_overtime(self, employee_id: str | None = None) -> list[dict]:
+        query = self.secret.table("hr_overtime_requests").select("*").order("created_at", desc=True)
+        if employee_id is not None:
+            query = query.eq("employee_id", employee_id)
+        rows = query.execute().data or []
+        names = {row["id"]: row["name"] for row in (self.secret.table("employees").select("id, name").execute().data or [])}
+        return [self._hr_overtime(row, names.get(row["employee_id"], "")) for row in rows]
+
+    def add_hr_overtime(self, *, employee_ids: list[str], work_date: str, day_length: str, reason: str) -> dict:
+        missing = [item for item in employee_ids if self.get_employee(item) is None]
+        if missing:
+            return {"created": [], "skipped": [], "missing": missing}
+        existing_rows = (
+            self.secret.table("hr_overtime_requests")
+            .select("employee_id")
+            .eq("work_date", work_date)
+            .execute()
+            .data
+            or []
+        )
+        existing = {row["employee_id"] for row in existing_rows}
+        skipped = [item for item in employee_ids if item in existing]
+        fresh = [item for item in employee_ids if item not in existing]
+        id_rows = self.secret.table("hr_overtime_requests").select("id").execute().data or []
+        numbers = [int(row["id"][3:]) for row in id_rows if str(row["id"]).startswith("ot-") and str(row["id"])[3:].isdigit()]
+        next_number = (max(numbers) if numbers else 0) + 1
+        created = []
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        for employee_id in fresh:
+            employee = self.get_employee(employee_id)
+            item = {
+                "id": f"ot-{next_number}",
+                "employee_id": employee_id,
+                "work_date": work_date,
+                "day_length": day_length,
+                "reason": reason.strip(),
+                "status": "pending",
+                "decision_note": "",
+                "created_at": now,
+            }
+            next_number += 1
+            self.secret.table("hr_overtime_requests").insert(item).execute()
+            created.append(self._hr_overtime(item, employee["name"] if employee else ""))
+        if created:
+            names = ", ".join(row["name"] or "Employee" for row in created)
+            length = "a half day" if day_length == "half" else "a whole day"
+            self._notify("Overtime requested", f"HR asked {names} to work on {work_date} for {length}.", "payroll")
+        return {"created": created, "skipped": skipped, "missing": []}
+
+    def set_hr_overtime_status(self, request_id: str, employee_id: str, status: str, decision_note: str = "") -> dict | None | bool:
+        rows = (
+            self.secret.table("hr_overtime_requests")
+            .select("*")
+            .eq("id", request_id)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        if not rows or rows[0]["employee_id"] != employee_id:
+            return None
+        if (rows[0].get("status") or "pending") != "pending":
+            return False
+        decided_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        updated = (
+            self.secret.table("hr_overtime_requests")
+            .update({"status": status, "decision_note": decision_note.strip(), "decided_at": decided_at})
+            .eq("id", request_id)
+            .execute()
+            .data
+            or []
+        )
+        item = updated[0] if updated else {**rows[0], "status": status, "decision_note": decision_note.strip(), "decided_at": decided_at}
+        employee = self.get_employee(employee_id)
+        name = employee["name"] if employee else "Employee"
+        verb = "accepted" if status == "accepted" else "rejected"
+        detail = f" {decision_note.strip()}" if decision_note.strip() else ""
+        self._notify("Overtime updated", f"{name} {verb} the overtime request for {item['work_date']}.{detail}", "payroll")
+        return self._hr_overtime(item, name)
+
+    def _hr_overtime(self, row: dict, name: str) -> dict:
+        return {
+            "id": row["id"],
+            "employee_id": row["employee_id"],
+            "name": name,
+            "work_date": str(row["work_date"]),
+            "day_length": row.get("day_length") or "whole",
+            "reason": row.get("reason") or "",
+            "status": row.get("status") or "pending",
+            "decision_note": row.get("decision_note") or "",
+            "created_at": str(row.get("created_at") or ""),
+            "decided_at": str(row.get("decided_at") or ""),
+        }
+
+    def _schedule(self, raw) -> list[dict]:
+        if not isinstance(raw, list):
+            return []
+        rows = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            rows.append(
+                {
+                    "work_date": str(item.get("work_date") or ""),
+                    "time_from": str(item.get("time_from") or "")[:5],
+                    "time_to": str(item.get("time_to") or "")[:5],
+                }
+            )
+        return rows
+
+    def _employee_request(self, row: dict, name: str) -> dict:
+        return {
+            "id": row["id"],
+            "employee_id": row["employee_id"],
+            "name": name,
+            "type": row["type"],
+            "start_date": str(row["start_date"]),
+            "end_date": str(row["end_date"]),
+            "reason": row.get("reason") or "",
+            "status": row.get("status") or "pending",
+            "decision_note": row.get("decision_note") or "",
+            "attachment_name": row.get("attachment_name") or "",
+            "attachment_data": row.get("attachment_data") or "",
+            "schedule": self._schedule(row.get("schedule")),
+            "created_at": str(row.get("created_at") or ""),
+            "decided_at": str(row.get("decided_at") or ""),
+        }
+
     def _notify(self, title: str, message: str, kind: str) -> None:
         rows = self.secret.table("notifications").select("id").execute().data or []
         numbers = [int(row["id"][2:]) for row in rows if str(row["id"]).startswith("n-") and str(row["id"])[2:].isdigit()]

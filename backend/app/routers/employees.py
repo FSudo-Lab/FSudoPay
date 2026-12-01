@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -7,6 +7,13 @@ from ..schemas import (
     EmployeeCreate,
     EmployeeOut,
     EmployeeUpdate,
+    EmployeeRequestCreate,
+    EmployeeRequestOut,
+    EmployeeRequestStatusUpdate,
+    HrOvertimeBatch,
+    HrOvertimeCreate,
+    HrOvertimeOut,
+    HrOvertimeStatusUpdate,
     LeaveCreate,
     LeaveOut,
     AttendanceRow,
@@ -20,6 +27,7 @@ from ..schemas import (
 
 LEAVE_TYPES = {"vacation", "sick", "emergency"}
 LEAVE_STATUSES = {"approved", "rejected"}
+REQUEST_TYPES = {"leave", "overtime", "half-day"}
 
 router = APIRouter(tags=["employees"])
 
@@ -150,6 +158,46 @@ def update_employee(
     return updated
 
 
+def _clock(value: str) -> str:
+    parts = value.strip().split(":")
+    if len(parts) < 2:
+        raise HTTPException(422, "Times must look like HH:MM")
+    try:
+        hour = int(parts[0])
+        minute = int(parts[1])
+    except ValueError:
+        raise HTTPException(422, "Times must look like HH:MM") from None
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+        raise HTTPException(422, "Times must look like HH:MM")
+    return f"{hour:02d}:{minute:02d}"
+
+
+def _overtime_schedule(request_type: str, start: date, end: date, items: list) -> list[dict]:
+    if request_type != "overtime":
+        return []
+    expected: list[str] = []
+    cursor = start
+    while cursor <= end:
+        expected.append(cursor.isoformat())
+        cursor += timedelta(days=1)
+        if len(expected) > 31:
+            raise HTTPException(422, "Overtime can cover at most 31 days")
+    by_day: dict[str, dict] = {}
+    for item in items:
+        try:
+            day = date.fromisoformat(item.work_date).isoformat()
+        except ValueError:
+            raise HTTPException(422, "Overtime dates must look like YYYY-MM-DD") from None
+        start_time = _clock(item.time_from)
+        end_time = _clock(item.time_to)
+        if end_time <= start_time:
+            raise HTTPException(422, "The end time has to be after the start time")
+        by_day[day] = {"work_date": day, "time_from": start_time, "time_to": end_time}
+    if set(by_day) != set(expected):
+        raise HTTPException(422, "Enter a start and end time for each overtime day")
+    return [by_day[day] for day in expected]
+
+
 def _leave_dates(start: str, end: str) -> tuple[date, date]:
     try:
         start_date = date.fromisoformat(start)
@@ -192,6 +240,125 @@ def update_leave(leave_id: str, body: LeaveStatusUpdate, _: dict = Depends(auth.
     updated = store.set_leave_status(leave_id, body.status, body.decision_note)
     if updated is None:
         raise HTTPException(404, "Leave not found")
+    return updated
+
+
+def _ready(call):
+    try:
+        return call()
+    except store.RequestsNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+def _employee_id(user: dict) -> str:
+    if user.get("role") != "employee" or not user.get("employee_id"):
+        raise HTTPException(403, "This account has no employee record")
+    return user["employee_id"]
+
+
+@router.get("/me/requests", response_model=list[EmployeeRequestOut])
+def my_requests(user: dict = Depends(auth.current_user)) -> list[dict]:
+    return _ready(lambda: store.list_employee_requests(_employee_id(user)))
+
+
+@router.post("/me/requests", response_model=EmployeeRequestOut, status_code=201)
+def create_my_request(body: EmployeeRequestCreate, user: dict = Depends(auth.current_user)) -> dict:
+    if body.type not in REQUEST_TYPES:
+        raise HTTPException(422, "Request type must be leave, overtime, or half-day")
+    start_date, end_date = _leave_dates(body.start_date, body.end_date)
+    schedule = _overtime_schedule(body.type, start_date, end_date, body.schedule)
+    created = _ready(lambda: store.add_employee_request(
+        employee_id=_employee_id(user),
+        request_type=body.type,
+        start_date=start_date.isoformat(),
+        end_date=end_date.isoformat(),
+        reason=body.reason.strip(),
+        attachment_name=body.attachment_name.strip(),
+        attachment_data=body.attachment_data,
+        schedule=schedule,
+    ))
+    if created is None:
+        raise HTTPException(404, "Employee not found")
+    return created
+
+
+@router.delete("/me/requests/{request_id}", status_code=204)
+def cancel_my_request(request_id: str, user: dict = Depends(auth.current_user)) -> None:
+    result = _ready(lambda: store.cancel_employee_request(request_id, _employee_id(user)))
+    if result is None:
+        raise HTTPException(404, "Request not found")
+    if result is False:
+        raise HTTPException(409, "Only a pending request can be cancelled")
+
+
+@router.get("/requests", response_model=list[EmployeeRequestOut])
+def list_requests(_: dict = Depends(auth.require_admin)) -> list[dict]:
+    return _ready(store.list_employee_requests)
+
+
+@router.patch("/requests/{request_id}", response_model=EmployeeRequestOut)
+def update_request(request_id: str, body: EmployeeRequestStatusUpdate, _: dict = Depends(auth.require_admin)) -> dict:
+    if body.status not in LEAVE_STATUSES:
+        raise HTTPException(422, "Status must be approved or rejected")
+    if body.status == "rejected" and not body.decision_note.strip():
+        raise HTTPException(422, "A reason is required when rejecting a request")
+    updated = _ready(lambda: store.set_employee_request_status(request_id, body.status, body.decision_note))
+    if updated is None:
+        raise HTTPException(404, "Request not found")
+    if updated is False:
+        raise HTTPException(409, "This request has already been decided")
+    return updated
+
+
+@router.get("/overtime-requests", response_model=list[HrOvertimeOut])
+def list_overtime_requests(_: dict = Depends(auth.require_admin)) -> list[dict]:
+    return _ready(store.list_hr_overtime)
+
+
+@router.post("/overtime-requests", response_model=HrOvertimeBatch, status_code=201)
+def create_overtime_requests(body: HrOvertimeCreate, _: dict = Depends(auth.require_admin)) -> dict:
+    if body.day_length not in {"whole", "half"}:
+        raise HTTPException(422, "Length must be a whole day or a half day")
+    try:
+        work_date = date.fromisoformat(body.work_date)
+    except ValueError:
+        raise HTTPException(422, "The work day must look like YYYY-MM-DD")
+    if work_date < date.today():
+        raise HTTPException(422, "Choose today or a later day.")
+    result = _ready(lambda: store.add_hr_overtime(
+        employee_ids=body.employee_ids,
+        work_date=work_date.isoformat(),
+        day_length=body.day_length,
+        reason=body.reason.strip(),
+    ))
+    if result["missing"]:
+        raise HTTPException(404, "Employee not found")
+    if not result["created"]:
+        raise HTTPException(409, "You already sent a request for this day.")
+    return result
+
+
+@router.get("/me/overtime-requests", response_model=list[HrOvertimeOut])
+def my_overtime_requests(user: dict = Depends(auth.current_user)) -> list[dict]:
+    return _ready(lambda: store.list_hr_overtime(_employee_id(user)))
+
+
+@router.patch("/me/overtime-requests/{request_id}", response_model=HrOvertimeOut)
+def decide_my_overtime(request_id: str, body: HrOvertimeStatusUpdate, user: dict = Depends(auth.current_user)) -> dict:
+    if body.status not in {"accepted", "rejected"}:
+        raise HTTPException(422, "Status must be accepted or rejected")
+    if body.status == "rejected" and not body.decision_note.strip():
+        raise HTTPException(422, "A reason is required when rejecting a request")
+    updated = _ready(lambda: store.set_hr_overtime_status(
+        request_id,
+        _employee_id(user),
+        body.status,
+        body.decision_note,
+    ))
+    if updated is None:
+        raise HTTPException(404, "Request not found")
+    if updated is False:
+        raise HTTPException(409, "This request has already been decided")
     return updated
 
 

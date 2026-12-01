@@ -56,6 +56,23 @@ export interface Employee {
   per_day_fee: number;
   work_days: number[];
   created_at: string;
+  clock_status?: "in" | "out";
+  time_in?: string | null;
+  time_out?: string | null;
+  breaks?: BreakSpan[];
+}
+
+export interface BreakSpan {
+  start: string;
+  end: string | null;
+}
+
+export interface TimePunch {
+  clock_status: "in" | "out";
+  time_in: string | null;
+  time_out: string | null;
+  on_break: boolean;
+  breaks: BreakSpan[];
 }
 
 export interface PayrollRow {
@@ -179,6 +196,11 @@ export const api = {
   me: () => request<User>("/auth/me"),
   months: () => request<string[]>("/months"),
   mySalary: (month?: string) => request<PayrollDetail>(`/me/salary${month ? `?month=${month}` : ""}`),
+  myTime: () => request<TimePunch>("/me/time"),
+  timeIn: () => request<TimePunch>("/me/time-in", { method: "POST" }),
+  timeBreak: () => request<TimePunch>("/me/break", { method: "POST" }),
+  timeBack: () => request<TimePunch>("/me/back", { method: "POST" }),
+  timeOut: () => request<TimePunch>("/me/time-out", { method: "POST" }),
   payroll: (month?: string) => request<PayrollSummary>(`/payroll${month ? `?month=${month}` : ""}`),
   payrollDetail: (employeeId: string, month: string) =>
     request<PayrollDetail>(`/payroll/${employeeId}?month=${month}`),

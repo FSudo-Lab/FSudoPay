@@ -18,6 +18,10 @@ from pathlib import Path
 from . import seed
 
 _lock = threading.Lock()
+
+
+class TimeTrackingNotReady(Exception):
+    """The attendance table has no time in or time out columns yet."""
 _state: dict
 _cloud_store = None
 _cloud_checked = False
@@ -75,6 +79,19 @@ def _apply(doc: dict) -> None:
             employee_id: {date.fromisoformat(day) for day in days}
             for employee_id, days in doc["attendance"].items()
         }
+        punches: dict[str, dict[str, dict[str, str | None]]] = {}
+        for employee_id, days in (doc.get("punches") or {}).items():
+            if not isinstance(days, dict):
+                continue
+            punches[str(employee_id)] = {
+                str(day): {
+                    "time_in": item.get("time_in") or None,
+                    "time_out": item.get("time_out") or None,
+                    "breaks": _clean_breaks(item.get("breaks")),
+                }
+                for day, item in days.items()
+                if isinstance(item, dict)
+            }
         payments = {
             (employee_id, month): bool(paid)
             for employee_id, months in doc["payments"].items()
@@ -137,6 +154,7 @@ def _apply(doc: dict) -> None:
         "users": users,
         "employees": employees,
         "attendance": attendance,
+        "punches": punches,
         "payments": payments,
         "settings": settings,
         "notifications": notifications,
@@ -166,6 +184,7 @@ def _document() -> dict:
             employee_id: sorted(day.isoformat() for day in days)
             for employee_id, days in _state["attendance"].items()
         },
+        "punches": _state.get("punches", {}),
         "payments": payments,
     }
 
@@ -214,11 +233,47 @@ def _public_employee(emp: dict) -> dict:
     return viewed
 
 
+def _clean_breaks(raw) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    breaks = []
+    for item in raw:
+        if not isinstance(item, dict) or not item.get("start"):
+            continue
+        breaks.append({"start": str(item["start"]), "end": str(item["end"]) if item.get("end") else None})
+    return breaks
+
+
+def _punch_fields(row: dict | None) -> dict:
+    time_in = (row or {}).get("time_in") or None
+    time_out = (row or {}).get("time_out") or None
+    breaks = _clean_breaks((row or {}).get("breaks"))
+    on_break = bool(time_in and not time_out and breaks and breaks[-1]["end"] is None)
+    return {
+        "clock_status": "in" if time_in and not time_out else "out",
+        "time_in": time_in,
+        "time_out": time_out,
+        "on_break": on_break,
+        "breaks": breaks,
+    }
+
+
+def _blank_punch() -> dict:
+    return {"time_in": None, "time_out": None, "breaks": []}
+
+
+def _today_key() -> str:
+    return date.today().isoformat()
+
+
 def list_employees() -> list[dict]:
     if (cloud := _cloud()) is not None:
         return cloud.list_employees()
     with _lock:
-        return [_public_employee(emp) for emp in _state["employees"].values()]
+        return [
+            {**_public_employee(emp), **_punch_fields(_state.get("punches", {}).get(emp["id"], {}).get(_today_key()))}
+            for emp in _state["employees"].values()
+        ]
 
 
 def get_employee(employee_id: str) -> dict | None:
@@ -347,6 +402,107 @@ def update_employee(
 
 
 # ---- attendance ----------------------------------------------------------
+def today_punch(employee_id: str) -> dict | None:
+    """Today's time in and time out. None when the employee does not exist."""
+    if (cloud := _cloud()) is not None:
+        return cloud.today_punch(employee_id)
+    with _lock:
+        if employee_id not in _state["employees"]:
+            return None
+        row = _state.get("punches", {}).get(employee_id, {}).get(_today_key())
+        return _punch_fields(row)
+
+
+def _call_cloud(method, employee_id: str):
+    try:
+        return method(employee_id)
+    except Exception as exc:
+        if type(exc).__name__ == "APIError" and "does not exist" in str(exc):
+            raise TimeTrackingNotReady("Time tracking is not ready yet. Update the database first.") from exc
+        raise
+
+
+def time_in(employee_id: str) -> dict | None:
+    """Record today's time in. A second tap keeps the first time."""
+    if (cloud := _cloud()) is not None:
+        return _call_cloud(cloud.time_in, employee_id)
+    with _lock:
+        if employee_id not in _state["employees"]:
+            return None
+        key = _today_key()
+        by_day = _state.setdefault("punches", {}).setdefault(employee_id, {})
+        row = by_day.get(key) or _blank_punch()
+        if not row.get("time_in"):
+            row["time_in"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            row["time_out"] = None
+            row.setdefault("breaks", [])
+            by_day[key] = row
+            _state["attendance"].setdefault(employee_id, set()).add(date.today())
+            _save()
+        return _punch_fields(row)
+
+
+def start_break(employee_id: str) -> dict | None | bool | str:
+    """Start a break. False when the employee has not timed in."""
+    if (cloud := _cloud()) is not None:
+        return _call_cloud(cloud.start_break, employee_id)
+    with _lock:
+        if employee_id not in _state["employees"]:
+            return None
+        row = _state.get("punches", {}).get(employee_id, {}).get(_today_key())
+        if not row or not row.get("time_in"):
+            return False
+        if row.get("time_out"):
+            return "Time out is already saved"
+        breaks = row.setdefault("breaks", [])
+        if breaks and not breaks[-1].get("end"):
+            return "Already on break"
+        breaks.append({"start": datetime.now().astimezone().isoformat(timespec="seconds"), "end": None})
+        _save()
+        return _punch_fields(row)
+
+
+def end_break(employee_id: str) -> dict | None | bool | str:
+    """End the open break. False when the employee has not timed in."""
+    if (cloud := _cloud()) is not None:
+        return _call_cloud(cloud.end_break, employee_id)
+    with _lock:
+        if employee_id not in _state["employees"]:
+            return None
+        row = _state.get("punches", {}).get(employee_id, {}).get(_today_key())
+        if not row or not row.get("time_in"):
+            return False
+        if row.get("time_out"):
+            return "Time out is already saved"
+        breaks = row.get("breaks") or []
+        if not breaks or breaks[-1].get("end"):
+            return "Start a break first"
+        breaks[-1]["end"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        _save()
+        return _punch_fields(row)
+
+
+def time_out(employee_id: str) -> dict | None | bool:
+    """Record today's time out. False when the employee has not timed in."""
+    if (cloud := _cloud()) is not None:
+        return _call_cloud(cloud.time_out, employee_id)
+    with _lock:
+        if employee_id not in _state["employees"]:
+            return None
+        key = _today_key()
+        row = _state.get("punches", {}).get(employee_id, {}).get(key)
+        if not row or not row.get("time_in"):
+            return False
+        if not row.get("time_out"):
+            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            breaks = row.get("breaks") or []
+            if breaks and not breaks[-1].get("end"):
+                breaks[-1]["end"] = now
+            row["time_out"] = now
+            _save()
+        return _punch_fields(row)
+
+
 def get_days_worked(employee_id: str, month: str) -> list[date]:
     """Dates worked by the employee in 'YYYY-MM', sorted."""
     if (cloud := _cloud()) is not None:

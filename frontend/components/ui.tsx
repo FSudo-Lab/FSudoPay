@@ -53,18 +53,21 @@ export function StatCard({
   value,
   hint,
   accent = false,
+  icon,
 }: {
   label: string;
   value: ReactNode;
   hint?: string;
   accent?: boolean;
+  icon?: ReactNode;
 }) {
   return (
     <div
-      className={`rounded-2xl border p-5 ${
+      className={`relative rounded-2xl border p-5 ${
         accent ? "border-transparent bg-linear-to-br from-navy to-violet text-white" : "border-line bg-white"
       }`}
     >
+      {icon ? <span className={`absolute top-4 right-4 ${accent ? "text-white/70" : "text-violet/70"}`}>{icon}</span> : null}
       <p className={`text-xs font-semibold uppercase tracking-[0.14em] ${accent ? "text-lilac" : "text-violet"}`}>{label}</p>
       <p className={`mt-2 text-2xl font-semibold ${accent ? "text-white" : "text-heading"}`}>{value}</p>
       {hint && <p className={`mt-1 text-sm ${accent ? "text-white/70" : "text-muted"}`}>{hint}</p>}

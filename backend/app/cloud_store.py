@@ -15,6 +15,36 @@ from datetime import date, datetime
 from supabase import Client, create_client
 
 
+def _clean_breaks(raw) -> list[dict]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+    if not isinstance(raw, list):
+        return []
+    breaks = []
+    for item in raw:
+        if not isinstance(item, dict) or not item.get("start"):
+            continue
+        breaks.append({"start": str(item["start"]), "end": str(item["end"]) if item.get("end") else None})
+    return breaks
+
+
+def _punch_fields(row: dict | None) -> dict:
+    time_in = str(row["time_in"]) if row and row.get("time_in") else None
+    time_out = str(row["time_out"]) if row and row.get("time_out") else None
+    breaks = _clean_breaks((row or {}).get("breaks"))
+    on_break = bool(time_in and not time_out and breaks and breaks[-1]["end"] is None)
+    return {
+        "clock_status": "in" if time_in and not time_out else "out",
+        "time_in": time_in,
+        "time_out": time_out,
+        "on_break": on_break,
+        "breaks": breaks,
+    }
+
+
 class CloudStore:
     def __init__(self, url: str, secret_key: str, publishable_key: str) -> None:
         self.secret: Client = create_client(url, secret_key)
@@ -51,6 +81,19 @@ class CloudStore:
             with self._lock:
                 self._inflight.pop(key, None)
             event.set()
+
+    def _run(self, build):
+        """Run a Supabase write, and try once more if Windows drops the reply."""
+        last = None
+        for _ in range(2):
+            try:
+                return build().execute()
+            except Exception as exc:
+                last = exc
+                transient = type(exc).__name__ in {"ReadError", "ConnectError", "RemoteProtocolError", "WriteError"}
+                if not transient and "10035" not in str(exc):
+                    raise
+        raise last
 
     def _forget(self, prefix: str) -> None:
         with self._lock:
@@ -159,13 +202,141 @@ class CloudStore:
     def list_employees(self) -> list[dict]:
         rows = self.secret.table("employees").select("*").order("id").execute().data or []
         accounts = self._accounts_by_employee()
-        return [self._employee(row, accounts.get(row["id"])) for row in rows]
+        punches = self._today_punches()
+        listed = []
+        for row in rows:
+            employee = self._employee(row, accounts.get(row["id"]))
+            employee.update(_punch_fields(punches.get(row["id"])))
+            listed.append(employee)
+        return listed
 
     def get_employee(self, employee_id: str) -> dict | None:
         rows = self.secret.table("employees").select("*").eq("id", employee_id).limit(1).execute().data or []
         if not rows:
             return None
-        return self._employee(rows[0], self._accounts_by_employee().get(employee_id))
+        employee = self._employee(rows[0], self._accounts_by_employee().get(employee_id))
+        employee.update(_punch_fields(self._today_punches().get(employee_id)))
+        return employee
+
+    def _attendance_rows(self, employee_id: str | None = None) -> list[dict]:
+        today = date.today().isoformat()
+
+        def read(columns: str) -> list[dict]:
+            query = self.secret.table("attendance").select(columns).eq("work_date", today)
+            if employee_id is not None:
+                query = query.eq("employee_id", employee_id).limit(1)
+            return query.execute().data or []
+
+        try:
+            return read("employee_id,time_in,time_out,breaks")
+        except Exception as exc:
+            if "breaks" not in str(exc):
+                raise
+            rows = read("employee_id,time_in,time_out")
+            for row in rows:
+                row["breaks"] = []
+            return rows
+
+    def _today_punches(self) -> dict[str, dict]:
+        try:
+            rows = self._attendance_rows()
+        except Exception:
+            return {}
+        return {row["employee_id"]: row for row in rows}
+
+    def _attendance_today(self, employee_id: str) -> dict | None:
+        rows = self._attendance_rows(employee_id)
+        return rows[0] if rows else None
+
+    def today_punch(self, employee_id: str) -> dict | None:
+        if self.get_employee(employee_id) is None:
+            return None
+        try:
+            row = self._attendance_today(employee_id)
+        except Exception:
+            row = None
+        return _punch_fields(row)
+
+    def time_in(self, employee_id: str) -> dict | None:
+        if self.get_employee(employee_id) is None:
+            return None
+        today = date.today().isoformat()
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        current = self._attendance_today(employee_id)
+        if current is None:
+            self._run(
+                lambda: self.secret.table("attendance").insert(
+                    {"employee_id": employee_id, "work_date": today, "time_in": now}
+                )
+            )
+        elif not current.get("time_in"):
+            self._run(
+                lambda: self.secret.table("attendance").update({"time_in": now}).eq("employee_id", employee_id).eq(
+                    "work_date", today
+                )
+            )
+        self._forget("month:")
+        return self.today_punch(employee_id)
+
+    def time_out(self, employee_id: str) -> dict | None | bool:
+        if self.get_employee(employee_id) is None:
+            return None
+        current = self._attendance_today(employee_id)
+        if current is None or not current.get("time_in"):
+            return False
+        if not current.get("time_out"):
+            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            breaks = _clean_breaks(current.get("breaks"))
+            changes: dict = {"time_out": now}
+            if breaks and not breaks[-1]["end"]:
+                breaks[-1]["end"] = now
+                changes["breaks"] = breaks
+            self._run(
+                lambda: self.secret.table("attendance").update(changes).eq("employee_id", employee_id).eq(
+                    "work_date", date.today().isoformat()
+                )
+            )
+            self._forget("month:")
+        return self.today_punch(employee_id)
+
+    def start_break(self, employee_id: str) -> dict | None | bool | str:
+        if self.get_employee(employee_id) is None:
+            return None
+        current = self._attendance_today(employee_id)
+        if current is None or not current.get("time_in"):
+            return False
+        if current.get("time_out"):
+            return "Time out is already saved"
+        breaks = _clean_breaks(current.get("breaks"))
+        if breaks and breaks[-1]["end"] is None:
+            return "Already on break"
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        breaks.append({"start": now, "end": None})
+        self._run(
+            lambda: self.secret.table("attendance").update({"breaks": breaks}).eq("employee_id", employee_id).eq(
+                "work_date", date.today().isoformat()
+            )
+        )
+        return self.today_punch(employee_id)
+
+    def end_break(self, employee_id: str) -> dict | None | bool | str:
+        if self.get_employee(employee_id) is None:
+            return None
+        current = self._attendance_today(employee_id)
+        if current is None or not current.get("time_in"):
+            return False
+        if current.get("time_out"):
+            return "Time out is already saved"
+        breaks = _clean_breaks(current.get("breaks"))
+        if not breaks or breaks[-1]["end"]:
+            return "Start a break first"
+        breaks[-1]["end"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        self._run(
+            lambda: self.secret.table("attendance").update({"breaks": breaks}).eq("employee_id", employee_id).eq(
+                "work_date", date.today().isoformat()
+            )
+        )
+        return self.today_punch(employee_id)
 
     def add_employee(
         self,

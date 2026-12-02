@@ -218,7 +218,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
         ...init.headers,
       },
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") {
+      throw new ApiError(0, "The server took too long to respond. Refresh the page.");
+    }
     throw new ApiError(0, "Cannot reach the server. Is the backend running?");
   }
   if (!res.ok) {
@@ -254,6 +257,7 @@ export const api = {
     }),
   months: () => request<string[]>("/months"),
   mySalary: (month?: string) => request<PayrollDetail>(`/me/salary${month ? `?month=${month}` : ""}`),
+  mySalaries: () => request<PayrollDetail[]>("/me/salaries", { signal: AbortSignal.timeout(25000) }),
   myTime: () => request<TimePunch>("/me/time"),
   timeHistory: (year: number) => request<TimeLog[]>(`/me/time/history?year=${year}`),
   teamAttendance: (day: string) => request<AttendanceRow[]>(`/attendance?date=${day}`),

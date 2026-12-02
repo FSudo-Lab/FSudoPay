@@ -678,6 +678,34 @@ class CloudStore:
             self._forget("month:")
         return self.get_employee(employee_id)
 
+    def employee_history(self, employee_id: str) -> dict:
+        """All worked days and pay flags for one employee, in two reads."""
+        attendance = (
+            self.secret.table("attendance")
+            .select("work_date")
+            .eq("employee_id", employee_id)
+            .execute()
+            .data
+            or []
+        )
+        payments = (
+            self.secret.table("payments")
+            .select("month, paid")
+            .eq("employee_id", employee_id)
+            .execute()
+            .data
+            or []
+        )
+        settings = self.get_settings()
+        days = sorted(date.fromisoformat(str(row["work_date"])[:10]) for row in attendance)
+        return {
+            "days": days,
+            "paid": {str(row["month"]): bool(row["paid"]) for row in payments},
+            "holidays": {date.fromisoformat(day) for day in settings["holidays"]},
+            "hourly": float(settings["ot_hourly_rate"]),
+            "holiday_rate": 2.0,
+        }
+
     def get_days_worked(self, employee_id: str, month: str) -> list[date]:
         start, end = _month_bounds(month)
         rows = (

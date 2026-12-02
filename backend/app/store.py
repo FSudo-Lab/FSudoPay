@@ -805,6 +805,26 @@ def get_days_worked(employee_id: str, month: str) -> list[date]:
         return sorted(day for day in days if _month_key(day) == month)
 
 
+def employee_history(employee_id: str) -> dict:
+    """Every worked day and pay flag for one employee, plus the shared rates."""
+    if (cloud := _cloud()) is not None:
+        return cloud.employee_history(employee_id)
+    with _lock:
+        days = sorted(_state["attendance"].get(employee_id, set()))
+        paid = {
+            month: flag
+            for (emp, month), flag in _state["payments"].items()
+            if emp == employee_id
+        }
+        return {
+            "days": days,
+            "paid": paid,
+            "holidays": set(_state["settings"]["holidays"]),
+            "hourly": float(_state["settings"]["ot_hourly_rate"]),
+            "holiday_rate": 2.0,
+        }
+
+
 def available_months() -> list[str]:
     if (cloud := _cloud()) is not None:
         return cloud.available_months()

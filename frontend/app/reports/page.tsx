@@ -3,12 +3,11 @@
 import { Download } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
+import { MonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, PageBanner, StatCard, StatusBadge } from "@/components/ui";
 import { api, ApiError, type PayrollDetail } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
-import { formatMonth, formatPeso } from "@/lib/format";
-
-const PAGE_SIZE = 5;
+import { formatMonth, formatMonthName, formatPeso } from "@/lib/format";
 
 // ── Smooth SVG path ───────────────────────────────────────────────────────────
 function smoothPath(pts: { x: number; y: number }[]): string {
@@ -163,37 +162,117 @@ function SalaryBarChart({ data }: { data: PayrollDetail[] }) {
   );
 }
 
+function pdfMoney(value: number) {
+  const amount = value.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `₱${amount}`;
+}
+
+async function fontBase64(path: string) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error("Could not load the report font.");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  }
+  return btoa(binary);
+}
+
+async function loadPdfFont(doc: import("jspdf").jsPDF) {
+  const regular = await fontBase64("/fonts/NotoSans-Regular.ttf");
+  const bold = await fontBase64("/fonts/NotoSans-Bold.ttf");
+  doc.addFileToVFS("NotoSans-Regular.ttf", regular);
+  doc.addFont("NotoSans-Regular.ttf", "NotoSans", "normal");
+  doc.addFileToVFS("NotoSans-Bold.ttf", bold);
+  doc.addFont("NotoSans-Bold.ttf", "NotoSans", "bold");
+}
+
+async function logoDataUrl() {
+  const response = await fetch("/logo.png");
+  if (!response.ok) throw new Error("Could not load the logo.");
+  const blob = await response.blob();
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("Could not load the logo."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function formatWorkDate(iso: string) {
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString("en-PH", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function dayCount(count: number) {
+  return `${count} day${count === 1 ? "" : "s"}`;
+}
+
+function DateLines({ dates }: { dates: string[] }) {
+  const sorted = [...dates].sort();
+  if (sorted.length === 0) return <p className="mt-1 text-xs text-muted">None this month.</p>;
+  return (
+    <ul className="mt-1 space-y-0.5 text-xs text-muted">
+      {sorted.map((day) => (
+        <li key={day}>{formatWorkDate(day)}</li>
+      ))}
+    </ul>
+  );
+}
+
+function salaryRangeLabel(fromMonth: string, toMonth: string) {
+  if (!fromMonth || !toMonth) return "All time";
+  const from = fromMonth <= toMonth ? fromMonth : toMonth;
+  const to = fromMonth <= toMonth ? toMonth : fromMonth;
+  if (from === to) return formatMonth(from);
+  const sameYear = from.slice(0, 4) === to.slice(0, 4);
+  const start = sameYear ? formatMonthName(from) : formatMonth(from);
+  const end = sameYear ? formatMonthName(to) : formatMonth(to);
+  return `${start} - ${end}`;
+}
+
 // ── Main page ─────────────────────────────────────────────────────────────────
 export default function ReportsPage() {
-  const { ready } = useRequireRole("employee");
+  const { ready, user } = useRequireRole("employee");
   const [months, setMonths] = useState<string[]>([]); // all months, newest-first
   const [allData, setAllData] = useState<PayrollDetail[]>([]); // all loaded, oldest-first
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [page, setPage] = useState(1);
   const [fromMonth, setFromMonth] = useState<string>("");
   const [toMonth, setToMonth] = useState<string>("");
+  const [breakdownMonth, setBreakdownMonth] = useState("");
 
   useEffect(() => {
     if (!ready) return;
+    let cancelled = false;
     api
-      .months()
-      .then((m) => {
-        setMonths(m);
-        if (m.length === 0) { setLoading(false); return; }
-        // Default range: current year (or all months if none match current year)
-        const year = new Date().getFullYear();
-        const ym = m.filter((x) => x.startsWith(`${year}-`));
-        const rangeMonths = ym.length > 0 ? ym : m;
-        setFromMonth(rangeMonths[rangeMonths.length - 1]); // oldest in range
-        setToMonth(rangeMonths[0]);                        // newest in range
-        // Load ALL months' data upfront
-        return Promise.all(m.map((x) => api.mySalary(x))).then((rows) => {
-          setAllData([...rows].reverse()); // oldest-first
-          setLoading(false);
-        });
+      .mySalaries()
+      .then((rows) => {
+        if (cancelled) return;
+        const listed = rows.map((row) => row.month);
+        setMonths(listed);
+        setAllData([...rows].reverse()); // oldest-first
+        if (listed.length > 0) {
+          const year = new Date().getFullYear();
+          const ym = listed.filter((month) => month.startsWith(`${year}-`));
+          const rangeMonths = ym.length > 0 ? ym : listed;
+          setFromMonth(rangeMonths[rangeMonths.length - 1]); // oldest in range
+          setToMonth(rangeMonths[0]);                        // newest in range
+        }
+        setLoading(false);
       })
-      .catch((e: ApiError) => { setError(e.message); setLoading(false); });
+      .catch((e: ApiError) => {
+        if (cancelled) return;
+        setError(e.message);
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [ready]);
 
   // month options for selects — oldest-first for natural from→to ordering
@@ -207,8 +286,15 @@ export default function ReportsPage() {
     return allData.filter((d) => d.month >= from && d.month <= to);
   }, [allData, fromMonth, toMonth]);
 
-  // Reset to page 1 whenever the filter changes
-  useEffect(() => { setPage(1); }, [fromMonth, toMonth]);
+  const breakdownMonths = useMemo(() => [...yearData].reverse().map((row) => row.month), [yearData]);
+  const breakdown = yearData.find((row) => row.month === breakdownMonth) ?? yearData[yearData.length - 1] ?? null;
+
+  useEffect(() => {
+    if (yearData.length === 0) return;
+    setBreakdownMonth((current) =>
+      yearData.some((row) => row.month === current) ? current : yearData[yearData.length - 1].month,
+    );
+  }, [yearData]);
 
   const annual = useMemo(() => {
     if (yearData.length === 0) return null;
@@ -223,119 +309,149 @@ export default function ReportsPage() {
     };
   }, [yearData, fromMonth, toMonth]);
 
-  // Quick-filter helpers
-  function setThisYear() {
-    const year = new Date().getFullYear();
-    const ym = months.filter((x) => x.startsWith(`${year}-`));
-    if (ym.length === 0) return;
-    setFromMonth(ym[ym.length - 1]);
-    setToMonth(ym[0]);
-  }
-  function setLast6() {
-    const sorted = [...months].reverse(); // oldest-first
-    const slice = sorted.slice(Math.max(0, sorted.length - 6));
-    if (slice.length === 0) return;
-    setFromMonth(slice[0]);
-    setToMonth(slice[slice.length - 1]);
-  }
-  function setAllTime() {
-    if (months.length === 0) return;
-    setFromMonth(months[months.length - 1]); // oldest
-    setToMonth(months[0]);                   // newest
-  }
-
-  // Pagination
-  const totalPages = Math.max(1, Math.ceil(yearData.length / PAGE_SIZE));
-  const paged = yearData.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-
   async function handleDownload() {
-    const { default: jsPDF } = await import("jspdf");
-    const { default: autoTable } = await import("jspdf-autotable");
-    const doc = new jsPDF();
-    // jsPDF's built-in Helvetica lacks the ₱ glyph — use PHP prefix instead
-    const p = (val: number) => formatPeso(val).replace("₱", "PHP ");
+    try {
+      const { default: jsPDF } = await import("jspdf");
+      const { default: autoTable } = await import("jspdf-autotable");
+      const doc = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
+      await loadPdfFont(doc);
+      const logo = await logoDataUrl();
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      const margin = 14;
+      const range = salaryRangeLabel(fromMonth, toMonth);
+      const painted = new Set<number>();
+      const person = yearData[0]?.name || user?.name || "";
+      const position = yearData[0]?.position || user?.position || "";
 
-    const rangeLabel = fromMonth && toMonth
-      ? fromMonth === toMonth
-        ? formatMonth(fromMonth)
-        : `${formatMonth(fromMonth <= toMonth ? fromMonth : toMonth)} – ${formatMonth(fromMonth <= toMonth ? toMonth : fromMonth)}`
-      : "All Time";
-    const fileSlug = fromMonth && toMonth
-      ? `${fromMonth <= toMonth ? fromMonth : toMonth}_${fromMonth <= toMonth ? toMonth : fromMonth}`
-      : "all";
-
-    doc.setFontSize(18);
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor(26, 26, 46);
-    doc.text("Salary Report", 14, 20);
-    doc.setFontSize(10);
-    doc.setFont("helvetica", "normal");
-    doc.setTextColor(107, 114, 128);
-    doc.text(
-      `${rangeLabel} — Generated ${new Date().toLocaleDateString("en-PH", { dateStyle: "long" })}`,
-      14,
-      28,
-    );
-
-    // Stat boxes with borders
-    if (annual) {
-      const stats = [
-        ["YEAR-TO-DATE", p(annual.ytd)],
-        ["MONTHLY AVERAGE", p(annual.avg)],
-        ["PROJECTED ANNUAL", p(annual.projected)],
-      ];
-      const boxW = 58, boxH = 20, boxY = 33, gap = 4;
-      stats.forEach(([label, value], i) => {
-        const x = 14 + i * (boxW + gap);
-        doc.setDrawColor(229, 231, 235);
-        doc.setFillColor(255, 255, 255);
-        doc.roundedRect(x, boxY, boxW, boxH, 2, 2, "S");
-        doc.setFontSize(7.5);
-        doc.setFont("helvetica", "normal");
-        doc.setTextColor(107, 114, 128);
-        doc.text(label, x + 4, boxY + 6);
-        doc.setFontSize(11);
+      function paintPage() {
+        const number = doc.getCurrentPageInfo().pageNumber;
+        if (painted.has(number)) return;
+        painted.add(number);
+        const size = 12;
+        doc.addImage(logo, "PNG", (pageWidth - size) / 2, 8, size, size);
         doc.setFont("helvetica", "bold");
-        doc.setTextColor(26, 26, 46);
-        doc.text(value, x + 4, boxY + 15);
+        doc.setFontSize(14);
+        const brandLeft = "FSudo";
+        const brandRight = "Pay";
+        const brandX = (pageWidth - (doc.getTextWidth(brandLeft) + doc.getTextWidth(brandRight))) / 2;
+        doc.setTextColor("#242653");
+        doc.text(brandLeft, brandX, 26);
+        doc.setTextColor("#8b25cf");
+        doc.text(brandRight, brandX + doc.getTextWidth(brandLeft), 26);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(11);
+        doc.setTextColor("#242653");
+        doc.text(`${range} salary`, pageWidth / 2, 32, { align: "center" });
+        doc.setDrawColor("#e5e1ec");
+        doc.line(margin, 36, pageWidth - margin, 36);
+        doc.setFontSize(9);
+        doc.setTextColor("#55566e");
+        doc.text(`Page ${number}`, pageWidth / 2, pageHeight - 6, { align: "center" });
+      }
+
+      function tableEnd() {
+        const placed = doc as import("jspdf").jsPDF & { lastAutoTable?: { finalY: number } };
+        return placed.lastAutoTable?.finalY ?? 42;
+      }
+
+      paintPage();
+      let y = 44;
+      if (person) {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(12);
+        doc.setTextColor("#242653");
+        doc.text(person, margin, y);
+        y += 5;
+        if (position) {
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(9);
+          doc.setTextColor("#55566e");
+          doc.text(position, margin, y);
+          y += 4;
+        }
+      }
+
+      const tableMargin = { top: 42, left: margin, right: margin, bottom: 14 };
+      const tableStyles = {
+        font: "NotoSans",
+        fontSize: 9,
+        textColor: [36, 38, 83] as [number, number, number],
+        cellPadding: 2.2,
+        lineColor: [229, 225, 236] as [number, number, number],
+        lineWidth: 0.1,
+      };
+
+      if (annual) {
+        autoTable(doc, {
+          startY: y + 2,
+          margin: tableMargin,
+          theme: "plain",
+          head: [["Year-to-date", "Monthly average", "Projected annual"]],
+          body: [[pdfMoney(annual.ytd), pdfMoney(annual.avg), pdfMoney(annual.projected)]],
+          styles: { ...tableStyles, halign: "center" },
+          headStyles: { fillColor: [36, 38, 83], textColor: 255, fontStyle: "bold", font: "NotoSans" },
+          didDrawPage: paintPage,
+        });
+        y = tableEnd() + 10;
+      }
+
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(12);
+      doc.setTextColor("#242653");
+      doc.text("Monthly breakdown", margin, y);
+      y += 4;
+
+      const regularDays = yearData.reduce((sum, row) => sum + row.regular_days, 0);
+      const otDays = yearData.reduce((sum, row) => sum + row.ot_days, 0);
+      const holidayDays = yearData.reduce((sum, row) => sum + row.holiday_days, 0);
+      const worked = yearData.reduce((sum, row) => sum + row.days_worked, 0);
+      autoTable(doc, {
+        startY: y,
+        margin: tableMargin,
+        theme: "plain",
+        showFoot: "lastPage",
+        head: [["Month", "Regular", "Overtime", "Holiday", "Days", "Total", "Status"]],
+        body: yearData.map((row) => [
+          formatMonth(row.month),
+          `${row.regular_days}d`,
+          `${row.ot_days}d`,
+          `${row.holiday_days}d`,
+          String(row.days_worked),
+          pdfMoney(row.total_salary),
+          row.paid ? "Paid" : "Unpaid",
+        ]),
+        foot: annual
+          ? [["Total", `${regularDays}d`, `${otDays}d`, `${holidayDays}d`, String(worked), pdfMoney(annual.ytd), ""]]
+          : undefined,
+        styles: { ...tableStyles, valign: "middle", halign: "center" },
+        headStyles: { fillColor: [36, 38, 83], textColor: 255, fontStyle: "bold", font: "NotoSans", fontSize: 8, halign: "center" },
+        footStyles: { fillColor: [251, 250, 252], textColor: [36, 38, 83], fontStyle: "bold", font: "NotoSans", halign: "center" },
+        alternateRowStyles: { fillColor: [251, 250, 252] },
+        columnStyles: {
+          0: { cellWidth: 36, halign: "center" },
+          1: { cellWidth: 22, halign: "center" },
+          2: { cellWidth: 26, halign: "center" },
+          3: { cellWidth: 24, halign: "center" },
+          4: { cellWidth: 18, halign: "center" },
+          5: { cellWidth: 34, halign: "center" },
+          6: { cellWidth: 22, halign: "center" },
+        },
+        didParseCell(data) {
+          data.cell.styles.halign = "center";
+          if (data.section === "body" && data.column.index === 6) {
+            const paid = yearData[data.row.index]?.paid;
+            data.cell.styles.textColor = paid ? [4, 120, 87] : [180, 83, 9];
+            data.cell.styles.fontStyle = "bold";
+          }
+        },
+        didDrawPage: paintPage,
       });
+
+      doc.save(`FSudoPay salary ${range}.pdf`);
+    } catch {
+      setError("Could not download the salary PDF.");
     }
-
-    doc.setTextColor(0, 0, 0);
-    autoTable(doc, {
-      startY: 60,
-      head: [["Month", "Regular", "OT", "Days", "Total Salary", "Status"]],
-      body: yearData.map((r) => [
-        formatMonth(r.month),
-        `${r.regular_days}d`,
-        `${r.ot_days}d`,
-        r.days_worked,
-        p(r.total_salary),
-        r.paid ? "Paid" : "Unpaid",
-      ]),
-      foot: annual
-        ? [["Total", "", "", "", p(annual.ytd), ""]]
-        : undefined,
-      headStyles: { fillColor: [26, 32, 74], textColor: 255, fontSize: 9 },
-      footStyles: { fillColor: [240, 242, 255], textColor: [26, 32, 74], fontStyle: "bold" },
-      columnStyles: {
-        1: { halign: "right" },
-        2: { halign: "right" },
-        3: { halign: "right" },
-        4: { halign: "right" },
-      },
-      didParseCell(data) {
-        if (data.section === "body" && data.column.index === 5) {
-          const paid = yearData[data.row.index]?.paid;
-          data.cell.styles.textColor = paid ? [5, 150, 105] : [217, 119, 6];
-        }
-        if (data.section === "foot" && data.column.index === 4) {
-          data.cell.styles.halign = "right";
-        }
-      },
-    });
-
-    doc.save(`salary-report-${fileSlug}.pdf`);
   }
 
   if (!ready || loading) return <FullPageLoading />;
@@ -383,21 +499,6 @@ export default function ReportsPage() {
                   ))}
                 </select>
               </div>
-              <div className="flex gap-2 sm:ml-auto">
-                {["This Year", "Last 6 Months", "All Time"].map((label, i) => {
-                  const fn = [setThisYear, setLast6, setAllTime][i];
-                  return (
-                    <button
-                      key={label}
-                      type="button"
-                      onClick={fn}
-                      className="rounded-xl border border-line px-3 py-1.5 text-xs font-medium text-muted transition hover:border-violet/40 hover:text-violet"
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
             </div>
           </Card>
         )}
@@ -424,88 +525,49 @@ export default function ReportsPage() {
           </>
         )}
 
-        {yearData.length > 0 && (
+        {breakdown && (
           <Card>
-            <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-xl font-semibold text-heading">
-                Monthly Breakdown
-              </h2>
-              <span className="text-sm text-muted">
-                {yearData.length} month{yearData.length !== 1 ? "s" : ""}
-              </span>
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-xl font-semibold text-heading">Monthly Breakdown</h2>
+              <MonthSelect
+                months={breakdownMonths}
+                value={breakdown.month}
+                onChange={setBreakdownMonth}
+              />
             </div>
 
             <div className="-mx-2 overflow-x-auto px-2">
-<table className="w-full min-w-[32rem] text-left [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4 [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap text-left text-sm">
-              <thead>
-                <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
-                  <th className="pb-3 font-semibold">Month</th>
-                  <th className="pb-3 text-right font-semibold">Regular</th>
-                  <th className="pb-3 text-right font-semibold">OT</th>
-                  <th className="pb-3 text-right font-semibold">Days</th>
-                  <th className="pb-3 text-right font-semibold">Total</th>
-                  <th className="pb-3 font-semibold pl-4">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {paged.map((r) => (
-                  <tr key={r.month} className="border-b border-line/60 last:border-0">
-                    <td className="py-3 font-medium text-heading">{formatMonth(r.month)}</td>
-                    <td className="py-3 text-right tabular-nums text-muted">{r.regular_days}d</td>
-                    <td className="py-3 text-right tabular-nums text-muted">{r.ot_days}d</td>
-                    <td className="py-3 text-right tabular-nums text-muted">{r.days_worked}</td>
-                    <td className="py-3 text-right font-semibold tabular-nums text-heading">
-                      {formatPeso(r.total_salary)}
+              <table className="w-full min-w-[40rem] text-center text-sm">
+                <thead>
+                  <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
+                    <th className="px-3 pb-3 font-semibold">Regular</th>
+                    <th className="px-3 pb-3 font-semibold">Overtime</th>
+                    <th className="px-3 pb-3 font-semibold">Holiday</th>
+                    <th className="px-3 pb-3 font-semibold">Days worked</th>
+                    <th className="px-3 pb-3 font-semibold">Total</th>
+                    <th className="px-3 pb-3 font-semibold">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td className="px-3 py-4 align-top font-medium tabular-nums text-heading">{dayCount(breakdown.regular_days)}</td>
+                    <td className="px-3 py-4 align-top">
+                      <p className="font-medium tabular-nums text-heading">{dayCount(breakdown.ot_days)}</p>
+                      <DateLines dates={breakdown.ot_dates ?? []} />
                     </td>
-                    <td className="py-3 pl-4">
-                      <StatusBadge paid={r.paid} />
+                    <td className="px-3 py-4 align-top">
+                      <p className="font-medium tabular-nums text-heading">{dayCount(breakdown.holiday_days)}</p>
+                      <DateLines dates={breakdown.holiday_dates ?? []} />
+                    </td>
+                    <td className="px-3 py-4 align-top tabular-nums text-heading">{breakdown.days_worked}</td>
+                    <td className="px-3 py-4 align-top font-semibold tabular-nums text-heading">{formatPeso(breakdown.total_salary)}</td>
+                    <td className="px-3 py-4 align-top">
+                      <StatusBadge paid={breakdown.paid} />
                     </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-</div>
-
-            {/* Pagination */}
-            {totalPages > 1 && (
-              <div className="mt-5 flex items-center justify-between border-t border-line pt-4">
-                <p className="text-sm text-muted">
-                  Page {page} of {totalPages}
-                </p>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    disabled={page === 1}
-                    onClick={() => setPage((p) => p - 1)}
-                    className="rounded-xl border border-line px-3 py-1.5 text-sm font-medium text-heading transition hover:border-violet/40 hover:text-violet disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    ← Prev
-                  </button>
-                  {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      onClick={() => setPage(p)}
-                      className={`rounded-xl border px-3 py-1.5 text-sm font-medium transition ${
-                        p === page
-                          ? "border-violet bg-violet/10 text-violet"
-                          : "border-line text-heading hover:border-violet/40 hover:text-violet"
-                      }`}
-                    >
-                      {p}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    disabled={page === totalPages}
-                    onClick={() => setPage((p) => p + 1)}
-                    className="rounded-xl border border-line px-3 py-1.5 text-sm font-medium text-heading transition hover:border-violet/40 hover:text-violet disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    Next →
-                  </button>
-                </div>
-              </div>
-            )}
+                </tbody>
+              </table>
+            </div>
           </Card>
         )}
 

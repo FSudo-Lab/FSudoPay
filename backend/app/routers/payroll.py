@@ -88,12 +88,44 @@ def my_salary(
     month: str | None = Query(default=None),
     user: dict = Depends(auth.current_user),
 ) -> dict:
+    employee = _own_employee(user)
+    month = _valid_month(month)
+    return _employee_salary(employee, month)
+
+
+@router.get("/me/salaries", response_model=list[PayrollDetail])
+def my_salaries(user: dict = Depends(auth.current_user)) -> list[dict]:
+    """Every month in one response, loaded with a single read of this employee's history."""
+    employee = _own_employee(user)
+    history = store.employee_history(employee["id"])
+    by_month: dict[str, list] = {}
+    for day in history["days"]:
+        by_month.setdefault(f"{day.year:04d}-{day.month:02d}", []).append(day)
+    rows = []
+    for month in store.available_months():
+        context = {
+            "days": {employee["id"]: by_month.get(month, [])},
+            "paid": {employee["id"]: bool(history["paid"].get(month, False))},
+            "holidays": history["holidays"],
+            "hourly": history["hourly"],
+            "holiday_rate": history["holiday_rate"],
+        }
+        row = payroll_service.compute_month(employee, month, context)
+        row["work_days"] = employee["work_days"]
+        rows.append(row)
+    return rows
+
+
+def _own_employee(user: dict) -> dict:
     if user["employee_id"] is None:
         raise HTTPException(403, "This account has no employee record")
     employee = store.get_employee(user["employee_id"])
     if employee is None:
         raise HTTPException(404, "Employee not found")
-    month = _valid_month(month)
-    row = payroll_service.compute_month(employee, month)
+    return employee
+
+
+def _employee_salary(employee: dict, month: str) -> dict:
+    row = payroll_service.compute_month(employee, month, store.month_context(month))
     row["work_days"] = employee["work_days"]
     return row

@@ -1,11 +1,12 @@
 "use client";
 
 import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
 import { ChevronDown, Download } from "lucide-react";
 import { useEffect, useState } from "react";
 import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
-import { api, ApiError, type PayrollRow, type PayrollSummary } from "@/lib/api";
+import { api, ApiError, type PayrollSummary } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatMonthName, formatPeso } from "@/lib/format";
 
@@ -432,7 +433,33 @@ function jobsFrom(summary: PayrollSummary) {
 }
 
 function pdfMoney(value: number) {
-  return `PHP ${value.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const amount = value.toLocaleString("en-PH", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `₱${amount}`;
+}
+
+function holidayLabel(days: number, pay: number) {
+  const amount = pdfMoney(pay);
+  return days > 0 ? `${days}X\n${amount}` : amount;
+}
+
+async function fontBase64(path: string) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error("Could not load the payroll font.");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  }
+  return btoa(binary);
+}
+
+async function loadPdfFont(doc: jsPDF) {
+  const regular = await fontBase64("/fonts/NotoSans-Regular.ttf");
+  const bold = await fontBase64("/fonts/NotoSans-Bold.ttf");
+  doc.addFileToVFS("NotoSans-Regular.ttf", regular);
+  doc.addFont("NotoSans-Regular.ttf", "NotoSans", "normal");
+  doc.addFileToVFS("NotoSans-Bold.ttf", bold);
+  doc.addFont("NotoSans-Bold.ttf", "NotoSans", "bold");
 }
 
 async function logoDataUrl() {
@@ -459,7 +486,8 @@ function exportFileName(summaries: PayrollSummary[]) {
 
 async function exportPayrollPdf(summaries: PayrollSummary[]) {
   const logo = await logoDataUrl();
-  const doc = new jsPDF({ unit: "mm", format: "a4" });
+  const doc = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
+  await loadPdfFont(doc);
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const margin = 14;
@@ -469,135 +497,132 @@ async function exportPayrollPdf(summaries: PayrollSummary[]) {
     summaries.length === 1
       ? formatMonth(first.month)
       : `${formatMonthName(first.month)} - ${formatMonthName(last.month)}`;
-  let page = 1;
+  const painted = new Set<number>();
 
-  function paintHeader(continued: boolean) {
-    const size = 16;
-    doc.addImage(logo, "PNG", (pageWidth - size) / 2, 12, size, size);
+  function paintPage() {
+    const number = doc.getCurrentPageInfo().pageNumber;
+    if (painted.has(number)) return;
+    painted.add(number);
+    const size = 12;
+    doc.addImage(logo, "PNG", (pageWidth - size) / 2, 8, size, size);
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(16);
+    doc.setFontSize(14);
     const brandLeft = "FSudo";
     const brandRight = "Pay";
     const brandX = (pageWidth - (doc.getTextWidth(brandLeft) + doc.getTextWidth(brandRight))) / 2;
     doc.setTextColor("#242653");
-    doc.text(brandLeft, brandX, 36);
+    doc.text(brandLeft, brandX, 26);
     doc.setTextColor("#8b25cf");
-    doc.text(brandRight, brandX + doc.getTextWidth(brandLeft), 36);
+    doc.text(brandRight, brandX + doc.getTextWidth(brandLeft), 26);
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(12);
+    doc.setFontSize(11);
     doc.setTextColor("#242653");
-    doc.text(continued ? `${range} payroll  ·  continued` : `${range} payroll`, pageWidth / 2, 44, { align: "center" });
+    doc.text(`${range} payroll`, pageWidth / 2, 32, { align: "center" });
     doc.setDrawColor("#e5e1ec");
-    doc.line(margin, 48, pageWidth - margin, 48);
-  }
-
-  function paintFooter() {
-    doc.setFont("helvetica", "normal");
+    doc.line(margin, 36, pageWidth - margin, 36);
     doc.setFontSize(9);
     doc.setTextColor("#55566e");
-    doc.text(`Page ${page}`, pageWidth / 2, pageHeight - 8, { align: "center" });
+    doc.text(`Page ${number}`, pageWidth / 2, pageHeight - 6, { align: "center" });
   }
 
-  function nextPage() {
-    paintFooter();
-    doc.addPage();
-    page += 1;
-    paintHeader(true);
-    return 56;
+  function tableEnd() {
+    const placed = doc as jsPDF & { lastAutoTable?: { finalY: number } };
+    return placed.lastAutoTable?.finalY ?? 42;
   }
 
-  paintHeader(false);
-  let y = 56;
+  paintPage();
+  let y = 42;
   for (const summary of summaries) {
-    if (y > pageHeight - 78) y = nextPage();
+    const rows = [...summary.rows].sort((a, b) => a.name.localeCompare(b.name));
+    const block = 46 + rows.length * 11;
+    if (y > 42 && y + block > pageHeight - 16) {
+      doc.addPage();
+      paintPage();
+      y = 42;
+    }
     doc.setFont("helvetica", "bold");
     doc.setFontSize(12);
     doc.setTextColor("#242653");
     doc.text(formatMonth(summary.month), margin, y);
-    y += 4;
-    const totals: [string, string][] = [
-      ["Total payroll", pdfMoney(summary.total_payroll)],
-      ["Paid", pdfMoney(summary.total_paid)],
-      ["Unpaid", pdfMoney(summary.total_unpaid)],
-      ["Employees paid", `${summary.paid_count} / ${summary.employee_count}`],
-    ];
-    const boxW = (pageWidth - margin * 2 - 9) / 4;
-    totals.forEach(([label, value], index) => {
-      const x = margin + index * (boxW + 3);
-      doc.setFillColor("#fbfafc");
-      doc.setDrawColor("#e5e1ec");
-      doc.roundedRect(x, y, boxW, 16, 2, 2, "FD");
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(8);
-      doc.setTextColor("#55566e");
-      doc.text(label, x + 3, y + 6);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(9);
-      doc.setTextColor("#242653");
-      doc.text(value, x + 3, y + 12);
+    y += 5;
+    autoTable(doc, {
+      startY: y,
+      margin: { top: 42, left: margin, right: margin, bottom: 14 },
+      theme: "plain",
+      head: [["Total payroll", "Paid", "Unpaid", "Employees paid"]],
+      body: [[
+        pdfMoney(summary.total_payroll),
+        pdfMoney(summary.total_paid),
+        pdfMoney(summary.total_unpaid),
+        `${summary.paid_count} / ${summary.employee_count}`,
+      ]],
+      styles: { font: "NotoSans", fontSize: 9, textColor: [36, 38, 83], cellPadding: 2.2, halign: "center", lineColor: [229, 225, 236], lineWidth: 0.1 },
+      headStyles: { fillColor: [36, 38, 83], textColor: 255, fontStyle: "bold", font: "NotoSans" },
+      didDrawPage: paintPage,
     });
-    y += 22;
-    const rows = [...summary.rows].sort((a, b) => a.name.localeCompare(b.name));
-    for (const row of rows) {
-      if (y > pageHeight - 52) y = nextPage();
-      y = drawEmployee(doc, row, y, margin, pageWidth);
-    }
-    y += 6;
+    const worked = rows.reduce((sum, row) => sum + row.days_worked, 0);
+    const holiday = rows.reduce((sum, row) => sum + row.holiday_days, 0);
+    autoTable(doc, {
+      startY: tableEnd() + 4,
+      margin: { top: 42, left: margin, right: margin, bottom: 14 },
+      theme: "plain",
+      showFoot: "lastPage",
+      head: [["Employee", "Days worked", "Per day", "Regular", "Overtime", "Holiday", "Total", "Status"]],
+      body: rows.map((row) => [
+        `${row.name}\n${row.position || "No job"}`,
+        String(row.days_worked),
+        pdfMoney(row.per_day_fee),
+        pdfMoney(row.regular_pay),
+        pdfMoney(row.ot_pay),
+        holidayLabel(row.holiday_days, row.holiday_pay),
+        pdfMoney(row.total_salary),
+        row.paid ? "Paid" : "Unpaid",
+      ]),
+      foot: [[
+        "Total",
+        String(worked),
+        "",
+        pdfMoney(rows.reduce((sum, row) => sum + row.regular_pay, 0)),
+        pdfMoney(rows.reduce((sum, row) => sum + row.ot_pay, 0)),
+        holidayLabel(holiday, rows.reduce((sum, row) => sum + row.holiday_pay, 0)),
+        pdfMoney(summary.total_payroll),
+        "",
+      ]],
+      styles: {
+        font: "NotoSans",
+        fontSize: 8,
+        textColor: [36, 38, 83],
+        cellPadding: { top: 1.8, right: 1.15, bottom: 1.8, left: 1.15 },
+        valign: "middle",
+        lineColor: [229, 225, 236],
+        lineWidth: 0.1,
+      },
+      headStyles: { fillColor: [36, 38, 83], textColor: 255, fontStyle: "bold", fontSize: 7.5, font: "NotoSans" },
+      footStyles: { fillColor: [251, 250, 252], textColor: [36, 38, 83], fontStyle: "bold" },
+      alternateRowStyles: { fillColor: [251, 250, 252] },
+      columnStyles: {
+        0: { cellWidth: 40 },
+        1: { cellWidth: 22 },
+        2: { cellWidth: 20 },
+        3: { cellWidth: 20 },
+        4: { cellWidth: 20 },
+        5: { cellWidth: 22 },
+        6: { cellWidth: 22 },
+        7: { cellWidth: 16 },
+      },
+      didParseCell(data) {
+        if (data.column.index === 1 || data.column.index === 7) data.cell.styles.halign = "center";
+        if (data.column.index >= 2 && data.column.index <= 6) data.cell.styles.halign = "right";
+        if (data.section === "body" && data.column.index === 7) {
+          data.cell.styles.textColor = rows[data.row.index]?.paid ? [4, 120, 87] : [139, 37, 207];
+          data.cell.styles.fontStyle = "bold";
+        }
+      },
+      didDrawPage: paintPage,
+    });
+    y = tableEnd() + 10;
   }
-  paintFooter();
   doc.save(exportFileName(summaries));
-}
-
-function drawEmployee(doc: jsPDF, row: PayrollRow, y: number, margin: number, pageWidth: number) {
-  const width = pageWidth - margin * 2;
-  doc.setFillColor("#ffffff");
-  doc.setDrawColor("#e5e1ec");
-  doc.roundedRect(margin, y, width, 36, 2, 2, "FD");
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(11);
-  doc.setTextColor("#242653");
-  doc.text(row.name, margin + 4, y + 7);
-  doc.setFontSize(9);
-  doc.setTextColor(row.paid ? "#047857" : "#8b25cf");
-  doc.text(row.paid ? "Paid" : "Unpaid", pageWidth - margin - 4, y + 7, { align: "right" });
-  doc.setFont("helvetica", "normal");
-  doc.setTextColor("#55566e");
-  doc.text(row.position || "No job", margin + 4, y + 13);
-  doc.text(`Per day  ${pdfMoney(row.per_day_fee)}`, pageWidth - margin - 4, y + 13, { align: "right" });
-  const days: [string, string][] = [
-    ["Days worked", String(row.days_worked)],
-    ["Regular days", String(row.regular_days)],
-    ["Overtime days", String(row.ot_days)],
-    ["Holiday days", String(row.holiday_days)],
-  ];
-  const pays: [string, string][] = [
-    ["Regular pay", pdfMoney(row.regular_pay)],
-    ["Overtime pay", pdfMoney(row.ot_pay)],
-    ["Holiday pay", pdfMoney(row.holiday_pay)],
-    ["Total salary", pdfMoney(row.total_salary)],
-  ];
-  const col = (width - 8) / 4;
-  days.forEach(([label, value], index) => {
-    const x = margin + 4 + col * index;
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
-    doc.setTextColor("#55566e");
-    doc.text(label, x, y + 20);
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor("#242653");
-    doc.text(value, x, y + 24.5);
-  });
-  pays.forEach(([label, value], index) => {
-    const x = margin + 4 + col * index;
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
-    doc.setTextColor("#55566e");
-    doc.text(label, x, y + 29);
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor("#242653");
-    doc.text(value, x, y + 33.5);
-  });
-  return y + 40;
 }
 
 function PaymentReport({

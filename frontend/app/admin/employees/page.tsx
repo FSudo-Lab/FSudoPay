@@ -4,8 +4,8 @@ import { Briefcase, CalendarDays, ChevronDown, Clock, Eye, EyeOff, LogIn, LogOut
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
-import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
-import { api, ApiError, notifyNotificationsChanged, type Employee, type PayrollDetail, type PayrollSummary } from "@/lib/api";
+import { Button, Card, ErrorNote, LoadingState, PageBanner, SuccessCheck } from "@/components/ui";
+import { api, ApiError, notifyNotificationsChanged, type Employee, type JobRole, type PayrollDetail, type PayrollSummary } from "@/lib/api";
 import { useAuth, useRequireRole } from "@/lib/auth";
 import { formatClock, formatMonth, formatPeso, formatWorkWeek, WEEKDAY_LETTER, WEEKDAY_SHORT } from "@/lib/format";
 
@@ -29,6 +29,7 @@ export default function ManageEmployees() {
   const { user, signOut } = useAuth();
   const router = useRouter();
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [jobRoles, setJobRoles] = useState<JobRole[]>([]);
   const [availableMonths, setAvailableMonths] = useState<string[]>([]);
   const [payroll, setPayroll] = useState<PayrollSummary | null>(null);
   const [name, setName] = useState("");
@@ -60,6 +61,17 @@ export default function ManageEmployees() {
   const [addFail, setAddFail] = useState<{ title: string; detail: string; session?: boolean } | null>(null);
   const [removed, setRemoved] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [showRoles, setShowRoles] = useState(false);
+  const [roleTitle, setRoleTitle] = useState("");
+  const [roleFee, setRoleFee] = useState("");
+  const [editingRole, setEditingRole] = useState<JobRole | null>(null);
+  const [editFee, setEditFee] = useState("");
+  const [editNameQuery, setEditNameQuery] = useState("");
+  const [roleError, setRoleError] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [roleBusy, setRoleBusy] = useState(false);
+  const [roleDone, setRoleDone] = useState<{ title: string; action: "added" | "updated" | "removed" } | null>(null);
+  const [pendingRemoveRole, setPendingRemoveRole] = useState<JobRole | null>(null);
   const [profileId, setProfileId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -86,6 +98,12 @@ export default function ManageEmployees() {
     const timer = window.setTimeout(() => setRemoved(null), 2800);
     return () => window.clearTimeout(timer);
   }, [removed]);
+
+  useEffect(() => {
+    if (!roleDone) return;
+    const timer = window.setTimeout(() => setRoleDone(null), 2800);
+    return () => window.clearTimeout(timer);
+  }, [roleDone]);
 
   useEffect(() => {
     if (!profileId) return;
@@ -116,15 +134,18 @@ export default function ManageEmployees() {
     };
   }, [profileId]);
 
-  const jobs = useMemo(
-    () => [...new Set(employees.map((employee) => employee.position))].sort((a, b) => a.localeCompare(b)),
-    [employees],
-  );
+  const jobs = useMemo(() => {
+    const titles = jobRoles.map((role) => role.title);
+    if (titles.length > 0) return titles;
+    return [...new Set(employees.map((employee) => employee.position))].sort((a, b) => a.localeCompare(b));
+  }, [jobRoles, employees]);
   useEffect(() => {
     if (!ready) return;
-    api
-      .employees()
-      .then(setEmployees)
+    Promise.all([api.employees(), api.jobRoles().catch(() => [] as JobRole[])])
+      .then(([people, roles]) => {
+        setEmployees(people);
+        setJobRoles(roles);
+      })
       .catch((e: ApiError) => setError(e.message))
       .finally(() => setLoading(false));
     api
@@ -158,12 +179,12 @@ export default function ManageEmployees() {
     event.preventDefault();
     setNotice(null);
     const perDayFee = Number(fee);
-    const jobTitle = position === "other" ? customJob.trim() : position;
+    const jobTitle = position.trim();
     const problems: Record<string, string> = {};
     if (!name.trim()) problems.name = "Full name is required.";
     if (!email.trim()) problems.email = "Email is required.";
     else if (!isGmailAddress(email)) problems.email = "Email must end with @gmail.com.";
-    if (!jobTitle) problems.position = position === "other" ? "Type the job title." : "Position is required.";
+    if (!jobTitle) problems.position = jobs.length === 0 ? "Add a job in Manage roles first." : "Position is required.";
     if (!password) problems.password = "Password is required.";
     else if (password.length < 4) problems.password = "Password needs at least 4 characters.";
     if (!fee.trim()) problems.fee = "Per day fee is required.";
@@ -212,6 +233,7 @@ export default function ManageEmployees() {
       setFormError(null);
       setError(null);
       setAdded({ name: created.name, inviteSent: Boolean(created.invite_sent) });
+      void api.jobRoles().then(setJobRoles).catch(() => undefined);
       notifyNotificationsChanged();
       setPendingAdd(null);
     } catch (e) {
@@ -268,10 +290,78 @@ export default function ManageEmployees() {
     setNotice(null);
   }
 
+  async function addRole(event: FormEvent) {
+    event.preventDefault();
+    const title = roleTitle.trim();
+    const perDayFee = Number(roleFee);
+    if (!title) {
+      setRoleError("Enter a job title.");
+      return;
+    }
+    if (!roleFee.trim() || !Number.isFinite(perDayFee) || perDayFee <= 0) {
+      setRoleError("Enter a per day fee greater than 0.");
+      return;
+    }
+    setRoleBusy(true);
+    setRoleError(null);
+    try {
+      const created = await api.addJobRole(title, perDayFee);
+      setJobRoles((current) => [...current, created].sort((a, b) => a.title.localeCompare(b.title)));
+      setRoleTitle("");
+      setRoleFee("");
+      setRoleDone({ title: created.title, action: "added" });
+    } catch (e) {
+      setRoleError(e instanceof ApiError ? e.message : "Could not add that job.");
+    } finally {
+      setRoleBusy(false);
+    }
+  }
+
+  async function saveRoleFee(role: JobRole) {
+    const perDayFee = Number(editFee);
+    if (!Number.isFinite(perDayFee) || perDayFee <= 0) {
+      setEditError("Enter a per day fee greater than 0.");
+      return;
+    }
+    setRoleBusy(true);
+    setEditError(null);
+    try {
+      const updated = await api.updateJobRole(role.id, perDayFee);
+      setJobRoles((current) => current.map((row) => (row.id === updated.id ? updated : row)));
+      setEditingRole(null);
+      setRoleDone({ title: updated.title, action: "updated" });
+    } catch (e) {
+      setEditError(e instanceof ApiError ? e.message : "Could not update that fee.");
+    } finally {
+      setRoleBusy(false);
+    }
+  }
+
+  async function removeRole(role: JobRole) {
+    if (role.employee_count > 0) {
+      setEditError("Reassign employees before removing this job.");
+      return;
+    }
+    setRoleBusy(true);
+    setEditError(null);
+    try {
+      await api.removeJobRole(role.id);
+      setJobRoles((current) => current.filter((row) => row.id !== role.id));
+      setEditingRole(null);
+      setPendingRemoveRole(null);
+      setRoleDone({ title: role.title, action: "removed" });
+    } catch (e) {
+      setEditError(e instanceof ApiError ? e.message : "Could not remove that job.");
+    } finally {
+      setRoleBusy(false);
+    }
+  }
+
   function saveProfile(updated: Employee) {
     setEmployees((current) => current.map((row) => (row.id === updated.id ? updated : row)));
     setNotice(`${updated.name} was updated.`);
     setError(null);
+    void api.jobRoles().then(setJobRoles).catch(() => undefined);
   }
 
   async function refreshPayroll() {
@@ -291,13 +381,15 @@ export default function ManageEmployees() {
           <div className="px-6 pt-6">
             <h2 className="text-center text-lg font-semibold text-heading">Employee list</h2>
             <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-wrap gap-2">
-              {!showAdd && (
-                <Button type="button" onClick={() => setShowAdd(true)}>
-                  <UserPlus className="size-4" />
-                  Add employee
-                </Button>
-              )}
+            <div className="flex flex-wrap justify-end gap-2 sm:order-2">
+              <Button type="button" onClick={() => setShowAdd(true)}>
+                <UserPlus className="size-4" />
+                Add employee
+              </Button>
+              <Button type="button" onClick={() => { setShowRoles(true); setRoleError(null); }}>
+                <Briefcase className="size-4" />
+                Manage roles
+              </Button>
             </div>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
               <span className="relative block">
@@ -320,121 +412,6 @@ export default function ManageEmployees() {
             </div>
             </div>
           </div>
-
-          {showAdd && (
-            <form noValidate onSubmit={addEmployee} className="mx-6 mt-5 rounded-2xl border border-line p-5">
-              <h3 className="text-base font-semibold text-heading">Add employee</h3>
-              <p className="mt-1 text-sm text-muted">The email and password are this employee&apos;s login.</p>
-              {formError && <div className="mt-3"><ErrorNote message={formError} /></div>}
-              <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <Field label="Full name" error={fieldErrors.name}>
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Enter full name" required className={fieldClass} />
-            </Field>
-            <Field label="Email" error={fieldErrors.email}>
-            <input
-                type="email"
-                autoComplete="off"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@gmail.com"
-                required
-                className={fieldClass}
-              />
-            </Field>
-            <Field label="Position" error={fieldErrors.position}>
-              <ChoiceSelect
-                value={position}
-                onChange={setPosition}
-                placeholder="Select a position"
-                options={jobs}
-                otherLabel="Others/Specify"
-              />
-              {position === "other" && (
-                <input
-                  value={customJob}
-                  onChange={(e) => setCustomJob(e.target.value)}
-                  placeholder="Type the job title"
-                  className={fieldClass}
-                />
-              )}
-            </Field>
-            <Field label="Password" error={fieldErrors.password}>
-              <span className="relative mt-1.5 block">
-                <input
-                  type={showPassword ? "text" : "password"}
-                  autoComplete="new-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter password"
-                  required
-                  minLength={4}
-                  className={`${controlClass} pr-11`}
-                />
-                <button
-                  type="button"
-                  className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-muted hover:text-violet"
-                  aria-label={showPassword ? "Hide password" : "Show password"}
-                  onClick={() => setShowPassword((open) => !open)}
-                >
-                  {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                </button>
-              </span>
-            </Field>
-            <Field label="Per day fee (PHP)" error={fieldErrors.fee}>
-            <input
-              inputMode="decimal"
-                value={fee}
-                onChange={(e) => setFee(feeDigits(e.target.value))}
-                placeholder="0.00"
-                required
-                className={fieldClass}
-              />
-            </Field>
-            <div>
-              <p className="text-sm font-medium text-heading">Work days</p>
-              <p className="mt-1 text-sm text-muted">{formatWorkWeek(addDays)}</p>
-              <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Work days for the new employee">
-                {WEEKDAY_LETTER.map((letter, day) => {
-                  const on = addDays.includes(day);
-                  return (
-                    <button
-                      key={day}
-                      type="button"
-                      aria-pressed={on}
-                      aria-label={WEEKDAY_SHORT[day]}
-                      onClick={() =>
-                        setAddDays((current) =>
-                          current.includes(day) ? current.filter((item) => item !== day) : [...current, day].sort((a, b) => a - b),
-                        )
-                      }
-                      className={`size-9 rounded-full text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 ${
-                        on ? "bg-navy text-white" : "bg-line/60 text-muted hover:text-violet"
-                      }`}
-                    >
-                      {letter}
-                    </button>
-                  );
-                })}
-              </div>
-              {fieldErrors.workDays && <p className="mt-1 text-xs font-normal text-red-600">{fieldErrors.workDays}</p>}
-            </div>
-              <div className="flex justify-end gap-2 sm:col-span-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    setShowAdd(false);
-                    setFormError(null);
-                    setFieldErrors({});
-                  }}
-                >
-                  Cancel
-            </Button>
-                <Button type="submit">Add employee</Button>
-          </div>
-              </div>
-            </form>
-          )}
 
           {listed.length === 0 ? (
             <p className="px-6 py-6 text-sm text-muted">No employees match this search.</p>
@@ -517,6 +494,355 @@ export default function ManageEmployees() {
               onError={setError}
             />
           </div>
+          </div>
+        </div>
+      )}
+
+      {showAdd && (
+        <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-navy/70 px-4 py-8 backdrop-blur-sm" onClick={() => { setShowAdd(false); setFormError(null); setFieldErrors({}); }}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-employee-title"
+            className="w-full max-w-2xl rounded-3xl border border-line bg-white p-6 shadow-xl sm:p-8"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="relative">
+              <button
+                type="button"
+                className="absolute top-0 right-0 grid size-8 place-items-center rounded-full text-muted hover:bg-violet/5 hover:text-violet"
+                aria-label="Close"
+                onClick={() => { setShowAdd(false); setFormError(null); setFieldErrors({}); }}
+              >
+                <X className="size-4" />
+              </button>
+              <h3 id="add-employee-title" className="pr-10 text-center text-lg font-semibold text-heading">Add employee</h3>
+              <p className="mt-1 text-center text-sm text-muted">The email and password are this employee&apos;s login.</p>
+            </div>
+            <form noValidate onSubmit={addEmployee} className="mt-5">
+              {formError && <div className="mb-3"><ErrorNote message={formError} /></div>}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Full name" error={fieldErrors.name}>
+                  <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Enter full name" required className={fieldClass} />
+                </Field>
+                <Field label="Email" error={fieldErrors.email}>
+                  <input
+                    type="email"
+                    autoComplete="off"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@gmail.com"
+                    required
+                    className={fieldClass}
+                  />
+                </Field>
+                <Field label="Position" error={fieldErrors.position}>
+                  <ChoiceSelect
+                    value={position}
+                    onChange={(value) => {
+                      setPosition(value);
+                      const role = jobRoles.find((item) => item.title === value);
+                      if (role) setFee(String(role.per_day_fee));
+                    }}
+                    placeholder={jobs.length === 0 ? "Add a job first" : "Select a position"}
+                    options={jobs}
+                  />
+                </Field>
+                <Field label="Password" error={fieldErrors.password}>
+                  <span className="relative mt-1.5 block">
+                    <input
+                      type={showPassword ? "text" : "password"}
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter password"
+                      required
+                      minLength={4}
+                      className={`${controlClass} pr-11`}
+                    />
+                    <button
+                      type="button"
+                      className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-muted hover:text-violet"
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      onClick={() => setShowPassword((open) => !open)}
+                    >
+                      {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    </button>
+                  </span>
+                </Field>
+                <Field label="Per day fee (PHP)" error={fieldErrors.fee}>
+                  <input
+                    inputMode="decimal"
+                    value={fee}
+                    onChange={(e) => setFee(feeDigits(e.target.value))}
+                    placeholder="0.00"
+                    required
+                    className={fieldClass}
+                  />
+                </Field>
+                <div>
+                  <p className="text-sm font-medium text-heading">Work days</p>
+                  <p className="mt-1 text-sm text-muted">{formatWorkWeek(addDays)}</p>
+                  <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Work days for the new employee">
+                    {WEEKDAY_LETTER.map((letter, day) => {
+                      const on = addDays.includes(day);
+                      return (
+                        <button
+                          key={day}
+                          type="button"
+                          aria-pressed={on}
+                          aria-label={WEEKDAY_SHORT[day]}
+                          onClick={() =>
+                            setAddDays((current) =>
+                              current.includes(day) ? current.filter((item) => item !== day) : [...current, day].sort((a, b) => a - b),
+                            )
+                          }
+                          className={`size-9 rounded-full text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 ${
+                            on ? "bg-navy text-white" : "bg-line/60 text-muted hover:text-violet"
+                          }`}
+                        >
+                          {letter}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {fieldErrors.workDays && <p className="mt-1 text-xs font-normal text-red-600">{fieldErrors.workDays}</p>}
+                </div>
+                <div className="flex justify-end gap-2 sm:col-span-2">
+                  <Button type="button" variant="outline" onClick={() => { setShowAdd(false); setFormError(null); setFieldErrors({}); }}>
+                    Cancel
+                  </Button>
+                  <Button type="submit">Add employee</Button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showRoles && (
+        <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-navy/70 px-4 py-8 backdrop-blur-sm" onClick={() => setShowRoles(false)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="manage-roles-title"
+            className="w-full max-w-lg rounded-3xl border border-line bg-white p-6 shadow-xl sm:p-8"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="relative">
+              <button
+                type="button"
+                className="absolute top-0 right-0 grid size-8 place-items-center rounded-full text-muted hover:bg-violet/5 hover:text-violet"
+                aria-label="Close"
+                onClick={() => setShowRoles(false)}
+              >
+                <X className="size-4" />
+              </button>
+              <h3 id="manage-roles-title" className="pr-10 text-center text-lg font-semibold text-heading">Manage roles</h3>
+              <p className="mt-1 text-center text-sm text-muted">Add job titles, or remove ones that no employee is using.</p>
+            </div>
+            <form className="mt-5 space-y-3" onSubmit={addRole}>
+              <div className="grid gap-3 sm:grid-cols-[1fr_8rem_auto] sm:items-end">
+                <label className="block text-sm font-medium text-heading">
+                  Job title
+                  <input
+                    value={roleTitle}
+                    onChange={(event) => setRoleTitle(event.target.value)}
+                    placeholder="New job title"
+                    className={`${controlClass} mt-1.5`}
+                  />
+                </label>
+                <label className="block text-sm font-medium text-heading">
+                  Per day fee
+                  <input
+                    inputMode="decimal"
+                    value={roleFee}
+                    onChange={(event) => setRoleFee(feeDigits(event.target.value))}
+                    placeholder="0.00"
+                    className={`${controlClass} mt-1.5`}
+                  />
+                </label>
+                <Button type="submit" disabled={roleBusy} className="shrink-0">
+                  {roleBusy ? "Saving…" : "Add job"}
+                </Button>
+              </div>
+              {roleError && <p className="text-sm text-red-600">{roleError}</p>}
+            </form>
+            <div className="mt-6">
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">Available jobs</p>
+              <ul className="mt-2 divide-y divide-line rounded-2xl border border-line">
+                {jobRoles.length === 0 ? (
+                  <li className="px-4 py-4 text-center text-sm text-muted">No jobs yet. Add one above.</li>
+                ) : (
+                  jobRoles.map((role) => {
+                    const used = role.employee_count > 0;
+                    return (
+                      <li key={role.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-heading">{role.title}</p>
+                          <p className="text-xs text-muted">
+                            {formatPeso(role.per_day_fee)} per day
+                            {used
+                              ? ` · ${role.employee_count} employee${role.employee_count === 1 ? "" : "s"}`
+                              : " · Not assigned yet"}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingRole(role);
+                            setEditFee(String(role.per_day_fee));
+                            setEditNameQuery("");
+                            setEditError(null);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-3 py-1.5 text-xs font-semibold text-heading transition hover:border-violet/40 hover:text-violet"
+                        >
+                          <Pencil className="size-3.5" />
+                          Edit
+                        </button>
+                      </li>
+                    );
+                  })
+                )}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editingRole && (
+        <div className="fixed inset-0 z-[60] grid place-items-center overflow-y-auto bg-navy/70 px-4 py-8 backdrop-blur-sm" onClick={() => !roleBusy && setEditingRole(null)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-role-title"
+            className="w-full max-w-lg rounded-3xl border border-line bg-white p-6 shadow-xl sm:p-8"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="relative">
+              <button
+                type="button"
+                className="absolute top-0 right-0 grid size-8 place-items-center rounded-full text-muted hover:bg-violet/5 hover:text-violet"
+                aria-label="Close"
+                disabled={roleBusy}
+                onClick={() => setEditingRole(null)}
+              >
+                <X className="size-4" />
+              </button>
+              <h3 id="edit-role-title" className="pr-10 text-center text-lg font-semibold text-heading">Edit job</h3>
+              <p className="mt-1 text-center text-sm text-muted">{editingRole.title}</p>
+            </div>
+            <label className="mt-5 block text-sm font-medium text-heading">
+              Per day fee
+              <input
+                inputMode="decimal"
+                value={editFee}
+                onChange={(event) => setEditFee(feeDigits(event.target.value))}
+                className={`${controlClass} mt-1.5`}
+              />
+            </label>
+            {editError && <p className="mt-3 text-sm text-red-600">{editError}</p>}
+            <div className="mt-5">
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">Employees in this job</p>
+              {employees.filter((person) => person.position === editingRole.title).length === 0 ? (
+                <p className="mt-2 text-sm text-muted">No one is assigned to this job yet.</p>
+              ) : (
+                <>
+                  <span className="relative mt-2 block">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
+                    <input
+                      value={editNameQuery}
+                      onChange={(event) => setEditNameQuery(event.target.value)}
+                      placeholder="Search names..."
+                      className="w-full rounded-xl border border-line bg-white py-2.5 pr-4 pl-9 text-sm text-heading placeholder:text-muted/70 focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
+                    />
+                  </span>
+                  <ul className="mt-2 max-h-56 overflow-y-auto divide-y divide-line rounded-2xl border border-line">
+                    {employees
+                      .filter((person) => person.position === editingRole.title)
+                      .filter((person) => person.name.toLowerCase().includes(editNameQuery.trim().toLowerCase()))
+                      .sort((a, b) => a.name.localeCompare(b.name))
+                      .map((person) => (
+                        <li key={person.id} className="flex items-center gap-3 px-3 py-2">
+                          <Avatar name={person.name} createdAt={person.created_at} photo={person.photo} />
+                          <p className="text-sm font-medium text-heading">{person.name}</p>
+                        </li>
+                      ))}
+                    {employees
+                      .filter((person) => person.position === editingRole.title)
+                      .filter((person) => person.name.toLowerCase().includes(editNameQuery.trim().toLowerCase())).length === 0 && (
+                      <li className="px-3 py-4 text-center text-sm text-muted">No names match this search.</li>
+                    )}
+                  </ul>
+                </>
+              )}
+            </div>
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={roleBusy || editingRole.employee_count > 0}
+                onClick={() => setPendingRemoveRole(editingRole)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-4 py-2 text-sm font-semibold text-muted transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-line disabled:hover:bg-white disabled:hover:text-muted"
+              >
+                <Trash2 className="size-4" />
+                Remove job
+              </button>
+              <Button type="button" disabled={roleBusy} onClick={() => void saveRoleFee(editingRole)}>
+                {roleBusy ? "Saving…" : "Save"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingRemoveRole && (
+        <div className="fixed inset-0 z-[70] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => !roleBusy && setPendingRemoveRole(null)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="remove-job-title"
+            className="w-full max-w-md rounded-3xl border border-line bg-white p-6 text-center shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <p id="remove-job-title" className="text-lg font-semibold text-heading">Remove this job?</p>
+            <p className="mt-2 text-sm text-muted">
+              Are you sure you want to remove {pendingRemoveRole.title}? This cannot be undone.
+            </p>
+            <div className="mt-6 flex justify-center gap-2">
+              <Button type="button" variant="outline" disabled={roleBusy} onClick={() => setPendingRemoveRole(null)}>
+                Cancel
+              </Button>
+              <Button type="button" variant="danger" disabled={roleBusy} onClick={() => void removeRole(pendingRemoveRole)}>
+                {roleBusy ? "Removing…" : "Remove job"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {roleDone && (
+        <div className="fixed inset-0 z-[70] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setRoleDone(null)}>
+          <div
+            role="status"
+            aria-live="polite"
+            className="w-full max-w-sm rounded-3xl border border-line bg-white px-8 py-10 text-center shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <SuccessCheck />
+            <p className="mt-5 text-lg font-semibold text-heading">
+              {roleDone.action === "added"
+                ? "Job added"
+                : roleDone.action === "updated"
+                  ? "Job updated"
+                  : "Job removed"}
+            </p>
+            <p className="mt-2 text-sm text-muted">
+              {roleDone.action === "added"
+                ? `${roleDone.title} is now in Available jobs.`
+                : roleDone.action === "updated"
+                  ? `The per day fee for ${roleDone.title} was saved.`
+                  : `${roleDone.title} was removed from Available jobs.`}
+            </p>
           </div>
         </div>
       )}

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "re
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { OnboardingCoach } from "@/components/onboarding-coach";
 import { ChangePassword, PhotoAvatar } from "@/components/profile-account";
-import { Button, Card, ErrorNote, PageBanner, StatCard } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadingState, PageBanner, StatCard } from "@/components/ui";
 import { api, ApiError, type PayrollDetail } from "@/lib/api";
 import { useAuth, needsOnboarding, useRequireRole } from "@/lib/auth";
 import { formatPeso } from "@/lib/format";
@@ -139,7 +139,7 @@ export default function ProfilePage() {
     }
   }
 
-  if (!ready || loading) return <FullPageLoading />;
+  if (!ready) return <FullPageLoading />;
 
   return (
     <AppShell>
@@ -178,7 +178,11 @@ export default function ProfilePage() {
           </Card>
 
           {/* Year stats */}
-          {stats && (
+          {loading ? (
+            <Card>
+              <LoadingState label="Loading summary" />
+            </Card>
+          ) : stats && (
             <Card>
               <h3 className="mb-4 text-sm font-semibold uppercase tracking-[0.12em] text-muted">
                 {new Date().getFullYear()} Summary
@@ -269,7 +273,7 @@ export default function ProfilePage() {
           <ChangePassword />
 
           {/* Year-to-date stat cards */}
-          {stats && (
+          {!loading && stats && (
             <div className="grid gap-4 sm:grid-cols-2">
               <StatCard
                 accent
@@ -286,7 +290,7 @@ export default function ProfilePage() {
           )}
 
           {/* Payroll history table */}
-          {records.length > 0 && (
+          {!loading && records.length > 0 && (
             <Card>
               <h3 className="mb-4 text-xl font-semibold text-heading">Recent Payroll</h3>
               <table className="w-full text-left text-sm">

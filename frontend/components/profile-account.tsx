@@ -6,6 +6,7 @@ import { ModalClose, OtpCountdown, otpTitle } from "@/components/otp-forgot-ui";
 import { Button, SuccessCheck } from "@/components/ui";
 import { api, ApiError, type User } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { passwordIssues, PASSWORD_RULES } from "@/lib/password";
 import { photoFromFile } from "@/lib/profile-photo";
 
 export function PhotoAvatar({ name, photo }: { name: string; photo?: string }) {
@@ -72,6 +73,22 @@ export function PhotoAvatar({ name, photo }: { name: string; photo?: string }) {
 
 const passwordClass =
   "w-full rounded-xl border border-line bg-white py-2.5 pr-11 pl-4 text-sm font-normal text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20";
+
+export function PasswordHints({ value }: { value: string }) {
+  if (!value) return null;
+  return (
+    <ul className="mt-2 space-y-1" aria-live="polite">
+      {PASSWORD_RULES.map((rule) => {
+        const ok = rule.test(value);
+        return (
+          <li key={rule.id} className={`text-xs font-medium ${ok ? "text-emerald-700" : "text-red-600"}`}>
+            {ok ? "✓" : "•"} {rule.label}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 export function PasswordField({
   label,
@@ -199,8 +216,9 @@ export function ChangePassword() {
   }
 
   async function saveOtpPassword() {
-    if (otpNewPassword.length < 4) {
-      setOtpError("Use at least 4 characters.");
+    const issues = passwordIssues(otpNewPassword);
+    if (issues.length > 0) {
+      setOtpError(issues[0]);
       return;
     }
     if (otpNewPassword !== otpConfirmPassword) {
@@ -228,8 +246,9 @@ export function ChangePassword() {
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
     setSaved(false);
-    if (newPassword.length < 4) {
-      setError("Use at least 4 characters.");
+    const issues = passwordIssues(newPassword);
+    if (issues.length > 0) {
+      setError(issues[0]);
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -317,22 +336,30 @@ export function ChangePassword() {
               Forgot password
             </button>
           </div>
-          <PasswordField
-            label="New password"
-            value={newPassword}
-            onChange={setNewPassword}
-            autoComplete="new-password"
-            shown={showNew}
-            onToggle={() => setShowNew((value) => !value)}
-          />
-          <PasswordField
-            label="Confirm new password"
-            value={confirmPassword}
-            onChange={setConfirmPassword}
-            autoComplete="new-password"
-            shown={showConfirm}
-            onToggle={() => setShowConfirm((value) => !value)}
-          />
+          <div>
+            <PasswordField
+              label="New password"
+              value={newPassword}
+              onChange={setNewPassword}
+              autoComplete="new-password"
+              shown={showNew}
+              onToggle={() => setShowNew((value) => !value)}
+            />
+            <PasswordHints value={newPassword} />
+          </div>
+          <div>
+            <PasswordField
+              label="Confirm new password"
+              value={confirmPassword}
+              onChange={setConfirmPassword}
+              autoComplete="new-password"
+              shown={showConfirm}
+              onToggle={() => setShowConfirm((value) => !value)}
+            />
+            {confirmPassword.length > 0 && confirmPassword !== newPassword && (
+              <p className="mt-2 text-xs font-medium text-red-600">The new passwords do not match.</p>
+            )}
+          </div>
           {error && <p className="text-sm text-red-600">{error}</p>}
           {saved && <p className="text-sm text-emerald-700">Password changed.</p>}
           <div className="flex gap-3 pt-1">
@@ -463,22 +490,30 @@ export function ChangePassword() {
                     }}
                   >
                     <p className="text-center text-sm text-muted">Choose a new password for this account.</p>
-                    <PasswordField
-                      label="New password"
-                      value={otpNewPassword}
-                      onChange={setOtpNewPassword}
-                      autoComplete="new-password"
-                      shown={showOtpNew}
-                      onToggle={() => setShowOtpNew((value) => !value)}
-                    />
-                    <PasswordField
-                      label="Confirm password"
-                      value={otpConfirmPassword}
-                      onChange={setOtpConfirmPassword}
-                      autoComplete="new-password"
-                      shown={showOtpConfirm}
-                      onToggle={() => setShowOtpConfirm((value) => !value)}
-                    />
+                    <div>
+                      <PasswordField
+                        label="New password"
+                        value={otpNewPassword}
+                        onChange={setOtpNewPassword}
+                        autoComplete="new-password"
+                        shown={showOtpNew}
+                        onToggle={() => setShowOtpNew((value) => !value)}
+                      />
+                      <PasswordHints value={otpNewPassword} />
+                    </div>
+                    <div>
+                      <PasswordField
+                        label="Confirm password"
+                        value={otpConfirmPassword}
+                        onChange={setOtpConfirmPassword}
+                        autoComplete="new-password"
+                        shown={showOtpConfirm}
+                        onToggle={() => setShowOtpConfirm((value) => !value)}
+                      />
+                      {otpConfirmPassword.length > 0 && otpConfirmPassword !== otpNewPassword && (
+                        <p className="mt-2 text-xs font-medium text-red-600">The new passwords do not match.</p>
+                      )}
+                    </div>
                     {otpError && <p className="text-sm text-red-600">{otpError}</p>}
                     <div className="flex justify-center gap-2 pt-2">
                       <Button type="button" variant="outline" disabled={otpBusy} onClick={() => setOtpStep(2)}>

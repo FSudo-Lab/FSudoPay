@@ -1,6 +1,29 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+import re
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, Field
+
+NEW_PASSWORD_HINT = (
+    "Use at least 8 characters with 1 number, 1 special character, "
+    "1 capital letter, and 1 lowercase letter."
+)
+
+
+def strong_password(value: str) -> str:
+    if (
+        len(value) < 8
+        or not re.search(r"[A-Z]", value)
+        or not re.search(r"[a-z]", value)
+        or not re.search(r"\d", value)
+        or not re.search(r"[^A-Za-z0-9]", value)
+    ):
+        raise ValueError(NEW_PASSWORD_HINT)
+    return value
+
+
+StrongPassword = Annotated[str, Field(min_length=8, max_length=80), AfterValidator(strong_password)]
 
 
 class LoginRequest(BaseModel):
@@ -58,7 +81,7 @@ class PhotoUpdate(BaseModel):
 
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=80)
-    new_password: str = Field(min_length=4, max_length=80)
+    new_password: StrongPassword
 
 
 class OtpCode(BaseModel):
@@ -67,7 +90,7 @@ class OtpCode(BaseModel):
 
 class OtpPasswordReset(BaseModel):
     code: str = Field(min_length=4, max_length=8)
-    new_password: str = Field(min_length=4, max_length=80)
+    new_password: StrongPassword
 
 
 class ForgotPasswordRequest(BaseModel):
@@ -82,11 +105,11 @@ class ForgotOtpVerify(BaseModel):
 class ForgotOtpReset(BaseModel):
     email: str = Field(min_length=3, max_length=120)
     code: str = Field(min_length=4, max_length=8)
-    new_password: str = Field(min_length=4, max_length=80)
+    new_password: StrongPassword
 
 
 class PasswordResetComplete(BaseModel):
-    new_password: str = Field(min_length=4, max_length=80)
+    new_password: StrongPassword
     access_token: str | None = None
     token: str | None = None
 
@@ -114,6 +137,22 @@ class AttendanceRow(TimeLog):
     employee_id: str
     name: str
     position: str = ""
+
+
+class JobRoleOut(BaseModel):
+    id: str
+    title: str
+    per_day_fee: float
+    employee_count: int = 0
+
+
+class JobRoleCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+    per_day_fee: float = Field(gt=0, le=100000)
+
+
+class JobRoleUpdate(BaseModel):
+    per_day_fee: float = Field(gt=0, le=100000)
 
 
 class EmployeeCreate(BaseModel):

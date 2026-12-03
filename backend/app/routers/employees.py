@@ -8,6 +8,9 @@ from ..schemas import (
     EmployeeCreate,
     EmployeeOut,
     EmployeeUpdate,
+    JobRoleCreate,
+    JobRoleOut,
+    JobRoleUpdate,
     EmployeeRequestCreate,
     EmployeeRequestOut,
     EmployeeRequestStatusUpdate,
@@ -103,6 +106,50 @@ def clock_back(user: dict = Depends(auth.current_user)) -> dict:
 @router.post("/me/time-out", response_model=TimePunch)
 def clock_out(user: dict = Depends(auth.current_user)) -> dict:
     return _saved_punch(_track(user, store.time_out, store.staff_time_out))
+
+
+@router.get("/job-roles", response_model=list[JobRoleOut])
+def list_job_roles(_: dict = Depends(auth.require_admin)) -> list[dict]:
+    try:
+        return store.list_job_roles()
+    except store.RolesNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.post("/job-roles", response_model=JobRoleOut, status_code=201)
+def create_job_role(body: JobRoleCreate, _: dict = Depends(auth.require_admin)) -> dict:
+    try:
+        created = store.add_job_role(body.title, body.per_day_fee)
+    except store.RolesNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if isinstance(created, str):
+        raise HTTPException(409 if "already" in created.lower() else 422, created)
+    return created
+
+
+@router.patch("/job-roles/{role_id}", response_model=JobRoleOut)
+def patch_job_role(role_id: str, body: JobRoleUpdate, _: dict = Depends(auth.require_admin)) -> dict:
+    try:
+        updated = store.update_job_role(role_id, body.per_day_fee)
+    except store.RolesNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if updated == "Job not found":
+        raise HTTPException(404, updated)
+    if isinstance(updated, str):
+        raise HTTPException(422, updated)
+    return updated
+
+
+@router.delete("/job-roles/{role_id}", status_code=204)
+def delete_job_role(role_id: str, _: dict = Depends(auth.require_admin)) -> None:
+    try:
+        error = store.remove_job_role(role_id)
+    except store.RolesNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if error == "Job not found":
+        raise HTTPException(404, error)
+    if error:
+        raise HTTPException(409, error)
 
 
 @router.get("/employees", response_model=list[EmployeeOut])

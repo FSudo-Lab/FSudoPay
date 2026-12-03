@@ -15,6 +15,8 @@ Run these files in the Supabase SQL Editor, in order:
 9. `migrations/010_hr_overtime.sql` — overtime requests HR sends to employees
 10. `migrations/011_hr_overtime_status.sql` — employee accept or reject on those requests
 11. `migrations/012_request_decision_time.sql` — time a request was accepted or rejected
+12. `migrations/013_job_roles.sql` — master list of job titles HR can assign
+13. `migrations/014_job_role_fee.sql` — default per-day fee on each job title
 
 Login accounts are not in the seed. Create them under Authentication, after the SQL has run, and set user metadata so the trigger can fill `profiles`:
 

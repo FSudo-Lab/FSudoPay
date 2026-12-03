@@ -90,6 +90,13 @@ export function notifyNotificationsChanged() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event("fsudopay-notifications"));
 }
 
+export interface JobRole {
+  id: string;
+  title: string;
+  per_day_fee: number;
+  employee_count: number;
+}
+
 export interface Employee {
   id: string;
   name: string;
@@ -319,6 +326,12 @@ export const api = {
       body: JSON.stringify({ paid }),
     }),
   employees: () => request<Employee[]>("/employees"),
+  jobRoles: () => request<JobRole[]>("/job-roles"),
+  addJobRole: (title: string, perDayFee: number) =>
+    request<JobRole>("/job-roles", { method: "POST", body: JSON.stringify({ title, per_day_fee: perDayFee }) }),
+  updateJobRole: (id: string, perDayFee: number) =>
+    request<JobRole>(`/job-roles/${id}`, { method: "PATCH", body: JSON.stringify({ per_day_fee: perDayFee }) }),
+  removeJobRole: (id: string) => request<null>(`/job-roles/${id}`, { method: "DELETE" }),
   leaves: () => request<LeaveRecord[]>("/leaves"),
   addLeave: (body: { employee_id: string; type: string; start_date: string; end_date: string; note?: string }) =>
     request<LeaveRecord>("/leaves", { method: "POST", body: JSON.stringify(body) }),

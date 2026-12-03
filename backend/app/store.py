@@ -33,6 +33,10 @@ class ProfileNotReady(Exception):
 
 class RequestsNotReady(Exception):
     """The employee request table has not been created yet."""
+
+
+class RolesNotReady(Exception):
+    """The job roles table has not been created yet."""
 _state: dict
 _cloud_store = None
 _cloud_checked = False
@@ -198,11 +202,13 @@ def _apply(doc: dict) -> None:
             row["must_change_password"] = bool(row.get("must_change_password"))
             row["must_complete_profile"] = bool(row.get("must_complete_profile"))
             users.append(row)
+        job_roles = _load_job_roles(doc.get("job_roles"), employees)
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError(f"Invalid database file: {data_path()}") from exc
     _state = {
         "note": doc.get("note", ""),
         "users": users,
+        "job_roles": job_roles,
         "employees": employees,
         "attendance": attendance,
         "punches": punches,
@@ -235,6 +241,7 @@ def _document() -> dict:
         "employee_requests": list(_state["employee_requests"]),
         "hr_overtime_requests": list(_state["hr_overtime_requests"]),
         "users": _state["users"],
+        "job_roles": list(_state.get("job_roles") or []),
         "employees": list(_state["employees"].values()),
         "attendance": {
             employee_id: sorted(day.isoformat() for day in days)
@@ -580,6 +587,168 @@ def _today_key() -> str:
     return date.today().isoformat()
 
 
+def _fee_for_title(title: str, employees: dict, stored: object = None) -> float:
+    try:
+        fee = float(stored)
+        if fee > 0:
+            return fee
+    except (TypeError, ValueError):
+        pass
+    key = title.strip().casefold()
+    for emp in employees.values():
+        if str(emp.get("position") or "").strip().casefold() == key:
+            try:
+                fee = float(emp.get("per_day_fee") or 0)
+            except (TypeError, ValueError):
+                fee = 0
+            if fee > 0:
+                return fee
+    return 1000.0
+
+
+def _load_job_roles(raw, employees: dict) -> list[dict]:
+    roles: list[dict] = []
+    seen: set[str] = set()
+    if isinstance(raw, list):
+        for item in raw:
+            title = ""
+            role_id = ""
+            stored_fee = None
+            if isinstance(item, str):
+                title = item.strip()
+            elif isinstance(item, dict):
+                title = str(item.get("title") or "").strip()
+                role_id = str(item.get("id") or "").strip()
+                stored_fee = item.get("per_day_fee")
+            key = title.casefold()
+            if not title or key in seen:
+                continue
+            seen.add(key)
+            roles.append(
+                {
+                    "id": role_id or f"jr-{len(roles) + 1}",
+                    "title": title,
+                    "per_day_fee": _fee_for_title(title, employees, stored_fee),
+                }
+            )
+    for emp in employees.values():
+        title = str(emp.get("position") or "").strip()
+        key = title.casefold()
+        if not title or key in seen:
+            continue
+        seen.add(key)
+        roles.append(
+            {
+                "id": f"jr-{len(roles) + 1}",
+                "title": title,
+                "per_day_fee": _fee_for_title(title, employees),
+            }
+        )
+    return roles
+
+
+def _next_job_id(roles: list[dict]) -> str:
+    numbers = [int(row["id"][3:]) for row in roles if str(row.get("id", "")).startswith("jr-") and str(row["id"])[3:].isdigit()]
+    return f"jr-{(max(numbers) if numbers else 0) + 1}"
+
+
+def _role_usage() -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for emp in _state["employees"].values():
+        key = str(emp.get("position") or "").strip().casefold()
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def _ensure_job_title(title: str, per_day_fee: float | None = None) -> None:
+    title = title.strip()
+    if not title:
+        return
+    key = title.casefold()
+    roles = _state.setdefault("job_roles", [])
+    if any(str(row.get("title") or "").strip().casefold() == key for row in roles):
+        return
+    roles.append(
+        {
+            "id": _next_job_id(roles),
+            "title": title,
+            "per_day_fee": float(per_day_fee) if per_day_fee and per_day_fee > 0 else _fee_for_title(title, _state["employees"]),
+        }
+    )
+
+
+def list_job_roles() -> list[dict]:
+    if (cloud := _cloud()) is not None:
+        return cloud.list_job_roles()
+    with _lock:
+        usage = _role_usage()
+        rows = []
+        for role in _state.get("job_roles") or []:
+            used = usage.get(str(role.get("title") or "").strip().casefold(), 0)
+            rows.append(
+                {
+                    "id": role["id"],
+                    "title": role["title"],
+                    "per_day_fee": float(role.get("per_day_fee") or 1000),
+                    "employee_count": used,
+                }
+            )
+        rows.sort(key=lambda row: str(row["title"]).lower())
+        return rows
+
+
+def add_job_role(title: str, per_day_fee: float) -> dict | str:
+    title = title.strip()
+    if not title:
+        return "Enter a job title."
+    if per_day_fee <= 0:
+        return "Per day fee must be greater than 0."
+    if (cloud := _cloud()) is not None:
+        return cloud.add_job_role(title, per_day_fee)
+    with _lock:
+        key = title.casefold()
+        roles = _state.setdefault("job_roles", [])
+        if any(str(row.get("title") or "").strip().casefold() == key for row in roles):
+            return "That job already exists."
+        role = {"id": _next_job_id(roles), "title": title, "per_day_fee": float(per_day_fee)}
+        roles.append(role)
+        _save()
+        return {"id": role["id"], "title": role["title"], "per_day_fee": role["per_day_fee"], "employee_count": 0}
+
+
+def update_job_role(role_id: str, per_day_fee: float) -> dict | str:
+    if per_day_fee <= 0:
+        return "Per day fee must be greater than 0."
+    if (cloud := _cloud()) is not None:
+        return cloud.update_job_role(role_id, per_day_fee)
+    with _lock:
+        roles = _state.setdefault("job_roles", [])
+        role = next((row for row in roles if row["id"] == role_id), None)
+        if role is None:
+            return "Job not found"
+        role["per_day_fee"] = float(per_day_fee)
+        _save()
+        used = _role_usage().get(str(role.get("title") or "").strip().casefold(), 0)
+        return {"id": role["id"], "title": role["title"], "per_day_fee": role["per_day_fee"], "employee_count": used}
+
+
+def remove_job_role(role_id: str) -> str | None:
+    if (cloud := _cloud()) is not None:
+        return cloud.remove_job_role(role_id)
+    with _lock:
+        roles = _state.setdefault("job_roles", [])
+        role = next((row for row in roles if row["id"] == role_id), None)
+        if role is None:
+            return "Job not found"
+        used = _role_usage().get(str(role.get("title") or "").strip().casefold(), 0)
+        if used:
+            return "This job is assigned to an employee. Reassign them first."
+        _state["job_roles"] = [row for row in roles if row["id"] != role_id]
+        _save()
+        return None
+
+
 def list_employees() -> list[dict]:
     if (cloud := _cloud()) is not None:
         return cloud.list_employees()
@@ -641,6 +810,7 @@ def add_employee(
         }
         _state["employees"][employee_id] = employee
         _state["attendance"][employee_id] = set()
+        _ensure_job_title(employee["position"], employee["per_day_fee"])
         _push_notification(
             "New employee added",
             f"{employee['name']} was added as {employee['position']}.",
@@ -712,6 +882,7 @@ def update_employee(
             emp["work_days"] = sorted(set(work_days))
         if position is not None:
             emp["position"] = position.strip()
+            _ensure_job_title(emp["position"], emp["per_day_fee"])
         if department is not None:
             emp["department"] = department.strip()
         _save()

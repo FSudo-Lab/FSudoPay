@@ -64,6 +64,8 @@ npm install
 npm run dev
 ```
 
+The browser talks to `/backend/...` on port 3000. Next.js forwards those calls to FastAPI using `API_URL` (not `NEXT_PUBLIC_`). Brevo and Supabase keys stay in `backend/.env` only.
+
 Backend tests: `cd backend && python -m pytest`.
 
 ### Windows PowerShell
@@ -101,7 +103,7 @@ Create **two** Vercel projects from the same GitHub repo:
    - `AUTH_SECRET`: any long random string.
    - `CORS_ORIGINS`: the frontend URL, for example `https://fsudopay.vercel.app`.
 2. **Frontend:** Root Directory `frontend`. Environment variable:
-   - `NEXT_PUBLIC_API_URL`: the backend URL (no trailing slash).
+   - `API_URL`: the backend URL (no trailing slash). Server-only; do not use `NEXT_PUBLIC_`.
 
 ## Known limits of the demo
 

@@ -52,7 +52,10 @@ def _cloud():
         load_dotenv(root / "frontend" / ".env.local")
         url = os.environ.get("SUPABASE_URL", "").strip()
         secret = os.environ.get("SUPABASE_SECRET_KEY", "").strip()
-        publishable = os.environ.get("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY", "").strip()
+        publishable = (
+            os.environ.get("SUPABASE_PUBLISHABLE_KEY", "").strip()
+            or os.environ.get("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY", "").strip()
+        )
         if url and secret:
             from .cloud_store import CloudStore
 

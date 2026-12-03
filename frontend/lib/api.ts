@@ -1,4 +1,8 @@
-const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+/** Browser calls same-origin /backend/* (Next.js rewrite). Secrets stay on the FastAPI server. */
+const API_URL =
+  typeof window === "undefined"
+    ? (process.env.API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "")
+    : "/backend";
 
 export type Role = "admin" | "employee";
 

@@ -11,7 +11,7 @@ export default function Home() {
 
   useEffect(() => {
     if (loading) return;
-    router.replace(user ? homeFor(user.role) : "/login");
+    router.replace(user ? homeFor(user.role, user) : "/login");
   }, [user, loading, router]);
 
   return <FullPageLoading />;

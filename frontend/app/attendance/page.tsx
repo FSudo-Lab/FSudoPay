@@ -205,7 +205,7 @@ export default function AttendancePage() {
                   Break {formatClock(item.start)} · {item.end ? `Back at ${formatClock(item.end)}` : "now"}
                 </p>
               ))}
-              {punchError && <p className="mt-2 text-sm text-magenta">{punchError}</p>}
+              {punchError && <p className="mt-2 text-sm text-red-600">{punchError}</p>}
             </div>
           </div>
           <div className="ml-auto flex w-full flex-col gap-3 sm:w-64">
@@ -238,7 +238,7 @@ export default function AttendancePage() {
 
       {confirmOut && (
         <div
-          className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6"
+          className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6"
           onClick={() => punching === null && setConfirmOut(false)}
         >
           <div
@@ -254,7 +254,7 @@ export default function AttendancePage() {
             <p className="mt-2 text-sm text-muted">
               You worked {formatWorkedLength(punch?.time_in, punch?.time_out, punch?.breaks, now)} today. This ends your day, and you can&apos;t time in again today.
             </p>
-            {punchError && <p className="mt-2 text-sm text-magenta">{punchError}</p>}
+            {punchError && <p className="mt-2 text-sm text-red-600">{punchError}</p>}
             <div className="mt-6 flex justify-end gap-2">
               <Button variant="outline" disabled={punching !== null} onClick={() => setConfirmOut(false)}>
                 Cancel

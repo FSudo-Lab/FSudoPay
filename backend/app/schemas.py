@@ -16,8 +16,11 @@ class UserOut(BaseModel):
     employee_id: str | None = None
     position: str = ""
     location: str = ""
+    phone: str = ""
     photo: str = ""
     joined_at: str = ""
+    must_change_password: bool = False
+    must_complete_profile: bool = False
 
 
 class LoginResponse(BaseModel):
@@ -46,6 +49,7 @@ class EmployeeOut(BaseModel):
     time_out: str | None = None
     breaks: list[BreakSpan] = Field(default_factory=list)
     photo: str = ""
+    invite_sent: bool | None = None
 
 
 class PhotoUpdate(BaseModel):
@@ -57,10 +61,20 @@ class PasswordChange(BaseModel):
     new_password: str = Field(min_length=4, max_length=80)
 
 
+class OtpCode(BaseModel):
+    code: str = Field(min_length=4, max_length=8)
+
+
+class OtpPasswordReset(BaseModel):
+    code: str = Field(min_length=4, max_length=8)
+    new_password: str = Field(min_length=4, max_length=80)
+
+
 class ProfileUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     email: str = Field(min_length=3, max_length=120)
     location: str = Field(default="", max_length=160)
+    phone: str | None = Field(default=None, max_length=40)
 
 
 class TimePunch(BaseModel):

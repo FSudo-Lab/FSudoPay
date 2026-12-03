@@ -1,6 +1,7 @@
 "use client";
 
 import { Briefcase, CalendarDays, ChevronDown, Clock, Eye, EyeOff, LogIn, LogOut, Mail, MapPin, Pencil, Phone, Search, Shield, Trash2, UserPlus, UserRound, Wallet, X } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
@@ -25,7 +26,8 @@ function isGmailAddress(value: string): boolean {
 
 export default function ManageEmployees() {
   const { ready } = useRequireRole("admin");
-  const { user } = useAuth();
+  const { user, signOut } = useAuth();
+  const router = useRouter();
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [availableMonths, setAvailableMonths] = useState<string[]>([]);
   const [payroll, setPayroll] = useState<PayrollSummary | null>(null);
@@ -54,6 +56,9 @@ export default function ManageEmployees() {
     workDays: number[];
   } | null>(null);
   const [adding, setAdding] = useState(false);
+  const [added, setAdded] = useState<{ name: string; inviteSent: boolean } | null>(null);
+  const [addFail, setAddFail] = useState<{ title: string; detail: string; session?: boolean } | null>(null);
+  const [removed, setRemoved] = useState<string | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [profileId, setProfileId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -63,6 +68,24 @@ export default function ManageEmployees() {
     const timer = window.setTimeout(() => setNotice(null), 4000);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  useEffect(() => {
+    if (!added) return;
+    const timer = window.setTimeout(() => setAdded(null), 2800);
+    return () => window.clearTimeout(timer);
+  }, [added]);
+
+  useEffect(() => {
+    if (!addFail || addFail.session) return;
+    const timer = window.setTimeout(() => setAddFail(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [addFail]);
+
+  useEffect(() => {
+    if (!removed) return;
+    const timer = window.setTimeout(() => setRemoved(null), 2800);
+    return () => window.clearTimeout(timer);
+  }, [removed]);
 
   useEffect(() => {
     if (!profileId) return;
@@ -188,11 +211,23 @@ export default function ManageEmployees() {
       setFieldErrors({});
       setFormError(null);
       setError(null);
-      setNotice(`${created.name} was added. They can sign in with the email and password you entered.`);
+      setAdded({ name: created.name, inviteSent: Boolean(created.invite_sent) });
       notifyNotificationsChanged();
       setPendingAdd(null);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not add employee.");
+      const session = e instanceof ApiError && e.status === 401;
+      const taken = e instanceof ApiError && (e.status === 409 || /already used/i.test(e.message));
+      setAddFail({
+        title: session ? "Your session expired" : taken ? "This email is already existing" : "Could not add employee",
+        detail: session
+          ? "Sign in again, then add the employee."
+          : taken
+            ? pendingAdd.email
+            : e instanceof ApiError
+              ? e.message
+              : "Could not add employee.",
+        session,
+      });
       setPendingAdd(null);
     } finally {
       setAdding(false);
@@ -209,11 +244,20 @@ export default function ManageEmployees() {
       setEmployees((current) => current.filter((row) => row.id !== employee.id));
       if (profileId === employee.id) setProfileId(null);
       setError(null);
-      setNotice(`${employee.name} was removed.`);
+      setRemoved(employee.name);
       notifyNotificationsChanged();
       setPendingRemove(null);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not remove employee.");
+      const session = e instanceof ApiError && e.status === 401;
+      setAddFail({
+        title: session ? "Your session expired" : "Could not remove employee",
+        detail: session
+          ? "Sign in again, then try removing the employee."
+          : e instanceof ApiError
+            ? e.message
+            : "Could not remove employee.",
+        session,
+      });
     } finally {
       setBusyId(null);
     }
@@ -485,40 +529,90 @@ export default function ManageEmployees() {
         </div>
       )}
 
+      {addFail && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setAddFail(null)}>
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="add-fail-title"
+            className="w-full max-w-sm rounded-3xl border border-line bg-white px-8 py-10 text-center shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <AddedFail />
+            <p id="add-fail-title" className="mt-5 text-lg font-semibold text-heading">
+              {addFail.title}
+            </p>
+            <p className={`mt-2 text-sm ${addFail.session ? "text-muted" : "break-all font-medium text-heading"}`}>
+              {addFail.detail}
+            </p>
+            {addFail.session ? (
+              <Button
+                className="mt-6"
+                onClick={() => {
+                  setAddFail(null);
+                  signOut();
+                  router.replace("/login");
+                }}
+              >
+                Sign in
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      )}
+
+      {added && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setAdded(null)}>
+          <div
+            role="status"
+            aria-live="polite"
+            className="w-full max-w-sm rounded-3xl border border-line bg-white px-8 py-10 text-center shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <AddedCheck />
+            <p className="mt-5 text-lg font-semibold text-heading">Successfully added the employee</p>
+            <p className="mt-2 text-sm text-muted">
+              {added.inviteSent
+                ? `We emailed ${added.name} their login details. Ask them to change the password after they sign in.`
+                : `${added.name} was added, but the welcome email could not be sent.`}
+            </p>
+          </div>
+        </div>
+      )}
+
       {pendingAdd && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6" onClick={() => !adding && setPendingAdd(null)}>
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-navy/70 px-6 backdrop-blur-sm"
+          onClick={() => !adding && setPendingAdd(null)}
+        >
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="add-title"
-            className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl"
+            className="w-full max-w-md rounded-3xl border border-line bg-white p-7 text-center shadow-xl"
             onClick={(event) => event.stopPropagation()}
           >
-            <p id="add-title" className="text-lg font-semibold text-heading">Add this employee?</p>
-            <p className="mt-2 text-sm text-muted">Check the details before creating their login.</p>
-            <dl className="mt-4 space-y-3 text-sm">
-              <div>
-                <dt className="text-muted">Full name</dt>
-                <dd className="mt-0.5 font-medium text-heading">{pendingAdd.name}</dd>
-              </div>
-              <div>
-                <dt className="text-muted">Email</dt>
-                <dd className="mt-0.5 font-medium text-heading">{pendingAdd.email}</dd>
-              </div>
-              <div>
-                <dt className="text-muted">Position</dt>
-                <dd className="mt-0.5 font-medium text-heading">{pendingAdd.position}</dd>
-              </div>
-              <div>
-                <dt className="text-muted">Per day</dt>
-                <dd className="mt-0.5 font-medium text-heading">{formatPeso(pendingAdd.perDayFee)}</dd>
-              </div>
-              <div>
-                <dt className="text-muted">Work days</dt>
-                <dd className="mt-0.5 font-medium text-heading">{formatWorkWeek(pendingAdd.workDays)}</dd>
-              </div>
+            <p id="add-title" className="text-lg font-semibold text-heading">
+              Add this employee?
+            </p>
+            <p className="mt-2 text-sm text-muted">
+              We will email these details to them, including the password. Ask them to change it as soon as they log in.
+            </p>
+            <dl className="mt-5 overflow-hidden rounded-2xl border border-line bg-paper text-left text-sm">
+              {[
+                ["Full name", pendingAdd.name],
+                ["Email", pendingAdd.email],
+                ["Position", pendingAdd.position],
+                ["Per day", formatPeso(pendingAdd.perDayFee)],
+                ["Work days", formatWorkWeek(pendingAdd.workDays)],
+              ].map(([label, value]) => (
+                <div key={label} className="flex items-start justify-between gap-4 px-4 py-2.5">
+                  <dt className="shrink-0 text-muted">{label}</dt>
+                  <dd className="text-right font-medium text-heading">{value}</dd>
+                </div>
+              ))}
             </dl>
-            <div className="mt-6 flex justify-end gap-2">
+            <div className="mt-6 flex justify-center gap-2">
               <Button variant="outline" disabled={adding} onClick={() => setPendingAdd(null)}>
                 Cancel
               </Button>
@@ -530,13 +624,31 @@ export default function ManageEmployees() {
         </div>
       )}
 
+      {removed && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setRemoved(null)}>
+          <div
+            role="status"
+            aria-live="polite"
+            className="w-full max-w-sm rounded-3xl border border-line bg-white px-8 py-10 text-center shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <AddedCheck />
+            <p className="mt-5 text-lg font-semibold text-heading">Successfully removed the employee</p>
+            <p className="mt-2 text-sm text-muted">{removed} was taken off the employee list.</p>
+          </div>
+        </div>
+      )}
+
       {pendingRemove && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6" onClick={() => busyId === null && setPendingRemove(null)}>
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-navy/70 px-6 backdrop-blur-sm"
+          onClick={() => busyId === null && setPendingRemove(null)}
+        >
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="remove-title"
-            className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl"
+            className="w-full max-w-md rounded-3xl border border-line bg-white p-7 text-center shadow-xl"
             onClick={(event) => event.stopPropagation()}
           >
             <p id="remove-title" className="text-lg font-semibold text-heading">
@@ -545,7 +657,7 @@ export default function ManageEmployees() {
             <p className="mt-2 text-sm text-muted">
               {pendingRemove.name} will be taken off the employee list, and their login will stop working.
             </p>
-            <div className="mt-6 flex justify-end gap-2">
+            <div className="mt-6 flex justify-center gap-2">
               <Button variant="outline" disabled={busyId !== null} onClick={() => setPendingRemove(null)}>
                 Cancel
               </Button>
@@ -559,8 +671,8 @@ export default function ManageEmployees() {
                 {busyId ? "Removing…" : "Remove"}
               </button>
             </div>
+          </div>
         </div>
-      </div>
       )}
     </>
   );
@@ -1199,5 +1311,82 @@ function ChoiceSelect({
       </select>
       <ChevronDown className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-violet" aria-hidden />
     </span>
+  );
+}
+
+function AddedFail() {
+  return (
+    <>
+      <style>{`
+        @keyframes employee-fail-ring {
+          from { stroke-dashoffset: 201; }
+          to { stroke-dashoffset: 0; }
+        }
+        @keyframes employee-fail-mark {
+          from { stroke-dashoffset: 57; }
+          to { stroke-dashoffset: 0; }
+        }
+        .employee-fail-ring {
+          stroke-dasharray: 201;
+          stroke-dashoffset: 201;
+          animation: employee-fail-ring 0.55s ease forwards;
+        }
+        .employee-fail-mark {
+          stroke-dasharray: 57;
+          stroke-dashoffset: 57;
+          animation: employee-fail-mark 0.35s ease 0.4s forwards;
+        }
+      `}</style>
+      <svg viewBox="0 0 72 72" className="mx-auto size-20" aria-hidden>
+        <circle className="employee-fail-ring" cx="36" cy="36" r="32" fill="none" stroke="#dc2626" strokeWidth="3" />
+        <path
+          className="employee-fail-mark"
+          d="M26 26 46 46 M46 26 26 46"
+          fill="none"
+          stroke="#dc2626"
+          strokeWidth="3.5"
+          strokeLinecap="round"
+        />
+      </svg>
+    </>
+  );
+}
+
+function AddedCheck() {
+  return (
+    <>
+      <style>{`
+        @keyframes employee-add-ring {
+          from { stroke-dashoffset: 201; }
+          to { stroke-dashoffset: 0; }
+        }
+        @keyframes employee-add-check {
+          from { stroke-dashoffset: 48; }
+          to { stroke-dashoffset: 0; }
+        }
+        .employee-add-ring {
+          stroke-dasharray: 201;
+          stroke-dashoffset: 201;
+          animation: employee-add-ring 0.55s ease forwards;
+        }
+        .employee-add-check {
+          stroke-dasharray: 48;
+          stroke-dashoffset: 48;
+          animation: employee-add-check 0.35s ease 0.4s forwards;
+        }
+      `}</style>
+      <svg viewBox="0 0 72 72" className="mx-auto size-20" aria-hidden>
+        <circle className="employee-add-ring" cx="36" cy="36" r="32" fill="none" stroke="#059669" strokeWidth="3" />
+        <path
+          className="employee-add-check"
+          d="M22 37.5 32 47.5 51 27"
+          fill="none"
+          stroke="#059669"
+          strokeWidth="3.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </>
   );
 }

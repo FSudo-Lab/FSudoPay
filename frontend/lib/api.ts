@@ -10,8 +10,11 @@ export interface User {
   employee_id: string | null;
   position?: string;
   location?: string;
+  phone?: string;
   photo?: string;
   joined_at?: string;
+  must_change_password?: boolean;
+  must_complete_profile?: boolean;
 }
 
 export interface Settings {
@@ -99,6 +102,7 @@ export interface Employee {
   time_out?: string | null;
   breaks?: BreakSpan[];
   photo?: string;
+  invite_sent?: boolean | null;
 }
 
 export interface BreakSpan {
@@ -233,6 +237,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       /* non-JSON error body */
     }
+    if (res.status === 401 && /token/i.test(message)) {
+      message = "Your session expired. Sign in again, then try again.";
+    }
     throw new ApiError(res.status, message);
   }
   if (res.status === 204) return undefined as T;
@@ -244,9 +251,10 @@ export const api = {
     request<{ token: string; user: User }>("/auth/login", {
       method: "POST",
       body: JSON.stringify({ email, password }),
+      signal: AbortSignal.timeout(45000),
     }),
   me: () => request<User>("/auth/me"),
-  updateProfile: (body: { name: string; email: string; location: string }) =>
+  updateProfile: (body: { name: string; email: string; location: string; phone?: string }) =>
     request<User>("/auth/profile", { method: "PATCH", body: JSON.stringify(body) }),
   setPhoto: (photo: string) =>
     request<User>("/auth/photo", { method: "PATCH", body: JSON.stringify({ photo }) }),
@@ -254,6 +262,17 @@ export const api = {
     request<null>("/auth/password", {
       method: "POST",
       body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
+  sendPasswordOtp: () => request<{ sent: boolean; email: string }>("/auth/password/otp", { method: "POST" }),
+  verifyPasswordOtp: (code: string) =>
+    request<{ ok: boolean }>("/auth/password/otp/verify", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  resetPasswordWithOtp: (code: string, newPassword: string) =>
+    request<null>("/auth/password/otp/reset", {
+      method: "POST",
+      body: JSON.stringify({ code, new_password: newPassword }),
     }),
   months: () => request<string[]>("/months"),
   mySalary: (month?: string) => request<PayrollDetail>(`/me/salary${month ? `?month=${month}` : ""}`),

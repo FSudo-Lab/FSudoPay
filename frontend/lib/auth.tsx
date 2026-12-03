@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, ApiError, tokenStore, type Role, type User } from "./api";
 import { clearProfilePhotos } from "./profile-photo";
@@ -16,7 +16,13 @@ interface AuthState {
 
 const AuthContext = createContext<AuthState | null>(null);
 
-export function homeFor(role: Role): string {
+export function needsOnboarding(user: User | null | undefined): boolean {
+  if (!user || user.role !== "employee") return false;
+  return Boolean(user.must_change_password || user.must_complete_profile);
+}
+
+export function homeFor(role: Role, user?: User | null): string {
+  if (user && needsOnboarding(user)) return "/profile";
   return role === "admin" ? "/admin/dashboard" : "/dashboard";
 }
 
@@ -75,12 +81,14 @@ export function useAuth(): AuthState {
 export function useRequireRole(role: Role): { user: User | null; ready: boolean } {
   const { user, loading } = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
 
   useEffect(() => {
     if (loading) return;
     if (!user) router.replace("/login");
-    else if (user.role !== role) router.replace(homeFor(user.role));
-  }, [user, loading, role, router]);
+    else if (user.role !== role) router.replace(homeFor(user.role, user));
+    else if (needsOnboarding(user) && pathname !== "/profile") router.replace("/profile");
+  }, [user, loading, role, router, pathname]);
 
   return { user, ready: !loading && !!user && user.role === role };
 }

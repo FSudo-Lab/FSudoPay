@@ -59,7 +59,7 @@ export default function LoginPage() {
   const emailRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!loading && user) router.replace(homeFor(user.role));
+    if (!loading && user) router.replace(homeFor(user.role, user));
   }, [user, loading, router]);
 
   const activeDemo = (Object.keys(DEMOS) as (keyof typeof DEMOS)[]).find(
@@ -88,7 +88,7 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       const u = await signIn(email, password);
-      router.replace(homeFor(u.role));
+      router.replace(homeFor(u.role, u));
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
       setSubmitting(false);

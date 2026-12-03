@@ -107,7 +107,7 @@ export default function ProfilePage() {
                   Full name
                   <input className={fieldClass} value={name} onChange={(event) => setName(event.target.value)} required />
                 </label>
-                {formError && <p className="text-sm text-magenta">{formError}</p>}
+                {formError && <p className="text-sm text-red-600">{formError}</p>}
                 <div className="flex gap-3 pt-1">
                   <Button type="submit" disabled={saving}>
                     {saving ? "Saving…" : "Save"}

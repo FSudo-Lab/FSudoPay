@@ -52,6 +52,21 @@ def test_login_rejects_bad_password():
     assert res.status_code == 401
 
 
+def test_login_reports_when_database_is_unreachable():
+    from unittest.mock import patch
+
+    from app.cloud_store import CloudUnavailable
+
+    class FakeCloud:
+        def sign_in(self, email, password):
+            raise CloudUnavailable("Cannot reach the database. Check your network and try again.")
+
+    with patch.object(store, "_cloud", return_value=FakeCloud()):
+        res = client.post("/auth/login", json={"email": "admin@fsudopay.demo", "password": "demo1234"})
+    assert res.status_code == 503
+    assert "database" in res.json()["detail"].lower()
+
+
 def test_protected_routes_need_token():
     assert client.get("/payroll").status_code == 401
     assert client.get("/me/salary").status_code == 401
@@ -126,6 +141,60 @@ def test_mark_paid_and_summary_totals():
     assert summary["total_payroll"] == round(summary["total_paid"] + summary["total_unpaid"], 2)
     assert next(r for r in summary["rows"] if r["employee_id"] == "e-4")["paid"] is True
     client.patch(f"/payroll/e-4/{month}/paid", json={"paid": False}, headers=admin)
+
+
+def test_welcome_email_includes_hire_details():
+    from app.services.mail import welcome_html
+
+    html = welcome_html(
+        name="Paul Vergara",
+        email="vergarapaul343@gmail.com",
+        position="Frontend Developer",
+        password="tempPass1",
+        work_days=[0, 1, 2, 3, 4],
+        company_name="FSudoLab",
+        login_url="http://localhost:3000/login",
+    )
+    assert "Paul Vergara" in html
+    assert "Frontend Developer" in html
+    assert "Payroll by FSudoLab" not in html
+    assert "Per day" not in html
+    assert "₱1,200.00" not in html
+    assert "FSudo" in html and "Pay" in html
+    assert "cid:fsudopay-mark.png" in html
+    assert "data:image" not in html
+    assert "tempPass1" in html
+    assert "change your password as soon as you log in" in html
+    assert "http://localhost:3000/login" in html
+
+
+def test_add_employee_sends_welcome_email():
+    from unittest.mock import patch
+
+    admin = login("admin@fsudopay.demo")
+    with patch("app.routers.employees.mail.send_welcome", return_value=True) as send:
+        created = client.post(
+            "/employees",
+            json={
+                "name": "Mail Hire",
+                "position": "QA Engineer",
+                "per_day_fee": 950,
+                "email": "mail.hire@gmail.com",
+                "password": "tempPass1",
+                "work_days": [0, 1, 2, 3, 4],
+            },
+            headers=admin,
+        )
+    assert created.status_code == 201, created.text
+    assert created.json()["invite_sent"] is True
+    send.assert_called_once()
+    sent = send.call_args.kwargs
+    assert sent["email"] == "mail.hire@gmail.com"
+    assert sent["name"] == "Mail Hire"
+    assert sent["position"] == "QA Engineer"
+    assert sent["per_day_fee"] == 950
+    assert sent["password"] == "tempPass1"
+    client.delete(f"/employees/{created.json()['id']}", headers=admin)
 
 
 def test_add_and_remove_employee():
@@ -383,6 +452,90 @@ def test_profile_photo_and_password():
     assert client.post("/auth/login", json={"email": "photo.user@gmail.com", "password": "newpass1"}).status_code == 200
 
 
+def test_password_reset_with_otp():
+    from unittest.mock import patch
+
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Otp User",
+            "position": "QA Engineer",
+            "per_day_fee": 800,
+            "email": "otp.user@gmail.com",
+            "password": "demo1234",
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    headers = login("otp.user@gmail.com")
+    with patch("app.store.secrets.randbelow", return_value=123456):
+        sent = client.post("/auth/password/otp", headers=headers)
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["sent"] is True
+    bad = client.post("/auth/password/otp/verify", json={"code": "000000"}, headers=headers)
+    assert bad.status_code == 400
+    ok = client.post("/auth/password/otp/verify", json={"code": "123456"}, headers=headers)
+    assert ok.status_code == 200, ok.text
+    reset = client.post(
+        "/auth/password/otp/reset",
+        json={"code": "123456", "new_password": "freshpass"},
+        headers=headers,
+    )
+    assert reset.status_code == 204, reset.text
+    assert client.post("/auth/login", json={"email": "otp.user@gmail.com", "password": "demo1234"}).status_code == 401
+    fresh = client.post("/auth/login", json={"email": "otp.user@gmail.com", "password": "freshpass"})
+    assert fresh.status_code == 200
+    assert fresh.json()["user"]["must_change_password"] is False
+    assert fresh.json()["user"]["must_complete_profile"] is True
+
+
+def test_new_employee_must_finish_setup():
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Setup User",
+            "position": "QA Engineer",
+            "per_day_fee": 800,
+            "email": "setup.user@gmail.com",
+            "password": "demo1234",
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    signed = client.post("/auth/login", json={"email": "setup.user@gmail.com", "password": "demo1234"})
+    assert signed.status_code == 200
+    user = signed.json()["user"]
+    assert user["must_change_password"] is True
+    assert user["must_complete_profile"] is True
+    headers = {"Authorization": f"Bearer {signed.json()['token']}"}
+    blocked = client.patch(
+        "/auth/profile",
+        json={"name": "Setup User", "email": "setup.user@gmail.com", "location": ""},
+        headers=headers,
+    )
+    assert blocked.status_code == 422
+    client.post("/auth/password", json={"current_password": "demo1234", "new_password": "newpass1"}, headers=headers)
+    filled = client.patch(
+        "/auth/profile",
+        json={
+            "name": "Setup User",
+            "email": "setup.user@gmail.com",
+            "location": "Quezon City",
+            "phone": "09171234567",
+        },
+        headers=headers,
+    )
+    assert filled.status_code == 200, filled.text
+    assert filled.json()["must_change_password"] is False
+    assert filled.json()["must_complete_profile"] is False
+    assert filled.json()["phone"] == "09171234567"
+    demo = client.post("/auth/login", json={"email": "employee@fsudopay.demo", "password": "demo1234"})
+    assert demo.json()["user"]["must_change_password"] is False
+    assert demo.json()["user"]["must_complete_profile"] is False
+
+
 def test_employee_edits_name_email_and_address():
     admin = login("admin@fsudopay.demo")
     created = client.post(
@@ -423,7 +576,7 @@ def test_employee_edits_name_email_and_address():
     assert restored.status_code == 200, restored.text
     kept = client.patch(
         "/auth/profile",
-        json={"name": "Edited Name", "email": "edit.me@gmail.com", "location": "Quezon City"},
+        json={"name": "Edited Name", "email": "edit.me@gmail.com", "location": "Quezon City", "phone": "09170000000"},
         headers=headers,
     )
     assert kept.status_code == 200, kept.text
@@ -437,7 +590,7 @@ def test_employee_edits_name_email_and_address():
     assert row["location"] == "Quezon City"
     other = client.patch(
         "/auth/profile",
-        json={"name": "Edited Name", "email": "not-gmail@yahoo.com", "location": "Quezon City"},
+        json={"name": "Edited Name", "email": "not-gmail@yahoo.com", "location": "Quezon City", "phone": "09170000000"},
         headers=headers,
     )
     assert other.status_code == 422
@@ -457,13 +610,13 @@ def test_employee_edits_name_email_and_address():
     assert used.status_code == 201, used.text
     taken = client.patch(
         "/auth/profile",
-        json={"name": "Edited Name", "email": "already.used@gmail.com", "location": "Quezon City"},
+        json={"name": "Edited Name", "email": "already.used@gmail.com", "location": "Quezon City", "phone": "09170000000"},
         headers=headers,
     )
     assert taken.status_code == 409
     changed = client.patch(
         "/auth/profile",
-        json={"name": "Edited Name", "email": "edited.me@gmail.com", "location": "Quezon City"},
+        json={"name": "Edited Name", "email": "edited.me@gmail.com", "location": "Quezon City", "phone": "09170000000"},
         headers=headers,
     )
     assert changed.status_code == 200, changed.text

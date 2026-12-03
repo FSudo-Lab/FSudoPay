@@ -3,6 +3,7 @@ from datetime import date, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import auth, store
+from ..services import mail
 from ..schemas import (
     EmployeeCreate,
     EmployeeOut,
@@ -128,6 +129,15 @@ def create_employee(body: EmployeeCreate, _: dict = Depends(auth.require_admin))
     )
     if created is None:
         raise HTTPException(409, "That email is already used")
+    created["invite_sent"] = mail.send_welcome(
+        name=created["name"],
+        email=email,
+        position=created["position"],
+        per_day_fee=float(created["per_day_fee"]),
+        password=body.password,
+        work_days=list(created.get("work_days") or body.work_days),
+        company_name=str(store.get_settings().get("company_name") or "FSudoLab"),
+    )
     return created
 
 

@@ -386,7 +386,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <main className="w-full px-4 py-6 sm:px-6 sm:py-10">{children}</main>
         </div>
         {confirmSignOut && (
-          <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6" onClick={() => setConfirmSignOut(false)}>
+          <div className="fixed inset-0 z-[80] grid place-items-center bg-navy/70 backdrop-blur-sm px-6" onClick={() => setConfirmSignOut(false)}>
             <div
               role="dialog"
               aria-modal="true"
@@ -495,7 +495,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </div>
       {/* Sign-out confirm modal */}
       {confirmSignOut && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6" onClick={() => setConfirmSignOut(false)}>
+        <div className="fixed inset-0 z-[80] grid place-items-center bg-navy/70 backdrop-blur-sm px-6" onClick={() => setConfirmSignOut(false)}>
           <div
             role="dialog"
             aria-modal="true"

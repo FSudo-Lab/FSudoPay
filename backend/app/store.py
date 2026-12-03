@@ -344,18 +344,40 @@ def change_password(user: dict, current_password: str, new_password: str) -> str
 
 _otp_lock = threading.Lock()
 _otp_codes: dict[str, dict] = {}
-_OTP_TTL = 10 * 60
+_otp_sends: dict[str, list[float]] = {}
+OTP_TTL = 5 * 60
+_OTP_SEND_WINDOW = 60 * 60
+_OTP_MAX_SENDS = 3
+
+
+def otp_send_allowed(user_id: str) -> str | None:
+    now = time.time()
+    with _otp_lock:
+        stamps = [stamp for stamp in _otp_sends.get(user_id, []) if now - stamp < _OTP_SEND_WINDOW]
+        _otp_sends[user_id] = stamps
+        if len(stamps) >= _OTP_MAX_SENDS:
+            return "You can resend the code twice per hour. Try again later."
+    return None
 
 
 def issue_password_otp(user_id: str) -> str:
     code = f"{secrets.randbelow(1_000_000):06d}"
+    now = time.time()
     with _otp_lock:
         _otp_codes[user_id] = {
             "digest": hashlib.sha256(code.encode()).hexdigest(),
-            "exp": time.time() + _OTP_TTL,
+            "exp": now + OTP_TTL,
             "tries": 0,
         }
     return code
+
+
+def record_otp_send(user_id: str) -> None:
+    now = time.time()
+    with _otp_lock:
+        stamps = [stamp for stamp in _otp_sends.get(user_id, []) if now - stamp < _OTP_SEND_WINDOW]
+        stamps.append(now)
+        _otp_sends[user_id] = stamps
 
 
 def check_password_otp(user_id: str, code: str, *, consume: bool = False) -> str | None:
@@ -381,6 +403,99 @@ def check_password_otp(user_id: str, code: str, *, consume: bool = False) -> str
 def clear_password_otp(user_id: str) -> None:
     with _otp_lock:
         _otp_codes.pop(user_id, None)
+
+
+_reset_lock = threading.Lock()
+_reset_tokens: dict[str, dict] = {}
+_RESET_TTL = 60 * 60
+FORGOT_PASSWORD_MESSAGE = "If an account exists, an email has been sent."
+
+
+def _reset_redirect() -> str:
+    origin = os.environ.get("APP_URL", "").strip() or "http://localhost:3000"
+    return origin.rstrip("/") + "/reset-password"
+
+
+def _account_for_email(email: str) -> dict | None:
+    email = email.strip().lower()
+    if (cloud := _cloud()) is not None:
+        return cloud.find_auth_account(email)
+    return find_user_by_email(email)
+
+
+def request_password_reset(email: str) -> str | None:
+    """Send an OTP only when the account exists. None means the public flow can continue."""
+    email = email.strip().lower()
+    if not email or "@" not in email:
+        return None
+    user = _account_for_email(email)
+    if user is None:
+        return None
+    limited = otp_send_allowed(user["id"])
+    if limited:
+        return limited
+    from .services import mail
+
+    code = issue_password_otp(user["id"])
+    sent = mail.send_otp(name=str(user.get("name") or ""), email=str(user.get("email") or email), code=code)
+    if not sent:
+        clear_password_otp(user["id"])
+        return "Could not send the code. Check your email settings and try again."
+    record_otp_send(user["id"])
+    return None
+
+
+def send_otp_for_user(user: dict) -> str | None:
+    limited = otp_send_allowed(user["id"])
+    if limited:
+        return limited
+    from .services import mail
+
+    code = issue_password_otp(user["id"])
+    sent = mail.send_otp(name=str(user.get("name") or ""), email=str(user["email"]), code=code)
+    if not sent:
+        clear_password_otp(user["id"])
+        return "Could not send the code. Check your email settings and try again."
+    record_otp_send(user["id"])
+    return None
+
+
+def verify_forgot_otp(email: str, code: str) -> str | None:
+    user = _account_for_email(email)
+    if user is None:
+        return "That code is incorrect."
+    return check_password_otp(user["id"], code)
+
+
+def reset_forgot_otp(email: str, code: str, new_password: str) -> str | None:
+    user = _account_for_email(email)
+    if user is None:
+        return "That code is incorrect."
+    error = check_password_otp(user["id"], code, consume=True)
+    if error:
+        return error
+    return set_password(user, new_password)
+
+
+def complete_password_reset(*, new_password: str, access_token: str | None, token: str | None) -> str | None:
+    if (cloud := _cloud()) is not None:
+        if not (access_token or "").strip():
+            return "This reset link is invalid. Request a new one."
+        return cloud.reset_with_access_token(access_token.strip(), new_password)
+    raw = (token or "").strip()
+    if not raw:
+        return "This reset link is invalid. Request a new one."
+    with _reset_lock:
+        row = _reset_tokens.get(raw)
+        if row is None or row["exp"] < time.time():
+            _reset_tokens.pop(raw, None)
+            return "This reset link expired. Request a new one."
+        user_id = row["user_id"]
+        _reset_tokens.pop(raw, None)
+    user = find_user_by_id(user_id)
+    if user is None:
+        return "This reset link is invalid. Request a new one."
+    return set_password(user, new_password)
 
 
 def set_password(user: dict, new_password: str) -> str | None:

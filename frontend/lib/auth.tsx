@@ -12,6 +12,7 @@ interface AuthState {
   signIn: (email: string, password: string) => Promise<User>;
   signOut: () => void;
   updateUser: (user: User) => void;
+  replaceSession: (token: string, user: User) => void;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -63,10 +64,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const updateUser = useCallback((next: User) => setUser(next), []);
+  const replaceSession = useCallback((token: string, next: User) => {
+    tokenStore.set(token);
+    setUser(next);
+  }, []);
 
   const value = useMemo(
-    () => ({ user, loading, signIn, signOut, updateUser }),
-    [user, loading, signIn, signOut, updateUser],
+    () => ({ user, loading, signIn, signOut, updateUser, replaceSession }),
+    [user, loading, signIn, signOut, updateUser, replaceSession],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

@@ -272,3 +272,42 @@ export function ErrorNote({ message }: { message: string }) {
     </p>
   );
 }
+
+export function SuccessCheck() {
+  return (
+    <>
+      <style>{`
+        @keyframes success-ring {
+          from { stroke-dashoffset: 201; }
+          to { stroke-dashoffset: 0; }
+        }
+        @keyframes success-check {
+          from { stroke-dashoffset: 48; }
+          to { stroke-dashoffset: 0; }
+        }
+        .success-ring {
+          stroke-dasharray: 201;
+          stroke-dashoffset: 201;
+          animation: success-ring 0.55s ease forwards;
+        }
+        .success-check-mark {
+          stroke-dasharray: 48;
+          stroke-dashoffset: 48;
+          animation: success-check 0.35s ease 0.4s forwards;
+        }
+      `}</style>
+      <svg viewBox="0 0 72 72" className="mx-auto size-20" aria-hidden>
+        <circle className="success-ring" cx="36" cy="36" r="32" fill="none" stroke="#059669" strokeWidth="3" />
+        <path
+          className="success-check-mark"
+          d="M22 37.5 32 47.5 51 27"
+          fill="none"
+          stroke="#059669"
+          strokeWidth="3.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </>
+  );
+}

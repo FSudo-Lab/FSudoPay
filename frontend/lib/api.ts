@@ -257,24 +257,45 @@ export const api = {
       body: JSON.stringify({ email, password }),
       signal: AbortSignal.timeout(45000),
     }),
+  forgotPassword: (email: string) =>
+    request<{ message: string; expires_in: number }>("/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  forgotPasswordVerify: (email: string, code: string) =>
+    request<{ ok: boolean }>("/auth/forgot-password/verify", {
+      method: "POST",
+      body: JSON.stringify({ email, code }),
+    }),
+  forgotPasswordReset: (email: string, code: string, newPassword: string) =>
+    request<null>("/auth/forgot-password/reset", {
+      method: "POST",
+      body: JSON.stringify({ email, code, new_password: newPassword }),
+    }),
+  resetPassword: (body: { new_password: string; access_token?: string; token?: string }) =>
+    request<null>("/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   me: () => request<User>("/auth/me"),
   updateProfile: (body: { name: string; email: string; location: string; phone?: string }) =>
     request<User>("/auth/profile", { method: "PATCH", body: JSON.stringify(body) }),
   setPhoto: (photo: string) =>
     request<User>("/auth/photo", { method: "PATCH", body: JSON.stringify({ photo }) }),
   changePassword: (currentPassword: string, newPassword: string) =>
-    request<null>("/auth/password", {
+    request<{ token: string; user: User }>("/auth/password", {
       method: "POST",
       body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
     }),
-  sendPasswordOtp: () => request<{ sent: boolean; email: string }>("/auth/password/otp", { method: "POST" }),
+  sendPasswordOtp: () =>
+    request<{ sent: boolean; email: string; expires_in: number }>("/auth/password/otp", { method: "POST" }),
   verifyPasswordOtp: (code: string) =>
     request<{ ok: boolean }>("/auth/password/otp/verify", {
       method: "POST",
       body: JSON.stringify({ code }),
     }),
   resetPasswordWithOtp: (code: string, newPassword: string) =>
-    request<null>("/auth/password/otp/reset", {
+    request<{ token: string; user: User }>("/auth/password/otp/reset", {
       method: "POST",
       body: JSON.stringify({ code, new_password: newPassword }),
     }),

@@ -95,6 +95,16 @@ export default function ProfilePage() {
 
   const joined = joinedLabel(user?.joined_at);
 
+  useEffect(() => {
+    if (!user?.must_complete_profile || user.must_change_password) return;
+    setName(user.name ?? "");
+    setEmail(user.email ?? "");
+    setAddress(user.location ?? "");
+    setPhone(user.phone ?? "");
+    setFormError(null);
+    setEditing(true);
+  }, [user?.id, user?.must_complete_profile, user?.must_change_password, user?.name, user?.email, user?.location, user?.phone]);
+
   function startEdit() {
     setName(user?.name ?? "");
     setEmail(user?.email ?? "");

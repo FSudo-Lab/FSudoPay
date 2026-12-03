@@ -292,6 +292,54 @@ class CloudStore:
         self._set_metadata(user, must_change_password=False)
         return None
 
+    def auth_email_exists(self, email: str) -> bool:
+        return self.find_auth_account(email) is not None
+
+    def find_auth_account(self, email: str) -> dict | None:
+        email = email.strip().lower()
+        listed = self.secret.auth.admin.list_users()
+        users = listed if isinstance(listed, list) else getattr(listed, "users", []) or []
+        for row in users:
+            if (row.email or "").lower() != email:
+                continue
+            meta = getattr(row, "user_metadata", None) or {}
+            if not isinstance(meta, dict):
+                meta = {}
+            return self._account(row.id, row.email or email, meta)
+        return None
+
+    def send_password_reset(self, email: str, redirect_to: str) -> bool:
+        try:
+            self.auth_client.auth.reset_password_for_email(email, options={"redirect_to": redirect_to})
+        except TypeError:
+            try:
+                self.auth_client.auth.reset_password_for_email(email, {"redirect_to": redirect_to})
+            except Exception:
+                return False
+        except Exception:
+            return False
+        return True
+
+    def reset_with_access_token(self, access_token: str, new_password: str) -> str | None:
+        try:
+            result = self.secret.auth.get_user(access_token)
+        except Exception:
+            return "This reset link expired. Request a new one."
+        auth_user = getattr(result, "user", None) or result
+        user_id = getattr(auth_user, "id", None)
+        if not user_id:
+            return "This reset link is invalid. Request a new one."
+        try:
+            self.secret.auth.admin.update_user_by_id(user_id, {"password": new_password})
+        except Exception:
+            return "Could not update the password."
+        meta = getattr(auth_user, "user_metadata", None) or {}
+        if not isinstance(meta, dict):
+            meta = {}
+        email = str(getattr(auth_user, "email", "") or "")
+        account = self._account(user_id, email, meta)
+        return self.set_password(account, new_password)
+
     def _accounts_by_employee(self) -> dict[str, dict]:
         return {key: dict(value) for key, value in self._once("emails", 60, self._load_accounts).items()}
 

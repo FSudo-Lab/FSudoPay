@@ -423,7 +423,12 @@ export default function EmployeeRequests() {
                 </thead>
                 <tbody>
                   {visible.map((row) => (
-                    <tr key={row.id} className="border-b border-line/70 last:border-0">
+                    <tr
+                      key={row.id}
+                      className={`border-b border-line/70 last:border-0 ${
+                        row.status === "pending" ? "bg-violet/10" : ""
+                      }`}
+                    >
                       <td className="px-6 py-4 font-semibold text-heading">{row.name}</td>
                       <td className="px-4 py-4 text-heading">{labelFor(row.type)}</td>
                       <td className="px-4 py-4 text-heading">
@@ -576,7 +581,7 @@ export default function EmployeeRequests() {
       )}
 
       {otDialog && otDate && otTargets.length > 0 && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-4">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-4">
           <div role="dialog" aria-modal="true" aria-labelledby="confirm-overtime-title" className="w-full max-w-lg rounded-2xl border border-line bg-white p-6 shadow-xl">
             <h3 id="confirm-overtime-title" className="text-center text-lg font-semibold text-heading">
               {otDialog === "duplicate" ? "Request already sent" : "Send this request?"}
@@ -626,7 +631,7 @@ export default function EmployeeRequests() {
       )}
 
       {otSending && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6">
           <div role="dialog" aria-modal="true" aria-labelledby="sending-title" aria-busy="true" className="w-full max-w-sm rounded-2xl border border-line bg-white px-8 py-10 text-center shadow-xl">
             <Loader2 className="mx-auto size-10 animate-spin text-violet" aria-hidden />
             <p id="sending-title" className="mt-4 text-lg font-semibold text-heading">Sending request</p>
@@ -635,7 +640,7 @@ export default function EmployeeRequests() {
       )}
 
       {otSent && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6">
           <div role="dialog" aria-modal="true" aria-labelledby="sent-title" className="w-full max-w-sm rounded-2xl border border-line bg-white px-8 py-10 text-center shadow-xl">
             <ApprovedCheck />
             <p id="sent-title" className="mt-4 text-lg font-semibold text-heading">Request sent</p>
@@ -681,7 +686,7 @@ export default function EmployeeRequests() {
       )}
 
       {confirmingApprove && selected && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-4" onClick={() => !savingDecision && setConfirmingApprove(false)}>
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-4" onClick={() => !savingDecision && setConfirmingApprove(false)}>
           <div
             role="dialog"
             aria-modal="true"
@@ -700,7 +705,7 @@ export default function EmployeeRequests() {
       )}
 
       {savingDecision && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6">
           <div role="dialog" aria-modal="true" aria-labelledby="deciding-title" aria-busy="true" className="w-full max-w-sm rounded-2xl border border-line bg-white px-8 py-10 text-center shadow-xl">
             <Loader2 className="mx-auto size-10 animate-spin text-violet" aria-hidden />
             <p id="deciding-title" className="mt-4 text-lg font-semibold text-heading">
@@ -711,7 +716,7 @@ export default function EmployeeRequests() {
       )}
 
       {decisionResult && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-4">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-4">
           <div role="dialog" aria-modal="true" aria-labelledby="decision-title" className="w-full max-w-sm rounded-2xl border border-line bg-white px-8 py-10 text-center shadow-xl">
             {decisionResult.status === "approved" ? <ApprovedCheck /> : <RejectedMark />}
             <p id="decision-title" className="mt-4 text-lg font-semibold text-heading">
@@ -722,7 +727,7 @@ export default function EmployeeRequests() {
       )}
 
       {selected && (
-        <div className="fixed inset-y-0 right-0 left-0 z-40 grid place-items-center bg-navy/40 px-4 py-8 lg:left-64" onClick={closeDetails}>
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 px-4 py-8 backdrop-blur-sm" onClick={closeDetails}>
           <div
             role="dialog"
             aria-modal="true"

@@ -4,7 +4,7 @@ import { ChevronDown, Loader2, Paperclip, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { Button, Card, ErrorNote, PageBanner } from "@/components/ui";
-import { api, ApiError, type EmployeeRequestRecord, type HrOvertimeRecord, type RequestHours } from "@/lib/api";
+import { api, ApiError, notifyNotificationsChanged, type EmployeeRequestRecord, type HrOvertimeRecord, type RequestHours } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatDateTime, formatTimeOfDay } from "@/lib/format";
 
@@ -192,6 +192,7 @@ export default function RequestsPage() {
       const wait = 700 - (Date.now() - started);
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       setHrRequests((current) => current.map((row) => (row.id === updated.id ? updated : row)));
+      notifyNotificationsChanged();
       setSavingHr(null);
       setHrResult(status);
       window.setTimeout(() => {
@@ -264,6 +265,7 @@ export default function RequestsPage() {
       const wait = 700 - (Date.now() - started);
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       setRequests((current) => [fromRecord(created), ...current]);
+      notifyNotificationsChanged();
       setDateFrom("");
       setDateTo("");
       setDayTimes({});
@@ -474,7 +476,12 @@ export default function RequestsPage() {
                   </thead>
                   <tbody>
                     {requests.map((req) => (
-                      <tr key={req.id} className="border-b border-line/70 last:border-0">
+                      <tr
+                        key={req.id}
+                        className={`border-b border-line/70 last:border-0 ${
+                          req.status === "pending" ? "bg-violet/10" : ""
+                        }`}
+                      >
                         <td className="px-6 py-4 font-semibold text-heading">{TYPE_LABEL[req.type]}</td>
                         <td className="px-4 py-4 text-heading">{formatRequestSpan(req)}</td>
                         <td className="px-4 py-4">
@@ -519,7 +526,12 @@ export default function RequestsPage() {
                 </thead>
                 <tbody>
                   {hrRequests.map((row) => (
-                    <tr key={row.id} className="border-b border-line/70 last:border-0">
+                    <tr
+                      key={row.id}
+                      className={`border-b border-line/70 last:border-0 ${
+                        row.status === "pending" ? "bg-violet/10" : ""
+                      }`}
+                    >
                       <td className="px-6 py-4 font-semibold text-heading">Overtime</td>
                       <td className="px-4 py-4 text-heading">{formatRequestDay(row.work_date)}</td>
                       <td className="px-4 py-4 text-heading">{row.day_length === "half" ? "Half day" : "Whole day"}</td>
@@ -540,7 +552,7 @@ export default function RequestsPage() {
         </Card>
       )}
       {pending && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-4" onClick={() => setPending(null)}>
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-4" onClick={() => setPending(null)}>
           <div
             role="dialog"
             aria-modal="true"
@@ -578,7 +590,7 @@ export default function RequestsPage() {
         </div>
       )}
       {saving && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6">
           <div
             role="dialog"
             aria-modal="true"
@@ -713,7 +725,7 @@ export default function RequestsPage() {
       )}
 
       {confirmingAccept && selectedHr && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-4" onClick={() => !savingHr && setConfirmingAccept(false)}>
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-4" onClick={() => !savingHr && setConfirmingAccept(false)}>
           <div
             role="dialog"
             aria-modal="true"
@@ -732,7 +744,7 @@ export default function RequestsPage() {
       )}
 
       {savingHr && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6">
           <div role="dialog" aria-modal="true" aria-labelledby="hr-saving-title" aria-busy="true" className="w-full max-w-sm rounded-2xl border border-line bg-white px-8 py-10 text-center shadow-xl">
             <Loader2 className="mx-auto size-10 animate-spin text-violet" aria-hidden />
             <p id="hr-saving-title" className="mt-4 text-lg font-semibold text-heading">
@@ -743,7 +755,7 @@ export default function RequestsPage() {
       )}
 
       {hrResult && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6">
           <div role="dialog" aria-modal="true" aria-labelledby="hr-result-title" className="w-full max-w-sm rounded-2xl border border-line bg-white px-8 py-10 text-center shadow-xl">
             {hrResult === "accepted" ? <SentCheck /> : <RejectedMark />}
             <p id="hr-result-title" className="mt-4 text-lg font-semibold text-heading">
@@ -754,7 +766,7 @@ export default function RequestsPage() {
       )}
 
       {sent && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6">
           <div role="dialog" aria-modal="true" aria-labelledby="sent-title" className="w-full max-w-sm rounded-2xl border border-line bg-white px-8 py-10 text-center shadow-xl">
             <SentCheck />
             <p id="sent-title" className="mt-4 text-lg font-semibold text-heading">Successfully sent</p>

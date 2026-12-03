@@ -155,7 +155,7 @@ export default function LeaveManagement() {
       </div>
 
       {selected && (
-        <div className="fixed inset-y-0 right-0 left-0 z-40 grid place-items-center bg-navy/40 px-4 py-8 lg:left-64" onClick={closeDetails}>
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 px-4 py-8 backdrop-blur-sm" onClick={closeDetails}>
           <div
             role="dialog"
             aria-modal="true"

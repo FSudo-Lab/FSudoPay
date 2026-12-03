@@ -8,9 +8,12 @@ these functions and keep the signatures.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import secrets
 import threading
+import time
 from copy import deepcopy
 from datetime import date, datetime
 from pathlib import Path
@@ -186,8 +189,11 @@ def _apply(doc: dict) -> None:
             row = deepcopy(user)
             row["position"] = str(row.get("position") or "").strip()
             row["location"] = str(row.get("location") or "").strip()
+            row["phone"] = str(row.get("phone") or "").strip()
             row["photo"] = str(row.get("photo") or "")
             row["created_at"] = str(row.get("created_at") or "")
+            row["must_change_password"] = bool(row.get("must_change_password"))
+            row["must_complete_profile"] = bool(row.get("must_complete_profile"))
             users.append(row)
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError(f"Invalid database file: {data_path()}") from exc
@@ -276,10 +282,10 @@ def joined_at(employee_id: str | None) -> str:
         return str(employee.get("created_at") or "") if employee else ""
 
 
-def update_profile(user: dict, *, name: str, email: str, location: str) -> dict | str | None:
+def update_profile(user: dict, *, name: str, email: str, location: str, phone: str | None = None) -> dict | str | None:
     """The updated account, an error message, or None when the account is missing."""
     if (cloud := _cloud()) is not None:
-        return cloud.update_profile(user, name=name, email=email, location=location)
+        return cloud.update_profile(user, name=name, email=email, location=location, phone=phone)
     email = email.strip().lower()
     name = name.strip()
     location = location.strip()
@@ -292,6 +298,10 @@ def update_profile(user: dict, *, name: str, email: str, location: str) -> dict 
         stored["email"] = email
         stored["name"] = name
         stored["location"] = location
+        if phone is not None:
+            stored["phone"] = phone.strip()
+        if stored.get("location") and stored.get("phone"):
+            stored["must_complete_profile"] = False
         employee_id = stored.get("employee_id")
         employee = _state["employees"].get(employee_id) if employee_id else None
         if employee is not None:
@@ -324,6 +334,61 @@ def change_password(user: dict, current_password: str, new_password: str) -> str
         if stored.get("password") != current_password:
             return "Current password is incorrect"
         stored["password"] = new_password
+        stored["must_change_password"] = False
+        _save()
+        return None
+
+
+_otp_lock = threading.Lock()
+_otp_codes: dict[str, dict] = {}
+_OTP_TTL = 10 * 60
+
+
+def issue_password_otp(user_id: str) -> str:
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    with _otp_lock:
+        _otp_codes[user_id] = {
+            "digest": hashlib.sha256(code.encode()).hexdigest(),
+            "exp": time.time() + _OTP_TTL,
+            "tries": 0,
+        }
+    return code
+
+
+def check_password_otp(user_id: str, code: str, *, consume: bool = False) -> str | None:
+    code = "".join(ch for ch in code if ch.isdigit())
+    with _otp_lock:
+        row = _otp_codes.get(user_id)
+        if row is None:
+            return "Send a new code first."
+        if row["exp"] < time.time():
+            _otp_codes.pop(user_id, None)
+            return "That code expired. Send a new one."
+        if row["tries"] >= 5:
+            _otp_codes.pop(user_id, None)
+            return "Too many tries. Send a new code."
+        if hashlib.sha256(code.encode()).hexdigest() != row["digest"]:
+            row["tries"] += 1
+            return "That code is incorrect."
+        if consume:
+            _otp_codes.pop(user_id, None)
+    return None
+
+
+def clear_password_otp(user_id: str) -> None:
+    with _otp_lock:
+        _otp_codes.pop(user_id, None)
+
+
+def set_password(user: dict, new_password: str) -> str | None:
+    if (cloud := _cloud()) is not None:
+        return cloud.set_password(user, new_password)
+    with _lock:
+        stored = next((row for row in _state["users"] if row["id"] == user["id"]), None)
+        if stored is None:
+            return "Account not found"
+        stored["password"] = new_password
+        stored["must_change_password"] = False
         _save()
         return None
 
@@ -473,6 +538,9 @@ def add_employee(
                 "employee_id": employee_id,
                 "position": position.strip(),
                 "location": "",
+                "phone": "",
+                "must_change_password": True,
+                "must_complete_profile": True,
             }
         )
         _save()

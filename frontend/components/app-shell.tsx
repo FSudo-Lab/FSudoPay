@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { needsOnboarding, useAuth } from "@/lib/auth";
 import { unreadSessionRequests } from "@/lib/session-requests";
 import { Logo } from "./logo";
 import { Button } from "./ui";
@@ -34,11 +34,25 @@ const EMPLOYEE_LINKS = [
   { href: "/profile", label: "Profile", icon: User },
 ];
 
+function countLabel(count: number) {
+  return count > 99 ? "99+" : String(count);
+}
+
+function NavBadge({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return (
+    <span className="absolute -top-1.5 -right-1.5 grid min-w-5 place-items-center rounded-full bg-red-600 px-1 text-[10px] leading-5 font-bold text-white">
+      {countLabel(count)}
+    </span>
+  );
+}
+
 function AdminMenu({
   pathname,
   name,
   photo,
   unread,
+  pendingRequests,
   onIntent,
   onNavigate,
   onSignOut,
@@ -47,6 +61,7 @@ function AdminMenu({
   name?: string;
   photo: string | null;
   unread: number;
+  pendingRequests: number;
   onIntent: (href: string) => void;
   onNavigate: (href: string) => void;
   onSignOut: () => void;
@@ -80,11 +95,8 @@ function AdminMenu({
                 className={`relative grid size-8 place-items-center rounded-xl ${active ? "bg-violet text-white" : "bg-white/10 text-white"}`}
               >
                 <Icon className="size-4" />
-                {link.href === "/admin/notifications" && unread > 0 && (
-                  <span className="absolute -top-1.5 -right-1.5 grid min-w-5 place-items-center rounded-full bg-red-600 px-1 text-[10px] leading-5 font-bold text-white">
-                    {unread > 9 ? "9+" : unread}
-                  </span>
-                )}
+                {link.href === "/admin/notifications" && <NavBadge count={unread} />}
+                {link.href === "/admin/requests" && <NavBadge count={pendingRequests} />}
               </span>
               <span className="flex-1">{link.label}</span>
             </Link>
@@ -124,15 +136,19 @@ function EmployeeMenu({
   name,
   role,
   photo,
+  pendingFromHr,
   onNavigate,
   onSignOut,
+  lockSetup,
 }: {
   pathname: string;
   name?: string;
   role?: string;
   photo?: string;
+  pendingFromHr: number;
   onNavigate: () => void;
   onSignOut: () => void;
+  lockSetup?: boolean;
 }) {
   return (
     <div className="flex flex-1 flex-col">
@@ -144,15 +160,19 @@ function EmployeeMenu({
           return (
             <Link
               key={link.href}
-              href={link.href}
+              href={lockSetup && link.href !== "/profile" ? "/profile" : link.href}
               aria-current={active ? "page" : undefined}
-              onClick={onNavigate}
+              onClick={(event) => {
+                if (lockSetup && link.href !== "/profile") event.preventDefault();
+                onNavigate();
+              }}
               className={`inline-flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium transition ${
                 active ? "bg-white text-navy shadow-lg shadow-black/10" : "text-white/75 hover:bg-white/10 hover:text-white"
-              }`}
+              } ${lockSetup && link.href !== "/profile" ? "pointer-events-none opacity-40" : ""}`}
             >
-              <span className={`grid size-8 place-items-center rounded-xl ${active ? "bg-violet text-white" : "bg-white/10 text-white"}`}>
+              <span className={`relative grid size-8 place-items-center rounded-xl ${active ? "bg-violet text-white" : "bg-white/10 text-white"}`}>
                 <Icon className="size-4" />
+                {link.href === "/requests" && <NavBadge count={pendingFromHr} />}
               </span>
               <span className="flex-1">{link.label}</span>
             </Link>
@@ -196,19 +216,40 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [pendingPath, setPendingPath] = useState<string | null>(null);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [unread, setUnread] = useState(0);
+  const [pendingRequests, setPendingRequests] = useState(0);
+  const [pendingFromHr, setPendingFromHr] = useState(0);
   const photo = user?.photo || null;
+  const lockSetup = needsOnboarding(user);
 
   useEffect(() => {
-    if (!isAdmin) return;
     let ignore = false;
     function load() {
+      if (isAdmin) {
+        api
+          .notifications()
+          .then((rows) => {
+            if (!ignore) setUnread(rows.filter((row) => !row.read).length + unreadSessionRequests());
+          })
+          .catch(() => {
+            if (!ignore) setUnread(unreadSessionRequests());
+          });
+        api
+          .requests()
+          .then((rows) => {
+            if (!ignore) setPendingRequests(rows.filter((row) => row.status === "pending").length);
+          })
+          .catch(() => {
+            if (!ignore) setPendingRequests(0);
+          });
+        return;
+      }
       api
-        .notifications()
+        .myHrOvertime()
         .then((rows) => {
-          if (!ignore) setUnread(rows.filter((row) => !row.read).length + unreadSessionRequests());
+          if (!ignore) setPendingFromHr(rows.filter((row) => row.status === "pending").length);
         })
         .catch(() => {
-          if (!ignore) setUnread(unreadSessionRequests());
+          if (!ignore) setPendingFromHr(0);
         });
     }
     load();
@@ -314,6 +355,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             name={user?.name}
             photo={photo}
             unread={unread}
+            pendingRequests={pendingRequests}
             onIntent={beginNavigate}
             onNavigate={(href) => {
               setPendingPath(href);
@@ -334,6 +376,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             name={user?.name}
             photo={photo}
             unread={unread}
+            pendingRequests={pendingRequests}
             onIntent={beginNavigate}
             onNavigate={setPendingPath}
             onSignOut={askSignOut}
@@ -343,7 +386,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <main className="w-full px-4 py-6 sm:px-6 sm:py-10">{children}</main>
         </div>
         {confirmSignOut && (
-          <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6" onClick={() => setConfirmSignOut(false)}>
+          <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6" onClick={() => setConfirmSignOut(false)}>
             <div
               role="dialog"
               aria-modal="true"
@@ -380,7 +423,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           >
             <Menu className="size-5" />
           </button>
-          <Link href="/dashboard" aria-label="FSudoPay" className="justify-self-center" onClick={() => setMenuOpen(false)}>
+          <Link href={lockSetup ? "/profile" : "/dashboard"} aria-label="FSudoPay" className="justify-self-center" onClick={() => setMenuOpen(false)}>
             <Logo light />
           </Link>
         </div>
@@ -404,7 +447,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           }`}
         >
           <div className="flex items-center justify-between px-4 py-3">
-            <Link href="/dashboard" aria-label="FSudoPay" onClick={() => setMenuOpen(false)}>
+            <Link href={lockSetup ? "/profile" : "/dashboard"} aria-label="FSudoPay" onClick={() => setMenuOpen(false)}>
               <Logo light />
             </Link>
             <button
@@ -421,15 +464,17 @@ export function AppShell({ children }: { children: ReactNode }) {
             name={user?.name}
             role={user?.role}
             photo={photo ?? undefined}
+            pendingFromHr={pendingFromHr}
             onNavigate={() => setMenuOpen(false)}
             onSignOut={askSignOut}
+            lockSetup={lockSetup}
           />
         </div>
       </div>
       {/* Desktop sidebar */}
       <aside className="sticky top-0 z-20 hidden h-screen w-64 shrink-0 flex-col bg-navy text-white lg:flex">
         <div className="px-5 py-5">
-          <Link href="/dashboard" aria-label="FSudoPay">
+          <Link href={lockSetup ? "/profile" : "/dashboard"} aria-label="FSudoPay">
             <Logo light />
           </Link>
         </div>
@@ -438,8 +483,10 @@ export function AppShell({ children }: { children: ReactNode }) {
           name={user?.name}
           role={user?.role}
           photo={photo ?? undefined}
+          pendingFromHr={pendingFromHr}
           onNavigate={() => undefined}
           onSignOut={askSignOut}
+          lockSetup={lockSetup}
         />
       </aside>
       {/* Content */}
@@ -448,7 +495,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </div>
       {/* Sign-out confirm modal */}
       {confirmSignOut && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6" onClick={() => setConfirmSignOut(false)}>
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6" onClick={() => setConfirmSignOut(false)}>
           <div
             role="dialog"
             aria-modal="true"

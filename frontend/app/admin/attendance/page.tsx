@@ -164,7 +164,7 @@ export default function HrAttendancePage() {
             <p className="mt-2 text-sm text-muted">
               Time in {formatClock(punch?.time_in)} · Time out {formatClock(punch?.time_out)}
             </p>
-            {punchError && <p className="mt-2 text-sm text-magenta">{punchError}</p>}
+            {punchError && <p className="mt-2 text-sm text-red-600">{punchError}</p>}
           </div>
           <div className="ml-auto flex w-full flex-col gap-3 sm:w-64">
             <Button
@@ -191,7 +191,7 @@ export default function HrAttendancePage() {
       </Card>
 
       {confirmOut && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6" onClick={() => punching === null && setConfirmOut(false)}>
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6" onClick={() => punching === null && setConfirmOut(false)}>
           <div
             role="dialog"
             aria-modal="true"

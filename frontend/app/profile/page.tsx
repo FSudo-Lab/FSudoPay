@@ -1,12 +1,13 @@
 "use client";
 
-import { Building2, Mail, MapPin, Shield, User } from "lucide-react";
+import { Building2, Mail, MapPin, Phone, Shield, User } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
+import { OnboardingCoach } from "@/components/onboarding-coach";
 import { ChangePassword, PhotoAvatar } from "@/components/profile-account";
 import { Button, Card, ErrorNote, PageBanner, StatCard } from "@/components/ui";
 import { api, ApiError, type PayrollDetail } from "@/lib/api";
-import { useAuth, useRequireRole } from "@/lib/auth";
+import { useAuth, needsOnboarding, useRequireRole } from "@/lib/auth";
 import { formatPeso } from "@/lib/format";
 
 function InfoRow({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
@@ -55,8 +56,10 @@ export default function ProfilePage() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [address, setAddress] = useState("");
+  const [phone, setPhone] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const setup = needsOnboarding(user);
 
   useEffect(() => {
     if (!ready) return;
@@ -96,6 +99,7 @@ export default function ProfilePage() {
     setName(user?.name ?? "");
     setEmail(user?.email ?? "");
     setAddress(user?.location ?? "");
+    setPhone(user?.phone ?? "");
     setFormError(null);
     setEditing(true);
   }
@@ -105,7 +109,18 @@ export default function ProfilePage() {
     setSaving(true);
     setFormError(null);
     try {
-      updateUser(await api.updateProfile({ name: name.trim(), email: email.trim(), location: address.trim() }));
+      if (user?.must_complete_profile && (!address.trim() || !phone.trim())) {
+        setFormError("Add your home address and contact number.");
+        return;
+      }
+      updateUser(
+        await api.updateProfile({
+          name: name.trim(),
+          email: email.trim(),
+          location: address.trim(),
+          phone: phone.trim(),
+        }),
+      );
       setEditing(false);
     } catch (e) {
       setFormError(e instanceof ApiError ? e.message : "Could not save the profile.");
@@ -140,7 +155,13 @@ export default function ProfilePage() {
             )}
             {joined && <p className="mt-4 text-xs text-muted">Joined {joined}</p>}
             {!editing && (
-              <Button type="button" className="mt-4" onClick={startEdit}>
+              <Button
+                type="button"
+                data-onboard={user?.must_change_password ? undefined : "edit-profile"}
+                className={`mt-4 ${user?.must_change_password ? "pointer-events-none opacity-40" : "relative z-[56]"}`}
+                disabled={Boolean(user?.must_change_password)}
+                onClick={startEdit}
+              >
                 Edit profile
               </Button>
             )}
@@ -176,6 +197,10 @@ export default function ProfilePage() {
 
         {/* Details */}
         <div className="space-y-6">
+          <div
+            data-onboard={editing ? "profile-form" : undefined}
+            className={editing ? "relative z-[56] scroll-mt-40" : undefined}
+          >
           <Card>
             <h3 className="mb-2 text-xl font-semibold text-heading">Account Details</h3>
             {editing ? (
@@ -196,16 +221,22 @@ export default function ProfilePage() {
                 </label>
                 <label className="block text-sm font-medium text-heading">
                   Address
-                  <input className={fieldClass} value={address} onChange={(event) => setAddress(event.target.value)} />
+                  <input className={fieldClass} value={address} onChange={(event) => setAddress(event.target.value)} required={Boolean(user?.must_complete_profile)} />
                 </label>
-                {formError && <p className="text-sm text-magenta">{formError}</p>}
+                <label className="block text-sm font-medium text-heading">
+                  Contact number
+                  <input className={fieldClass} value={phone} onChange={(event) => setPhone(event.target.value)} required={Boolean(user?.must_complete_profile)} />
+                </label>
+                {formError && <p className="text-sm text-red-600">{formError}</p>}
                 <div className="flex gap-3 pt-1">
                   <Button type="submit" disabled={saving}>
                     {saving ? "Saving…" : "Save"}
                   </Button>
-                  <Button type="button" variant="outline" disabled={saving} onClick={() => setEditing(false)}>
-                    Cancel
-                  </Button>
+                  {!user?.must_complete_profile && (
+                    <Button type="button" variant="outline" disabled={saving} onClick={() => setEditing(false)}>
+                      Cancel
+                    </Button>
+                  )}
                 </div>
               </form>
             ) : (
@@ -219,9 +250,11 @@ export default function ProfilePage() {
                 />
                 <InfoRow icon={<Building2 className="size-4" />} label="Position" value={user?.position ?? "—"} />
                 <InfoRow icon={<MapPin className="size-4" />} label="Address" value={user?.location ?? "—"} />
+                <InfoRow icon={<Phone className="size-4" />} label="Contact number" value={user?.phone ?? "—"} />
               </div>
             )}
           </Card>
+          </div>
 
           <ChangePassword />
 
@@ -277,6 +310,7 @@ export default function ProfilePage() {
           )}
         </div>
       </div>
+      {setup && <OnboardingCoach step={user?.must_change_password ? "password" : "profile"} />}
     </AppShell>
   );
 }

@@ -14,6 +14,27 @@ from datetime import date, datetime
 
 from supabase import Client, create_client
 
+_TRANSIENT = {
+    "ReadError",
+    "ConnectError",
+    "ConnectTimeout",
+    "ReadTimeout",
+    "TimeoutException",
+    "RemoteProtocolError",
+    "WriteError",
+    "PoolTimeout",
+}
+
+
+class CloudUnavailable(Exception):
+    """Supabase did not answer. Windows often surfaces this as WinError 10060."""
+
+
+def _transient(exc: BaseException) -> bool:
+    name = type(exc).__name__
+    text = str(exc)
+    return name in _TRANSIENT or "10060" in text or "10035" in text or "timed out" in text.lower()
+
 
 def _clean_breaks(raw) -> list[dict]:
     if isinstance(raw, str):
@@ -83,15 +104,14 @@ class CloudStore:
             event.set()
 
     def _run(self, build):
-        """Run a Supabase write, and try once more if Windows drops the reply."""
+        """Run a Supabase call, and retry if Windows or Cloudflare drops the TCP handshake."""
         last = None
-        for _ in range(2):
+        for _ in range(3):
             try:
                 return build().execute()
             except Exception as exc:
                 last = exc
-                transient = type(exc).__name__ in {"ReadError", "ConnectError", "RemoteProtocolError", "WriteError"}
-                if not transient and "10035" not in str(exc):
+                if not _transient(exc):
                     raise
         raise last
 
@@ -105,11 +125,18 @@ class CloudStore:
             result = self.auth_client.auth.sign_in_with_password(
                 {"email": email.strip().lower(), "password": password}
             )
-        except Exception:
+        except Exception as exc:
+            if _transient(exc):
+                raise CloudUnavailable("Cannot reach the database. Check your network and try again.") from exc
             return None
         if result.session is None or result.user is None:
             return None
-        user = self._account(result.user.id, result.user.email or email, result.user.user_metadata or {})
+        try:
+            user = self._account(result.user.id, result.user.email or email, result.user.user_metadata or {})
+        except Exception as exc:
+            if _transient(exc):
+                raise CloudUnavailable("Cannot reach the database. Check your network and try again.") from exc
+            raise
         user["token"] = result.session.access_token
         return user
 
@@ -141,28 +168,28 @@ class CloudStore:
         return self._account(auth_user.id, auth_user.email or "", auth_user.user_metadata or {})
 
     def _profile(self, user_id: str) -> dict:
+        def load(columns: str):
+            return (
+                self._run(
+                    lambda: self.secret.table("profiles").select(columns).eq("id", user_id).limit(1)
+                ).data
+                or []
+            )
+
         try:
-            rows = (
-                self.secret.table("profiles")
-                .select("name, role, employee_id, position, location, photo, created_at")
-                .eq("id", user_id)
-                .limit(1)
-                .execute()
-                .data
-                or []
-            )
+            rows = load("name, role, employee_id, position, location, phone, photo, created_at")
         except Exception as exc:
-            if "photo" not in str(exc):
+            if "phone" in str(exc):
+                try:
+                    rows = load("name, role, employee_id, position, location, photo, created_at")
+                except Exception as photo_exc:
+                    if "photo" not in str(photo_exc):
+                        raise
+                    rows = load("name, role, employee_id, position, location, created_at")
+            elif "photo" in str(exc):
+                rows = load("name, role, employee_id, position, location, created_at")
+            else:
                 raise
-            rows = (
-                self.secret.table("profiles")
-                .select("name, role, employee_id, position, location, created_at")
-                .eq("id", user_id)
-                .limit(1)
-                .execute()
-                .data
-                or []
-            )
         return rows[0] if rows else {}
 
     def _account(self, user_id: str, email: str, metadata: dict) -> dict:
@@ -175,9 +202,25 @@ class CloudStore:
             "employee_id": row.get("employee_id") or metadata.get("employee_id") or None,
             "position": row.get("position") or metadata.get("position") or "",
             "location": row.get("location") or "",
+            "phone": row.get("phone") or "",
             "photo": row.get("photo") or "",
             "created_at": str(row.get("created_at") or ""),
+            "must_change_password": bool(metadata.get("must_change_password")),
+            "must_complete_profile": bool(metadata.get("must_complete_profile")),
         }
+
+    def _set_metadata(self, user: dict, **flags) -> None:
+        metadata = {
+            "name": user.get("name"),
+            "role": user.get("role"),
+            "position": user.get("position"),
+            "employee_id": user.get("employee_id"),
+            "must_change_password": bool(user.get("must_change_password")),
+            "must_complete_profile": bool(user.get("must_complete_profile")),
+        }
+        metadata.update(flags)
+        self.secret.auth.admin.update_user_by_id(user["id"], {"user_metadata": metadata})
+        self._forget("user:")
 
     def set_photo(self, user: dict, photo: str) -> dict:
         try:
@@ -200,7 +243,7 @@ class CloudStore:
         )
         return str(rows[0].get("created_at") or "") if rows else ""
 
-    def update_profile(self, user: dict, *, name: str, email: str, location: str) -> dict | str | None:
+    def update_profile(self, user: dict, *, name: str, email: str, location: str, phone: str | None = None) -> dict | str | None:
         email = email.strip().lower()
         name = name.strip()
         location = location.strip()
@@ -210,7 +253,16 @@ class CloudStore:
             if any((row.email or "").lower() == email and row.id != user["id"] for row in users):
                 return "That email is already used"
             self.secret.auth.admin.update_user_by_id(user["id"], {"email": email, "email_confirm": True})
-        self.secret.table("profiles").update({"name": name, "location": location}).eq("id", user["id"]).execute()
+        fields = {"name": name, "location": location}
+        if phone is not None:
+            fields["phone"] = phone.strip()
+        try:
+            self.secret.table("profiles").update(fields).eq("id", user["id"]).execute()
+        except Exception as exc:
+            if "phone" not in str(exc):
+                raise
+            fields.pop("phone", None)
+            self.secret.table("profiles").update(fields).eq("id", user["id"]).execute()
         if user.get("employee_id"):
             self.secret.table("employees").update({"name": name}).eq("id", user["employee_id"]).execute()
         self._forget("user:")
@@ -219,12 +271,25 @@ class CloudStore:
         updated["name"] = name
         updated["email"] = email
         updated["location"] = location
+        if phone is not None:
+            updated["phone"] = phone.strip()
+        if updated.get("location") and updated.get("phone"):
+            updated["must_complete_profile"] = False
+            self._set_metadata(updated, must_complete_profile=False)
         return updated
 
     def change_password(self, user: dict, current_password: str, new_password: str) -> str | None:
         if self.sign_in(user["email"], current_password) is None:
             return "Current password is incorrect"
-        self.secret.auth.admin.update_user_by_id(user["id"], {"password": new_password})
+        return self.set_password(user, new_password)
+
+    def set_password(self, user: dict, new_password: str) -> str | None:
+        try:
+            self.secret.auth.admin.update_user_by_id(user["id"], {"password": new_password})
+        except Exception:
+            return "Could not update the password."
+        user["must_change_password"] = False
+        self._set_metadata(user, must_change_password=False)
         return None
 
     def _accounts_by_employee(self) -> dict[str, dict]:
@@ -620,6 +685,8 @@ class CloudStore:
                         "role": "employee",
                         "position": employee["position"],
                         "employee_id": employee_id,
+                        "must_change_password": True,
+                        "must_complete_profile": True,
                     },
                 }
             )

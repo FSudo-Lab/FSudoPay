@@ -162,7 +162,7 @@ export default function AdminPayroll() {
 
 function PayrollDetailPanel({ detail, onClose }: { detail: PayrollDetail | null; onClose: () => void }) {
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-navy/40" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex justify-end bg-navy/70 backdrop-blur-sm" onClick={onClose}>
       <aside
         role="dialog"
         aria-modal="true"

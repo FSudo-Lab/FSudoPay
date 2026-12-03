@@ -447,7 +447,10 @@ def test_profile_photo_and_password():
         json={"current_password": "demo1234", "new_password": "newpass1"},
         headers=headers,
     )
-    assert changed.status_code == 204, changed.text
+    assert changed.status_code == 200, changed.text
+    fresh_token = changed.json()["token"]
+    assert fresh_token
+    assert client.get("/auth/me", headers={"Authorization": f"Bearer {fresh_token}"}).status_code == 200
     assert client.post("/auth/login", json={"email": "photo.user@gmail.com", "password": "demo1234"}).status_code == 401
     assert client.post("/auth/login", json={"email": "photo.user@gmail.com", "password": "newpass1"}).status_code == 200
 
@@ -482,7 +485,9 @@ def test_password_reset_with_otp():
         json={"code": "123456", "new_password": "freshpass"},
         headers=headers,
     )
-    assert reset.status_code == 204, reset.text
+    assert reset.status_code == 200, reset.text
+    fresh_token = reset.json()["token"]
+    assert client.get("/auth/me", headers={"Authorization": f"Bearer {fresh_token}"}).status_code == 200
     assert client.post("/auth/login", json={"email": "otp.user@gmail.com", "password": "demo1234"}).status_code == 401
     fresh = client.post("/auth/login", json={"email": "otp.user@gmail.com", "password": "freshpass"})
     assert fresh.status_code == 200
@@ -782,3 +787,81 @@ def test_hr_overtime_reaches_the_employee():
     listed_again = client.get("/overtime-requests", headers=admin).json()
     assert any(row["id"] == mine_id and row["status"] == "accepted" for row in listed_again)
     assert any(row["id"] == second_id and row["status"] == "rejected" for row in listed_again)
+
+
+def test_forgot_password_is_generic_whether_or_not_the_email_exists():
+    missing = client.post("/auth/forgot-password", json={"email": "nobody-random@gmail.com"})
+    existing = client.post("/auth/forgot-password", json={"email": "employee@fsudopay.demo"})
+    assert missing.status_code == 200, missing.text
+    assert existing.status_code == 200, existing.text
+    assert missing.json()["message"] == existing.json()["message"]
+    assert "account exists" in missing.json()["message"].lower()
+
+
+def test_new_employee_forgot_password_still_must_complete_profile():
+    from unittest.mock import patch
+
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Forgot First",
+            "position": "QA Engineer",
+            "per_day_fee": 800,
+            "email": "forgot.first@gmail.com",
+            "password": "temp-pass",
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    issued: dict[str, str] = {}
+    original = store.issue_password_otp
+
+    def capture(user_id: str) -> str:
+        issued["code"] = original(user_id)
+        return issued["code"]
+
+    with patch("app.store.issue_password_otp", side_effect=capture), patch(
+        "app.services.mail.send_otp", return_value=True
+    ):
+        assert client.post("/auth/forgot-password", json={"email": "forgot.first@gmail.com"}).status_code == 200
+    code = issued["code"]
+    assert client.post("/auth/forgot-password/verify", json={"email": "forgot.first@gmail.com", "code": code}).status_code == 200
+    reset = client.post(
+        "/auth/forgot-password/reset",
+        json={"email": "forgot.first@gmail.com", "code": code, "new_password": "after-forgot"},
+    )
+    assert reset.status_code == 204, reset.text
+    signed = client.post("/auth/login", json={"email": "forgot.first@gmail.com", "password": "after-forgot"})
+    assert signed.status_code == 200, signed.text
+    assert signed.json()["user"]["must_change_password"] is False
+    assert signed.json()["user"]["must_complete_profile"] is True
+
+
+def test_forgot_password_json_reset_replaces_the_old_password():
+    from unittest.mock import patch
+
+    email = "employee@fsudopay.demo"
+    issued: dict[str, str] = {}
+    original = store.issue_password_otp
+
+    def capture(user_id: str) -> str:
+        issued["code"] = original(user_id)
+        return issued["code"]
+
+    with patch("app.store.issue_password_otp", side_effect=capture), patch(
+        "app.services.mail.send_otp", return_value=True
+    ):
+        sent = client.post("/auth/forgot-password", json={"email": email})
+    assert sent.status_code == 200, sent.text
+    code = issued["code"]
+    verify = client.post("/auth/forgot-password/verify", json={"email": email, "code": code})
+    assert verify.status_code == 200, verify.text
+    reset = client.post(
+        "/auth/forgot-password/reset",
+        json={"email": email, "code": code, "new_password": "newpass1"},
+    )
+    assert reset.status_code == 204, reset.text
+    assert client.post("/auth/login", json={"email": email, "password": "demo1234"}).status_code == 401
+    assert client.post("/auth/login", json={"email": email, "password": "newpass1"}).status_code == 200
+    store.set_password(store.find_user_by_email(email), "demo1234")

@@ -217,9 +217,15 @@ def send_welcome(
     return res.status_code in {200, 201, 202}
 
 
-def otp_html(*, name: str, code: str) -> str:
+def otp_html(*, name: str, code: str, logo_src: str = f"cid:{_MARK_CID}") -> str:
     safe_name = html.escape(name)
     safe_code = html.escape(code)
+    mark = (
+        f'<img src="{html.escape(logo_src, quote=True)}" width="40" height="40" alt="FSudoPay" '
+        'style="display:block;width:40px;height:40px;border:0;margin:0 auto 10px;" />'
+        if logo_src
+        else ""
+    )
     return f"""\
 <!DOCTYPE html>
 <html lang="en">
@@ -229,6 +235,7 @@ def otp_html(*, name: str, code: str) -> str:
       <table role="presentation" width="480" style="max-width:480px;width:100%;background:#ffffff;border:1px solid #e5e1ec;border-radius:16px;">
         <tr>
           <td align="center" style="background:#27275c;padding:22px 24px;color:#ffffff;">
+            {mark}
             <p style="margin:0;font-size:22px;font-weight:700;">FSudo<span style="color:#f0b7ff;">Pay</span></p>
             <p style="margin:10px 0 0;font-size:16px;">Your one-time code</p>
           </td>
@@ -236,7 +243,7 @@ def otp_html(*, name: str, code: str) -> str:
         <tr>
           <td style="padding:28px 24px;">
             <p style="margin:0 0 16px;font-size:15px;">Hi {safe_name},</p>
-            <p style="margin:0 0 20px;font-size:15px;color:#55566e;line-height:1.6;">Use this code to reset your FSudoPay password. It expires in 10 minutes.</p>
+            <p style="margin:0 0 20px;font-size:15px;color:#55566e;line-height:1.6;">Use this code to reset your FSudoPay password. It expires in 5 minutes.</p>
             <p style="margin:0;text-align:center;font-size:32px;font-weight:700;letter-spacing:0.28em;color:#27275c;">{safe_code}</p>
             <p style="margin:20px 0 0;font-size:13px;color:#55566e;">If you did not ask for this, you can ignore this email.</p>
           </td>
@@ -259,13 +266,16 @@ def send_otp(*, name: str, email: str, code: str) -> bool:
     if sender is None:
         return False
     sender_name, sender_email = sender
+    mark = _mark_png()
     payload = {
         "sender": {"name": sender_name, "email": sender_email},
         "to": [{"email": email.strip().lower(), "name": name.strip()}],
         "subject": "Your FSudoPay password reset code",
-        "textContent": f"Hi {name.strip()}, your FSudoPay code is {code}. It expires in 10 minutes.",
-        "htmlContent": otp_html(name=name.strip(), code=code),
+        "textContent": f"Hi {name.strip()}, your FSudoPay code is {code}. It expires in 5 minutes.",
+        "htmlContent": otp_html(name=name.strip(), code=code, logo_src=f"cid:{_MARK_CID}" if mark else ""),
     }
+    if mark:
+        payload["attachment"] = [{"content": base64.b64encode(mark).decode("ascii"), "name": _MARK_CID}]
     try:
         with httpx.Client(timeout=20.0) as client:
             res = client.post(f"{_BREVO}/smtp/email", headers=_headers(key), json=payload)

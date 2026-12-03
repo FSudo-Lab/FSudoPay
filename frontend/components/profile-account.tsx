@@ -2,7 +2,8 @@
 
 import { ArrowRight, Camera, Eye, EyeOff, Loader2, ShieldCheck } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Button } from "@/components/ui";
+import { ModalClose, OtpCountdown, otpTitle } from "@/components/otp-forgot-ui";
+import { Button, SuccessCheck } from "@/components/ui";
 import { api, ApiError, type User } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { photoFromFile } from "@/lib/profile-photo";
@@ -72,7 +73,7 @@ export function PhotoAvatar({ name, photo }: { name: string; photo?: string }) {
 const passwordClass =
   "w-full rounded-xl border border-line bg-white py-2.5 pr-11 pl-4 text-sm font-normal text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20";
 
-function PasswordField({
+export function PasswordField({
   label,
   value,
   onChange,
@@ -113,7 +114,7 @@ function PasswordField({
 }
 
 export function ChangePassword() {
-  const { user, updateUser } = useAuth();
+  const { user, replaceSession } = useAuth();
   const [open, setOpen] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [otpStep, setOtpStep] = useState<1 | 2 | 3>(1);
@@ -121,6 +122,8 @@ export function ChangePassword() {
   const [otpBusy, setOtpBusy] = useState(false);
   const [otpError, setOtpError] = useState<string | null>(null);
   const [otpDone, setOtpDone] = useState(false);
+  const [otpExpiresAt, setOtpExpiresAt] = useState(0);
+  const [otpResends, setOtpResends] = useState(0);
   const [showOtpNew, setShowOtpNew] = useState(false);
   const [showOtpConfirm, setShowOtpConfirm] = useState(false);
   const [otpNewPassword, setOtpNewPassword] = useState("");
@@ -133,6 +136,7 @@ export function ChangePassword() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [showSuccess, setShowSuccess] = useState(false);
   const [busy, setBusy] = useState(false);
   const email = user?.email ?? "";
   const lockAfterPassword = Boolean(user?.must_complete_profile && !user?.must_change_password);
@@ -157,13 +161,17 @@ export function ChangePassword() {
     setOtpConfirmPassword("");
     setShowOtpNew(false);
     setShowOtpConfirm(false);
+    setOtpExpiresAt(0);
+    setOtpResends(0);
   }
 
-  async function sendOtp() {
+  async function sendOtp(asResend = false) {
     setOtpBusy(true);
     setOtpError(null);
     try {
-      await api.sendPasswordOtp();
+      const result = await api.sendPasswordOtp();
+      setOtpExpiresAt(Date.now() + (result.expires_in ?? 300) * 1000);
+      if (asResend) setOtpResends((count) => count + 1);
       setOtpStep(2);
     } catch (e) {
       setOtpError(e instanceof ApiError ? e.message : "Could not send the code.");
@@ -202,20 +210,14 @@ export function ChangePassword() {
     setOtpBusy(true);
     setOtpError(null);
     try {
-      await api.resetPasswordWithOtp(otpCode.replace(/\D/g, ""), otpNewPassword);
+      const session = await api.resetPasswordWithOtp(otpCode.replace(/\D/g, ""), otpNewPassword);
+      replaceSession(session.token, session.user);
       setOtpDone(true);
-      if (user?.must_change_password) {
-        try {
-          updateUser(await api.me());
-        } catch {
-          updateUser({ ...user, must_change_password: false });
-        }
-      }
       window.setTimeout(() => {
         closeForgot();
         setOpen(false);
         setSaved(true);
-      }, 1600);
+      }, 1800);
     } catch (e) {
       setOtpError(e instanceof ApiError ? e.message : "Could not change the password.");
     } finally {
@@ -237,7 +239,8 @@ export function ChangePassword() {
     setBusy(true);
     setError(null);
     try {
-      await api.changePassword(currentPassword, newPassword);
+      const session = await api.changePassword(currentPassword, newPassword);
+      replaceSession(session.token, session.user);
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
@@ -245,15 +248,12 @@ export function ChangePassword() {
       setShowNew(false);
       setShowConfirm(false);
       setError(null);
-      setSaved(true);
       setOpen(false);
-      if (user?.must_change_password) {
-        try {
-          updateUser(await api.me());
-        } catch {
-          updateUser({ ...user, must_change_password: false });
-        }
-      }
+      setShowSuccess(true);
+      window.setTimeout(() => {
+        setShowSuccess(false);
+        setSaved(true);
+      }, 1800);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not change the password.");
     } finally {
@@ -283,6 +283,7 @@ export function ChangePassword() {
             onClick={() => {
               setOpen(true);
               setSaved(false);
+              setShowSuccess(false);
             }}
             className={`inline-flex shrink-0 items-center justify-center gap-2 self-start rounded-full bg-violet px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-violet/25 transition hover:bg-navy-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 sm:self-center ${
               lockAfterPassword
@@ -362,28 +363,38 @@ export function ChangePassword() {
           </div>
         </form>
       )}
+      {showSuccess && (
+        <div className="fixed inset-0 z-[80] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm">
+          <div role="status" aria-live="polite" className="w-full max-w-sm rounded-3xl border border-line bg-white px-8 py-10 text-center shadow-xl">
+            <SuccessCheck />
+            <p className="mt-5 text-lg font-semibold text-heading">Password changed</p>
+            <p className="mt-2 text-sm text-muted">Your password was updated successfully.</p>
+          </div>
+        </div>
+      )}
       {forgotOpen && (
-        <div
-          className="fixed inset-0 z-[70] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm"
-          onClick={() => !otpBusy && !otpDone && closeForgot()}
-        >
+        <div className="fixed inset-0 z-[70] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm">
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="forgot-password-title"
-            className="w-full max-w-md rounded-3xl border border-line bg-white p-7 text-center shadow-xl"
+            className="relative w-full max-w-md rounded-3xl border border-line bg-white p-7 pt-10 text-center shadow-xl"
             onClick={(event) => event.stopPropagation()}
           >
+            <ModalClose disabled={otpBusy} onClick={closeForgot} />
             <OtpSteps current={otpDone ? 4 : otpStep} />
             {otpDone ? (
               <>
-                <p className="mt-6 text-lg font-semibold text-heading">Password changed</p>
+                <div className="mt-6">
+                  <SuccessCheck />
+                </div>
+                <p className="mt-5 text-lg font-semibold text-heading">Password changed</p>
                 <p className="mt-2 text-sm text-muted">You can sign in with your new password next time.</p>
               </>
             ) : (
               <>
                 <h3 id="forgot-password-title" className="mt-5 text-lg font-semibold text-heading">
-                  Forgot password
+                  {otpTitle(otpStep, otpDone)}
                 </h3>
                 {otpStep === 1 && (
                   <>
@@ -414,6 +425,7 @@ export function ChangePassword() {
                     <p className="mt-2 text-sm text-muted">
                       Enter the 6-digit code we sent to {email}.
                     </p>
+                    <OtpCountdown until={otpExpiresAt} />
                     <input
                       value={otpCode}
                       onChange={(event) => setOtpCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
@@ -424,6 +436,14 @@ export function ChangePassword() {
                       className="mt-5 w-full rounded-xl border border-line bg-white py-3 text-center text-2xl font-semibold tracking-[0.4em] text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
                     />
                     {otpError && <p className="mt-3 text-sm text-red-600">{otpError}</p>}
+                    <button
+                      type="button"
+                      className="mt-3 text-sm font-medium text-violet underline underline-offset-2 disabled:text-muted"
+                      disabled={otpBusy || otpResends >= 2}
+                      onClick={() => void sendOtp(true)}
+                    >
+                      {otpResends >= 2 ? "Resend limit reached (2 per hour)" : otpBusy ? "Sending…" : "Resend OTP"}
+                    </button>
                     <div className="mt-6 flex justify-center gap-2">
                       <Button type="button" variant="outline" disabled={otpBusy} onClick={() => setOtpStep(1)}>
                         Back
@@ -479,7 +499,7 @@ export function ChangePassword() {
   );
 }
 
-function OtpSteps({ current }: { current: number }) {
+export function OtpSteps({ current }: { current: number }) {
   const labels = ["Send OTP", "Enter OTP", "New password"];
   const filled = Math.min(Math.max(current - 1, 0), 2);
   return (

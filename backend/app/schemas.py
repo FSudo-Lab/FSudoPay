@@ -70,6 +70,27 @@ class OtpPasswordReset(BaseModel):
     new_password: str = Field(min_length=4, max_length=80)
 
 
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+
+
+class ForgotOtpVerify(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+    code: str = Field(min_length=4, max_length=8)
+
+
+class ForgotOtpReset(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+    code: str = Field(min_length=4, max_length=8)
+    new_password: str = Field(min_length=4, max_length=80)
+
+
+class PasswordResetComplete(BaseModel):
+    new_password: str = Field(min_length=4, max_length=80)
+    access_token: str | None = None
+    token: str | None = None
+
+
 class ProfileUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     email: str = Field(min_length=3, max_length=120)

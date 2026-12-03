@@ -10,6 +10,7 @@ import { ApiError } from "@/lib/api";
 import { homeFor, useAuth } from "@/lib/auth";
 import { Field, inputClass, PasswordToggle } from "./fields";
 import styles from "./login.module.css";
+import { ForgotPasswordModal } from "./forgot-modal";
 import { PayslipShowcase } from "./payslip-showcase";
 
 // Demo accounts. These match backend/data/fsudopay.json and are public on purpose.
@@ -55,6 +56,7 @@ export default function LoginPage() {
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
   const [shaking, setShaking] = useState(false);
   const emailRef = useRef<HTMLInputElement>(null);
 
@@ -207,6 +209,14 @@ export default function LoginPage() {
                     </p>
                   )}
 
+                  <button
+                    type="button"
+                    className="text-sm font-medium text-violet underline underline-offset-2 hover:text-navy"
+                    onClick={() => setForgotOpen(true)}
+                  >
+                    Forgot password
+                  </button>
+
                   {error && <ErrorNote message={error} />}
 
                   <Button type="submit" disabled={submitting} className="w-full py-3.5">
@@ -260,6 +270,7 @@ export default function LoginPage() {
           </div>
         </div>
       </section>
+      {forgotOpen && <ForgotPasswordModal email={email} onClose={() => setForgotOpen(false)} />}
     </div>
   );
 }

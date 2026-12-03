@@ -386,6 +386,161 @@ class CloudStore:
             "created_at": str(created),
         }
 
+    def _employee_role_counts(self) -> dict[str, int]:
+        rows = self.secret.table("employees").select("position").execute().data or []
+        counts: dict[str, int] = {}
+        for row in rows:
+            key = str(row.get("position") or "").strip().casefold()
+            if key:
+                counts[key] = counts.get(key, 0) + 1
+        return counts
+
+    def list_job_roles(self) -> list[dict]:
+        try:
+            try:
+                rows = self.secret.table("job_roles").select("id, title, per_day_fee").order("title").execute().data or []
+            except Exception as missing_fee:
+                if "per_day_fee" not in str(missing_fee):
+                    raise
+                rows = self.secret.table("job_roles").select("id, title").order("title").execute().data or []
+        except Exception as exc:
+            if "job_roles" in str(exc) and "does not exist" in str(exc):
+                from .store import RolesNotReady
+
+                raise RolesNotReady("Job roles are not ready yet. Update the database first.") from exc
+            raise
+        usage = self._employee_role_counts()
+        fees: dict[str, float] = {}
+        try:
+            people = self.secret.table("employees").select("position, per_day_fee").execute().data or []
+        except Exception:
+            people = []
+        for person in people:
+            key = str(person.get("position") or "").strip().casefold()
+            if key and key not in fees:
+                try:
+                    fee = float(person.get("per_day_fee") or 0)
+                except (TypeError, ValueError):
+                    fee = 0
+                if fee > 0:
+                    fees[key] = fee
+        listed = [
+            {
+                "id": str(row["id"]),
+                "title": str(row.get("title") or "").strip(),
+                "per_day_fee": float(row["per_day_fee"]) if row.get("per_day_fee") else fees.get(str(row.get("title") or "").strip().casefold(), 1000.0),
+                "employee_count": usage.get(str(row.get("title") or "").strip().casefold(), 0),
+            }
+            for row in rows
+            if str(row.get("title") or "").strip()
+        ]
+        seen = {row["title"].casefold() for row in listed}
+        for title, count in usage.items():
+            if title in seen:
+                continue
+            match = next(
+                (
+                    str(row.get("position") or "").strip()
+                    for row in self.secret.table("employees").select("position").execute().data or []
+                    if str(row.get("position") or "").strip().casefold() == title
+                ),
+                title,
+            )
+            listed.append(
+                {
+                    "id": f"open-{title}",
+                    "title": match,
+                    "per_day_fee": fees.get(title, 1000.0),
+                    "employee_count": count,
+                }
+            )
+        listed.sort(key=lambda row: row["title"].lower())
+        return listed
+
+    def add_job_role(self, title: str, per_day_fee: float = 1000.0) -> dict | str:
+        title = title.strip()
+        if not title:
+            return "Enter a job title."
+        if per_day_fee <= 0:
+            return "Per day fee must be greater than 0."
+        try:
+            existing = self.secret.table("job_roles").select("id, title").execute().data or []
+        except Exception as exc:
+            if "job_roles" in str(exc) and "does not exist" in str(exc):
+                from .store import RolesNotReady
+
+                raise RolesNotReady("Job roles are not ready yet. Update the database first.") from exc
+            raise
+        if any(str(row.get("title") or "").strip().casefold() == title.casefold() for row in existing):
+            return "That job already exists."
+        numbers = [
+            int(str(row["id"])[3:])
+            for row in existing
+            if str(row.get("id", "")).startswith("jr-") and str(row["id"])[3:].isdigit()
+        ]
+        role = {"id": f"jr-{(max(numbers) if numbers else 0) + 1}", "title": title, "per_day_fee": float(per_day_fee)}
+        try:
+            self.secret.table("job_roles").insert(role).execute()
+        except Exception as exc:
+            if "per_day_fee" in str(exc):
+                from .store import RolesNotReady
+
+                raise RolesNotReady("Job role fees are not ready yet. Update the database first.") from exc
+            raise
+        return {"id": role["id"], "title": title, "per_day_fee": float(per_day_fee), "employee_count": 0}
+
+    def update_job_role(self, role_id: str, per_day_fee: float) -> dict | str:
+        if per_day_fee <= 0:
+            return "Per day fee must be greater than 0."
+        try:
+            rows = self.secret.table("job_roles").select("id, title, per_day_fee").eq("id", role_id).limit(1).execute().data or []
+        except Exception as exc:
+            if "job_roles" in str(exc) and "does not exist" in str(exc):
+                from .store import RolesNotReady
+
+                raise RolesNotReady("Job roles are not ready yet. Update the database first.") from exc
+            if "per_day_fee" in str(exc):
+                from .store import RolesNotReady
+
+                raise RolesNotReady("Job role fees are not ready yet. Update the database first.") from exc
+            raise
+        if not rows:
+            return "Job not found"
+        self.secret.table("job_roles").update({"per_day_fee": float(per_day_fee)}).eq("id", role_id).execute()
+        title = str(rows[0].get("title") or "").strip()
+        return {
+            "id": str(rows[0]["id"]),
+            "title": title,
+            "per_day_fee": float(per_day_fee),
+            "employee_count": self._employee_role_counts().get(title.casefold(), 0),
+        }
+
+    def remove_job_role(self, role_id: str) -> str | None:
+        try:
+            rows = self.secret.table("job_roles").select("id, title").eq("id", role_id).limit(1).execute().data or []
+        except Exception as exc:
+            if "job_roles" in str(exc) and "does not exist" in str(exc):
+                from .store import RolesNotReady
+
+                raise RolesNotReady("Job roles are not ready yet. Update the database first.") from exc
+            raise
+        if not rows:
+            return "Job not found"
+        title = str(rows[0].get("title") or "").strip()
+        if self._employee_role_counts().get(title.casefold(), 0):
+            return "This job is assigned to an employee. Reassign them first."
+        self.secret.table("job_roles").delete().eq("id", role_id).execute()
+        return None
+
+    def ensure_job_role(self, title: str, per_day_fee: float | None = None) -> None:
+        title = title.strip()
+        if not title:
+            return
+        try:
+            self.add_job_role(title, float(per_day_fee) if per_day_fee and per_day_fee > 0 else 1000.0)
+        except Exception:
+            return
+
     def list_employees(self) -> list[dict]:
         rows = self.secret.table("employees").select("*").order("id").execute().data or []
         accounts = self._accounts_by_employee()
@@ -722,6 +877,7 @@ class CloudStore:
             "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         }
         self.secret.table("employees").insert(employee).execute()
+        self.ensure_job_role(employee["position"], employee["per_day_fee"])
         try:
             self.secret.auth.admin.create_user(
                 {
@@ -784,6 +940,7 @@ class CloudStore:
             changes["work_days"] = sorted(set(work_days))
         if position is not None:
             changes["position"] = position.strip()
+            self.ensure_job_role(changes["position"], changes.get("per_day_fee", current.get("per_day_fee")))
         if department is not None:
             changes["department"] = department.strip()
         if changes:

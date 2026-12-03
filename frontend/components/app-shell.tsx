@@ -391,12 +391,12 @@ export function AppShell({ children }: { children: ReactNode }) {
               role="dialog"
               aria-modal="true"
               aria-labelledby="sign-out-title"
-              className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl"
+              className="w-full max-w-md rounded-2xl border border-line bg-white p-6 text-center shadow-xl"
               onClick={(event) => event.stopPropagation()}
             >
               <p id="sign-out-title" className="text-lg font-semibold text-heading">Sign out?</p>
               <p className="mt-2 text-sm text-muted">Are you sure you want to sign out?</p>
-              <div className="mt-6 flex justify-end gap-2">
+              <div className="mt-6 flex justify-center gap-2">
                 <Button variant="outline" onClick={() => setConfirmSignOut(false)}>Cancel</Button>
                 <Button onClick={signOutAndLeave}><LogOut className="size-4" /> Sign out</Button>
               </div>
@@ -500,12 +500,12 @@ export function AppShell({ children }: { children: ReactNode }) {
             role="dialog"
             aria-modal="true"
             aria-labelledby="emp-sign-out-title"
-            className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl"
+            className="w-full max-w-md rounded-2xl border border-line bg-white p-6 text-center shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <p id="emp-sign-out-title" className="text-lg font-semibold text-heading">Sign out?</p>
             <p className="mt-2 text-sm text-muted">Are you sure you want to sign out?</p>
-            <div className="mt-6 flex justify-end gap-2">
+            <div className="mt-6 flex justify-center gap-2">
               <Button variant="outline" onClick={() => setConfirmSignOut(false)}>Cancel</Button>
               <Button onClick={signOutAndLeave}><LogOut className="size-4" /> Sign out</Button>
             </div>

@@ -242,6 +242,29 @@ def test_add_and_remove_employee():
     assert client.delete("/employees/missing", headers=admin).status_code == 404
 
 
+def test_job_roles_add_and_block_in_use():
+    admin = login("admin@fsudopay.demo")
+    employee = login("employee@fsudopay.demo")
+    assert client.get("/job-roles", headers=employee).status_code == 403
+    roles = client.get("/job-roles", headers=admin)
+    assert roles.status_code == 200, roles.text
+    backend = next(row for row in roles.json() if row["title"] == "Backend Developer")
+    assert backend["employee_count"] >= 1
+    blocked = client.delete(f"/job-roles/{backend['id']}", headers=admin)
+    assert blocked.status_code == 409
+    created = client.post("/job-roles", json={"title": "Night Shift Cook", "per_day_fee": 880}, headers=admin)
+    assert created.status_code == 201, created.text
+    assert created.json()["employee_count"] == 0
+    assert created.json()["per_day_fee"] == 880
+    changed = client.patch(f"/job-roles/{created.json()['id']}", json={"per_day_fee": 920}, headers=admin)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["per_day_fee"] == 920
+    again = client.post("/job-roles", json={"title": "night shift cook", "per_day_fee": 880}, headers=admin)
+    assert again.status_code == 409
+    removed = client.delete(f"/job-roles/{created.json()['id']}", headers=admin)
+    assert removed.status_code == 204
+
+
 def test_notifications_and_company_settings():
     employee = login("employee@fsudopay.demo")
     assert client.get("/notifications", headers=employee).status_code == 403
@@ -438,13 +461,13 @@ def test_profile_photo_and_password():
     assert row["photo"] == "data:image/jpeg;base64,aaa"
     wrong = client.post(
         "/auth/password",
-        json={"current_password": "wrong", "new_password": "newpass1"},
+        json={"current_password": "wrong", "new_password": "Newpass1!"},
         headers=headers,
     )
     assert wrong.status_code == 401
     changed = client.post(
         "/auth/password",
-        json={"current_password": "demo1234", "new_password": "newpass1"},
+        json={"current_password": "demo1234", "new_password": "Newpass1!"},
         headers=headers,
     )
     assert changed.status_code == 200, changed.text
@@ -452,7 +475,17 @@ def test_profile_photo_and_password():
     assert fresh_token
     assert client.get("/auth/me", headers={"Authorization": f"Bearer {fresh_token}"}).status_code == 200
     assert client.post("/auth/login", json={"email": "photo.user@gmail.com", "password": "demo1234"}).status_code == 401
-    assert client.post("/auth/login", json={"email": "photo.user@gmail.com", "password": "newpass1"}).status_code == 200
+    assert client.post("/auth/login", json={"email": "photo.user@gmail.com", "password": "Newpass1!"}).status_code == 200
+
+
+def test_new_password_must_be_strong():
+    headers = login("employee@fsudopay.demo")
+    weak = client.post(
+        "/auth/password",
+        json={"current_password": "demo1234", "new_password": "Paul"},
+        headers=headers,
+    )
+    assert weak.status_code == 422
 
 
 def test_password_reset_with_otp():
@@ -482,14 +515,14 @@ def test_password_reset_with_otp():
     assert ok.status_code == 200, ok.text
     reset = client.post(
         "/auth/password/otp/reset",
-        json={"code": "123456", "new_password": "freshpass"},
+        json={"code": "123456", "new_password": "Freshpass1!"},
         headers=headers,
     )
     assert reset.status_code == 200, reset.text
     fresh_token = reset.json()["token"]
     assert client.get("/auth/me", headers={"Authorization": f"Bearer {fresh_token}"}).status_code == 200
     assert client.post("/auth/login", json={"email": "otp.user@gmail.com", "password": "demo1234"}).status_code == 401
-    fresh = client.post("/auth/login", json={"email": "otp.user@gmail.com", "password": "freshpass"})
+    fresh = client.post("/auth/login", json={"email": "otp.user@gmail.com", "password": "Freshpass1!"})
     assert fresh.status_code == 200
     assert fresh.json()["user"]["must_change_password"] is False
     assert fresh.json()["user"]["must_complete_profile"] is True
@@ -521,7 +554,7 @@ def test_new_employee_must_finish_setup():
         headers=headers,
     )
     assert blocked.status_code == 422
-    client.post("/auth/password", json={"current_password": "demo1234", "new_password": "newpass1"}, headers=headers)
+    client.post("/auth/password", json={"current_password": "demo1234", "new_password": "Newpass1!"}, headers=headers)
     filled = client.patch(
         "/auth/profile",
         json={
@@ -829,10 +862,10 @@ def test_new_employee_forgot_password_still_must_complete_profile():
     assert client.post("/auth/forgot-password/verify", json={"email": "forgot.first@gmail.com", "code": code}).status_code == 200
     reset = client.post(
         "/auth/forgot-password/reset",
-        json={"email": "forgot.first@gmail.com", "code": code, "new_password": "after-forgot"},
+        json={"email": "forgot.first@gmail.com", "code": code, "new_password": "AfterForgot1!"},
     )
     assert reset.status_code == 204, reset.text
-    signed = client.post("/auth/login", json={"email": "forgot.first@gmail.com", "password": "after-forgot"})
+    signed = client.post("/auth/login", json={"email": "forgot.first@gmail.com", "password": "AfterForgot1!"})
     assert signed.status_code == 200, signed.text
     assert signed.json()["user"]["must_change_password"] is False
     assert signed.json()["user"]["must_complete_profile"] is True
@@ -859,9 +892,9 @@ def test_forgot_password_json_reset_replaces_the_old_password():
     assert verify.status_code == 200, verify.text
     reset = client.post(
         "/auth/forgot-password/reset",
-        json={"email": email, "code": code, "new_password": "newpass1"},
+        json={"email": email, "code": code, "new_password": "Newpass1!"},
     )
     assert reset.status_code == 204, reset.text
     assert client.post("/auth/login", json={"email": email, "password": "demo1234"}).status_code == 401
-    assert client.post("/auth/login", json={"email": email, "password": "newpass1"}).status_code == 200
+    assert client.post("/auth/login", json={"email": email, "password": "Newpass1!"}).status_code == 200
     store.set_password(store.find_user_by_email(email), "demo1234")

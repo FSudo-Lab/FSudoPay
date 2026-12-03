@@ -4,8 +4,10 @@ import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Logo } from "@/components/logo";
+import { PasswordField, PasswordHints } from "@/components/profile-account";
 import { Button, SuccessCheck } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { passwordIssues } from "@/lib/password";
 
 function readRecovery() {
   const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
@@ -27,6 +29,8 @@ export default function ResetPasswordPage() {
   const [token, setToken] = useState<string | null>(null);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [showNew, setShowNew] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
@@ -47,8 +51,9 @@ export default function ResetPasswordPage() {
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
-    if (password.length < 4) {
-      setError("Use at least 4 characters.");
+    const issues = passwordIssues(password);
+    if (issues.length > 0) {
+      setError(issues[0]);
       return;
     }
     if (password !== confirm) {
@@ -95,28 +100,30 @@ export default function ResetPasswordPage() {
         ) : (
           <form className="mt-5 space-y-3" onSubmit={onSubmit}>
             <p className="text-sm text-muted">Choose a new password for this account.</p>
-            <label className="block text-sm font-medium text-heading">
-              New password
-              <input
-                type="password"
+            <div>
+              <PasswordField
+                label="New password"
                 value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
+                onChange={setPassword}
                 autoComplete="new-password"
-                required
+                shown={showNew}
+                onToggle={() => setShowNew((on) => !on)}
               />
-            </label>
-            <label className="block text-sm font-medium text-heading">
-              Confirm new password
-              <input
-                type="password"
+              <PasswordHints value={password} />
+            </div>
+            <div>
+              <PasswordField
+                label="Confirm new password"
                 value={confirm}
-                onChange={(event) => setConfirm(event.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
+                onChange={setConfirm}
                 autoComplete="new-password"
-                required
+                shown={showConfirm}
+                onToggle={() => setShowConfirm((on) => !on)}
               />
-            </label>
+              {confirm.length > 0 && confirm !== password && (
+                <p className="mt-2 text-xs font-medium text-red-600">The new passwords do not match.</p>
+              )}
+            </div>
             {error && <p className="text-sm text-red-600">{error}</p>}
             <Button type="submit" disabled={busy} className="w-full">
               {busy ? "Saving…" : "Save password"}

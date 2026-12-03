@@ -2,9 +2,10 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { ModalClose, OtpCountdown, otpTitle } from "@/components/otp-forgot-ui";
-import { OtpSteps, PasswordField } from "@/components/profile-account";
+import { OtpSteps, PasswordField, PasswordHints } from "@/components/profile-account";
 import { Button, SuccessCheck } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { passwordIssues } from "@/lib/password";
 
 export function ForgotPasswordModal({
   email,
@@ -77,8 +78,9 @@ export function ForgotPasswordModal({
 
   async function savePassword(event: FormEvent) {
     event.preventDefault();
-    if (password.length < 4) {
-      setError("Use at least 4 characters.");
+    const issues = passwordIssues(password);
+    if (issues.length > 0) {
+      setError(issues[0]);
       return;
     }
     if (password !== confirm) {
@@ -192,22 +194,30 @@ export function ForgotPasswordModal({
             {step === 3 && (
               <form className="mt-4 space-y-3 text-left" onSubmit={savePassword}>
                 <p className="text-center text-sm text-muted">Choose a new password for this account.</p>
-                <PasswordField
-                  label="New password"
-                  value={password}
-                  onChange={setPassword}
-                  autoComplete="new-password"
-                  shown={showNew}
-                  onToggle={() => setShowNew((on) => !on)}
-                />
-                <PasswordField
-                  label="Confirm password"
-                  value={confirm}
-                  onChange={setConfirm}
-                  autoComplete="new-password"
-                  shown={showConfirm}
-                  onToggle={() => setShowConfirm((on) => !on)}
-                />
+                <div>
+                  <PasswordField
+                    label="New password"
+                    value={password}
+                    onChange={setPassword}
+                    autoComplete="new-password"
+                    shown={showNew}
+                    onToggle={() => setShowNew((on) => !on)}
+                  />
+                  <PasswordHints value={password} />
+                </div>
+                <div>
+                  <PasswordField
+                    label="Confirm password"
+                    value={confirm}
+                    onChange={setConfirm}
+                    autoComplete="new-password"
+                    shown={showConfirm}
+                    onToggle={() => setShowConfirm((on) => !on)}
+                  />
+                  {confirm.length > 0 && confirm !== password && (
+                    <p className="mt-2 text-xs font-medium text-red-600">The new passwords do not match.</p>
+                  )}
+                </div>
                 {error && <p className="text-sm text-red-600">{error}</p>}
                 <div className="flex justify-center gap-2 pt-2">
                   <Button type="button" variant="outline" disabled={busy} onClick={() => { setStep(2); setError(null); }}>

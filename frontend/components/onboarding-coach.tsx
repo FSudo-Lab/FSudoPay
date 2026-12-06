@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth";
 
@@ -54,7 +53,6 @@ function placeCard(hole: Hole) {
 
 export function OnboardingCoach({ step }: { step: "password" | "profile" }) {
   const { signOut } = useAuth();
-  const router = useRouter();
   const [hole, setHole] = useState<Hole | null>(null);
 
   useEffect(() => {
@@ -94,7 +92,7 @@ export function OnboardingCoach({ step }: { step: "password" | "profile" }) {
   const pos = hole ? placeCard(hole) : null;
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-[55]" role="dialog" aria-modal="true" aria-labelledby="onboard-title">
+    <div className="pointer-events-none fixed inset-0 z-[55]" role="dialog" aria-modal="false" aria-labelledby="onboard-title">
       {hole ? (
         <>
           <div className="pointer-events-auto absolute inset-x-0 top-0 bg-navy/75" style={{ height: hole.top }} />
@@ -123,7 +121,6 @@ export function OnboardingCoach({ step }: { step: "password" | "profile" }) {
           className="mt-3 text-sm font-medium text-violet underline underline-offset-2"
           onClick={() => {
             signOut();
-            router.replace("/login");
           }}
         >
           Sign out instead

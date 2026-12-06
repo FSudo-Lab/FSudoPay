@@ -2,10 +2,19 @@
 
 import { ChevronDown, ChevronRight, Clock, Coffee, Loader2, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Button, Card, ErrorNote, PageBanner } from "@/components/ui";
+import { Button, Card, ErrorNote, LateBadge, LoadingState, PageBanner } from "@/components/ui";
 import { api, ApiError, type AttendanceRow, type TimePunch } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
-import { formatClock, formatWorked, formatWorkedLength } from "@/lib/format";
+import {
+  formatClock,
+  formatTimeInOpens,
+  formatTimeOutCloses,
+  formatWorked,
+  formatWorkedLength,
+  isLateTimeIn,
+  isTimeInOpen,
+  isTimeWindowClosed,
+} from "@/lib/format";
 
 function isoDate(value: Date): string {
   const month = String(value.getMonth() + 1).padStart(2, "0");
@@ -83,7 +92,19 @@ export default function HrAttendancePage() {
       .sort((a, b) => a.position.localeCompare(b.position) || a.name.localeCompare(b.name));
   }, [rows, query, job]);
 
+  const tooEarly = !isTimeInOpen(now);
+  const windowClosed = isTimeWindowClosed(now);
+
   async function clock(action: "in" | "break" | "back" | "out") {
+    if (action === "in" && tooEarly) {
+      setPunchError(`Time in opens at ${formatTimeInOpens()}.`);
+      return;
+    }
+    if (windowClosed) {
+      setPunchError(`Time out is automatic at ${formatTimeOutCloses()}.`);
+      setConfirmOut(false);
+      return;
+    }
     setPunching(action);
     setPunchError(null);
     try {
@@ -128,12 +149,15 @@ export default function HrAttendancePage() {
     if (nextYear !== year) setYear(nextYear);
   }
 
-  if (!ready || loading) return null;
+  if (!ready) return <LoadingState layout="table" label="Loading attendance" />;
 
   return (
     <>
       <PageBanner art="schedule" title="Attendance" subtitle="See when employees time in and time out, and record your own day." />
-
+      {loading ? (
+        <LoadingState layout="table" label="Loading attendance" />
+      ) : (
+      <>
       <Card className="mb-6">
         <div className="flex flex-wrap items-center justify-between gap-6">
           <div className="min-w-0">
@@ -164,13 +188,27 @@ export default function HrAttendancePage() {
             <p className="mt-2 text-sm text-muted">
               Time in {formatClock(punch?.time_in)} · Time out {formatClock(punch?.time_out)}
             </p>
+            {!punch?.time_in && tooEarly && !windowClosed ? (
+              <p className="mt-2 text-sm text-muted">Time in opens at {formatTimeInOpens()}.</p>
+            ) : null}
+            {windowClosed ? (
+              <p className="mt-2 text-sm text-muted">
+                Time out is automatic at {formatTimeOutCloses()} for everyone still timed in, including HR.
+              </p>
+            ) : null}
             {punchError && <p className="mt-2 text-sm text-red-600">{punchError}</p>}
           </div>
           <div className="ml-auto flex w-full flex-col gap-3 sm:w-64">
             <Button
               className="w-full justify-between px-5 py-3 text-base"
               onClick={() => (punch?.time_in ? setConfirmOut(true) : clock("in"))}
-              disabled={punching !== null || !punch || Boolean(punch.time_out)}
+              disabled={
+                punching !== null ||
+                !punch ||
+                Boolean(punch.time_out) ||
+                windowClosed ||
+                (!punch.time_in && tooEarly)
+              }
             >
               {punching === "in" ? <Loader2 className="size-5 animate-spin" /> : <Clock className="size-5" />}
               <span className="flex-1 text-center">{punch?.time_in ? "Time out" : "Time in"}</span>
@@ -180,7 +218,7 @@ export default function HrAttendancePage() {
               variant="outline"
               className="w-full justify-between px-5 py-3 text-base"
               onClick={() => clock(punch?.on_break ? "back" : "break")}
-              disabled={punching !== null || !punch?.time_in || Boolean(punch.time_out)}
+              disabled={punching !== null || !punch?.time_in || Boolean(punch.time_out) || windowClosed}
             >
               {punching === "break" || punching === "back" ? <Loader2 className="size-5 animate-spin" /> : <Coffee className="size-5" />}
               <span className="flex-1 text-center">{punch?.on_break ? "Back to work" : "Break"}</span>
@@ -330,7 +368,12 @@ export default function HrAttendancePage() {
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-3 whitespace-nowrap font-medium tabular-nums text-heading">{formatClock(row.time_in)}</td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <span className="inline-flex items-center gap-2 font-medium text-heading">
+                        <span className="tabular-nums">{formatClock(row.time_in)}</span>
+                        {isLateTimeIn(row.time_in) ? <LateBadge /> : null}
+                      </span>
+                    </td>
                     <td className="px-4 py-3 whitespace-nowrap font-medium tabular-nums text-heading">{formatClock(row.time_out)}</td>
                     <td className="px-4 py-3 text-heading">
                       {row.breaks.length === 0 ? (
@@ -358,6 +401,8 @@ export default function HrAttendancePage() {
           </div>
         )}
       </Card>
+      </>
+      )}
     </>
   );
 }

@@ -17,6 +17,9 @@ Run these files in the Supabase SQL Editor, in order:
 11. `migrations/012_request_decision_time.sql` — time a request was accepted or rejected
 12. `migrations/013_job_roles.sql` — master list of job titles HR can assign
 13. `migrations/014_job_role_fee.sql` — default per-day fee on each job title
+14. `migrations/015_job_role_work_days.sql` — default work week on each job title
+15. `migrations/016_salary_override.sql` — HR override for an employee month total salary
+16. `migrations/017_attendance_day_fee.sql` — daily rate locked on each attendance day
 
 Login accounts are not in the seed. Create them under Authentication, after the SQL has run, and set user metadata so the trigger can fill `profiles`:
 

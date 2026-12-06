@@ -94,6 +94,7 @@ export interface JobRole {
   id: string;
   title: string;
   per_day_fee: number;
+  work_days: number[];
   employee_count: number;
 }
 
@@ -127,6 +128,7 @@ export interface TimePunch {
   time_out: string | null;
   on_break: boolean;
   breaks: BreakSpan[];
+  earnings?: number | null;
 }
 
 export interface TimeLog extends TimePunch {
@@ -149,14 +151,27 @@ export interface PayrollRow {
   ot_hours: number;
   holiday_day_rate: number;
   regular_days: number;
+  regular_hours: number;
+  worked_hours: number;
   ot_days: number;
   holiday_days: number;
   days_worked: number;
   regular_pay: number;
   ot_pay: number;
+  extra_ot_hours: number;
+  extra_ot_pay: number;
   holiday_pay: number;
   total_salary: number;
   paid: boolean;
+}
+
+export interface PayrollDay {
+  work_date: string;
+  kind: string;
+  time_in: string | null;
+  time_out: string | null;
+  breaks: BreakSpan[];
+  earnings: number | null;
 }
 
 export interface PayrollDetail extends PayrollRow {
@@ -164,6 +179,7 @@ export interface PayrollDetail extends PayrollRow {
   ot_dates: string[];
   holiday_dates: string[];
   work_days: number[];
+  days?: PayrollDay[];
   department?: string;
   email?: string;
 }
@@ -195,7 +211,19 @@ export class ApiError extends Error {
   }
 }
 
+const SLOW_NETWORK = "The internet connection is slow. Please try again.";
+
+function isSlowNetwork(status: number, message: string, cause?: unknown) {
+  if (status === 0 || status === 408 || status === 502 || status === 503 || status === 504) return true;
+  if (status === 500 && /internal server error/i.test(message)) return true;
+  if (/timeout|timed out|failed to fetch|network|10060|econnreset|slow/i.test(message)) return true;
+  if (cause instanceof DOMException && (cause.name === "TimeoutError" || cause.name === "AbortError")) return true;
+  if (cause instanceof TypeError) return true;
+  return false;
+}
+
 const TOKEN_KEY = "fsudopay.token";
+const USER_KEY = "fsudopay.user";
 
 export const tokenStore = {
   get(): string | null {
@@ -215,13 +243,51 @@ export const tokenStore = {
   clear() {
     try {
       window.localStorage.removeItem(TOKEN_KEY);
+      window.localStorage.removeItem(USER_KEY);
     } catch {
       /* ignore */
     }
   },
 };
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export const userStore = {
+  get(): User | null {
+    try {
+      const raw = window.localStorage.getItem(USER_KEY);
+      if (!raw) return null;
+      const user = JSON.parse(raw) as User;
+      if (!user?.id || (user.role !== "admin" && user.role !== "employee")) return null;
+      return user;
+    } catch {
+      return null;
+    }
+  },
+  set(user: User) {
+    try {
+      const { photo: _photo, ...rest } = user;
+      window.localStorage.setItem(USER_KEY, JSON.stringify(rest));
+    } catch {
+      /* ignore */
+    }
+  },
+  clear() {
+    try {
+      window.localStorage.removeItem(USER_KEY);
+    } catch {
+      /* ignore */
+    }
+  },
+};
+
+const GET_TTL_MS = 90_000;
+const getCache = new Map<string, { at: number; value: unknown }>();
+const getInflight = new Map<string, Promise<unknown>>();
+
+function clearGetCache() {
+  getCache.clear();
+}
+
+async function send<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = tokenStore.get();
   let res: Response;
   try {
@@ -233,11 +299,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
         ...init.headers,
       },
     });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "TimeoutError") {
-      throw new ApiError(0, "The server took too long to respond. Refresh the page.");
-    }
-    throw new ApiError(0, "Cannot reach the server. Is the backend running?");
+  } catch {
+    throw new ApiError(0, SLOW_NETWORK);
   }
   if (!res.ok) {
     let message = res.statusText;
@@ -251,10 +314,39 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (res.status === 401 && /token/i.test(message)) {
       message = "Your session expired. Sign in again, then try again.";
     }
+    if (isSlowNetwork(res.status, message)) {
+      message = SLOW_NETWORK;
+    }
     throw new ApiError(res.status, message);
   }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = String(init.method || "GET").toUpperCase();
+  if (method === "GET" && !init.signal) {
+    init = { ...init, signal: AbortSignal.timeout(20000) };
+  }
+  if (method !== "GET") {
+    const value = await send<T>(path, init);
+    clearGetCache();
+    return value;
+  }
+  const hit = getCache.get(path);
+  if (hit && Date.now() - hit.at < GET_TTL_MS) return hit.value as T;
+  const pending = getInflight.get(path);
+  if (pending) return pending as Promise<T>;
+  const load = send<T>(path, init)
+    .then((value) => {
+      getCache.set(path, { at: Date.now(), value });
+      return value;
+    })
+    .finally(() => {
+      getInflight.delete(path);
+    });
+  getInflight.set(path, load);
+  return load;
 }
 
 export const api = {
@@ -325,12 +417,23 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ paid }),
     }),
+  setMonthTotal: (employeeId: string, month: string, totalSalary: number) =>
+    request<{ employee_id: string; month: string; total_salary: number }>(
+      `/payroll/${employeeId}/${month}/total`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ total_salary: totalSalary }),
+      },
+    ),
   employees: () => request<Employee[]>("/employees"),
   jobRoles: () => request<JobRole[]>("/job-roles"),
-  addJobRole: (title: string, perDayFee: number) =>
-    request<JobRole>("/job-roles", { method: "POST", body: JSON.stringify({ title, per_day_fee: perDayFee }) }),
-  updateJobRole: (id: string, perDayFee: number) =>
-    request<JobRole>(`/job-roles/${id}`, { method: "PATCH", body: JSON.stringify({ per_day_fee: perDayFee }) }),
+  addJobRole: (title: string, perDayFee: number, workDays?: number[]) =>
+    request<JobRole>("/job-roles", {
+      method: "POST",
+      body: JSON.stringify({ title, per_day_fee: perDayFee, work_days: workDays ?? [0, 1, 2, 3, 4] }),
+    }),
+  updateJobRole: (id: string, body: { title?: string; per_day_fee?: number; work_days?: number[] }) =>
+    request<JobRole>(`/job-roles/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   removeJobRole: (id: string) => request<null>(`/job-roles/${id}`, { method: "DELETE" }),
   leaves: () => request<LeaveRecord[]>("/leaves"),
   addLeave: (body: { employee_id: string; type: string; start_date: string; end_date: string; note?: string }) =>
@@ -391,3 +494,51 @@ export const api = {
     request<NotificationItem>(`/notifications/${id}/read`, { method: "PATCH" }),
   markAllNotificationsRead: () => request<{ updated: number }>("/notifications/read-all", { method: "POST" }),
 };
+
+function todayIso() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+function runWarmup(jobs: Array<() => Promise<unknown>>) {
+  let index = 0;
+  const next = () => {
+    const job = jobs[index];
+    index += 1;
+    if (!job) return;
+    job()
+      .catch(() => undefined)
+      .finally(() => window.setTimeout(next, 60));
+  };
+  window.setTimeout(next, 250);
+}
+
+export function warmupWorkspace(role: Role) {
+  if (role === "admin") {
+    runWarmup([
+      () => api.employees(),
+      () => api.settings(),
+      () => api.jobRoles().catch(() => []),
+      () =>
+        api.months().then((months) => {
+          if (months[0]) return api.payroll(months[0]);
+        }),
+      () => api.notifications(),
+      () => api.requests(),
+      () => api.leaves(),
+      () => api.hrOvertime(),
+      () => api.reports(),
+      () => api.myTime(),
+      () => api.teamAttendance(todayIso()),
+    ]);
+    return;
+  }
+  runWarmup([
+    () => api.months().then((months) => (months[0] ? api.mySalary(months[0]) : undefined)),
+    () => api.myTime(),
+    () => api.timeHistory(new Date().getFullYear()),
+    () => api.myRequests(),
+    () => api.myHrOvertime(),
+    () => api.mySalaries(),
+  ]);
+}

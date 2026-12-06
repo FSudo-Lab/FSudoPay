@@ -35,11 +35,125 @@ export function Button({
   );
 }
 
-export function LoadingState({ label = "Loading" }: { label?: string }) {
+export function Shimmer({ className = "", accent = false }: { className?: string; accent?: boolean }) {
+  return <div className={`${accent ? "shimmer-accent" : "shimmer"} rounded-lg ${className}`} aria-hidden />;
+}
+
+function SkeletonRows({ lines = 5, withAvatar = false }: { lines?: number; withAvatar?: boolean }) {
   return (
-    <div className="flex min-h-64 flex-col items-center justify-center gap-3 text-sm font-medium text-muted" role="status">
-      <span className="size-8 animate-spin rounded-full border-2 border-violet/20 border-t-violet" aria-hidden />
-      {label}
+    <ul className="divide-y divide-line">
+      {Array.from({ length: lines }, (_, index) => (
+        <li key={index} className="flex items-center justify-between gap-3 py-3">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            {withAvatar ? <Shimmer className="size-10 shrink-0 rounded-full" /> : null}
+            <div className="min-w-0 flex-1 space-y-2">
+              <Shimmer className={`h-3 ${index % 2 === 0 ? "w-2/3" : "w-1/2"}`} />
+              <Shimmer className="h-3 w-1/3" />
+            </div>
+          </div>
+          <Shimmer className="h-3 w-16" />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function LoadingState({
+  label = "Loading",
+  layout = "page",
+}: {
+  label?: string;
+  layout?: "page" | "table" | "list" | "block";
+}) {
+  if (layout === "block") {
+    return (
+      <div className="space-y-3 py-2" role="status" aria-label={label}>
+        <Shimmer className="h-3 w-28" />
+        <Shimmer className="h-3 w-full" />
+        <Shimmer className="h-3 w-4/5" />
+        <Shimmer className="h-3 w-2/3" />
+      </div>
+    );
+  }
+  if (layout === "list") {
+    return (
+      <Card role="status" aria-label={label}>
+        <Shimmer className="h-4 w-40" />
+        <div className="mt-4">
+          <SkeletonRows lines={6} withAvatar />
+        </div>
+      </Card>
+    );
+  }
+  if (layout === "table") {
+    return (
+      <Card className="overflow-hidden p-0" role="status" aria-label={label}>
+        <div className="px-6 pt-6">
+          <Shimmer className="mx-auto h-5 w-40" />
+          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <Shimmer className="h-10 w-full max-w-xs rounded-xl" />
+            <div className="flex gap-2">
+              <Shimmer className="h-10 w-32 rounded-full" />
+              <Shimmer className="h-10 w-32 rounded-full" />
+            </div>
+          </div>
+        </div>
+        <div className="mt-6 px-6 pb-4">
+          <SkeletonRows lines={7} withAvatar />
+        </div>
+      </Card>
+    );
+  }
+  return (
+    <div className="space-y-6" role="status" aria-label={label}>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-2xl bg-linear-to-br from-navy to-violet p-5">
+          <Shimmer accent className="h-3 w-20" />
+          <Shimmer accent className="mt-3 h-7 w-16" />
+          <Shimmer accent className="mt-2 h-3 w-24" />
+        </div>
+        {Array.from({ length: 3 }, (_, index) => (
+          <div key={index} className="rounded-2xl border border-line bg-white p-5">
+            <Shimmer className="h-3 w-24" />
+            <Shimmer className="mt-3 h-7 w-20" />
+            <Shimmer className="mt-2 h-3 w-28" />
+          </div>
+        ))}
+      </div>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <Shimmer className="h-5 w-44" />
+          <div className="mt-4">
+            <SkeletonRows lines={5} />
+          </div>
+        </Card>
+        <Card>
+          <Shimmer className="h-5 w-28" />
+          <div className="mt-4 space-y-3">
+            {Array.from({ length: 4 }, (_, index) => (
+              <div key={index} className="flex items-center justify-between gap-4">
+                <Shimmer className="h-3 w-24" />
+                <Shimmer className="h-3 w-16" />
+              </div>
+            ))}
+          </div>
+          <Shimmer className="mt-8 h-5 w-16" />
+          <div className="mt-4 space-y-3">
+            {Array.from({ length: 3 }, (_, index) => (
+              <div key={index} className="flex items-center justify-between gap-4">
+                <Shimmer className="h-3 w-20" />
+                <Shimmer className="h-3 w-20" />
+              </div>
+            ))}
+          </div>
+        </Card>
+      </div>
+      <Card>
+        <Shimmer className="h-5 w-56" />
+        <div className="mt-4">
+          <SkeletonRows lines={4} withAvatar />
+        </div>
+      </Card>
     </div>
   );
 }
@@ -84,6 +198,14 @@ export function StatusBadge({ paid }: { paid: boolean }) {
     >
       <span className={`size-1.5 rounded-full ${paid ? "bg-emerald-500" : "bg-amber-500"}`} />
       {paid ? "Paid" : "Unpaid"}
+    </span>
+  );
+}
+
+export function LateBadge() {
+  return (
+    <span className="inline-flex items-center rounded-full bg-red-50 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-red-600 ring-1 ring-red-200/80 ring-inset">
+      Late
     </span>
   );
 }

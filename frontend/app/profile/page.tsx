@@ -180,7 +180,7 @@ export default function ProfilePage() {
           {/* Year stats */}
           {loading ? (
             <Card>
-              <LoadingState label="Loading summary" />
+              <LoadingState layout="block" label="Loading summary" />
             </Card>
           ) : stats && (
             <Card>

@@ -258,7 +258,7 @@ export default function EmployeeRequests() {
       </div>
       <div className="space-y-6">
         {error && !selected && <ErrorNote message={error} />}
-        {loading ? <LoadingState /> : <>
+        {loading ? <LoadingState layout="table" label="Loading requests" /> : <>
         {tab === "mine" && (
           <div className="space-y-6">
             <div className="flex flex-wrap items-center gap-3">

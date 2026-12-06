@@ -70,7 +70,7 @@ def current_user(authorization: str | None = Header(default=None)) -> dict:
             if isinstance(exc, CloudUnavailable) or _transient(exc):
                 raise HTTPException(
                     status.HTTP_503_SERVICE_UNAVAILABLE,
-                    "Cannot reach the database. Check your network and try again.",
+                    "The internet connection is slow. Please try again.",
                 ) from exc
             raise
     else:

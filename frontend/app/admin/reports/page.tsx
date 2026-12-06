@@ -78,7 +78,7 @@ export default function ReportsPage() {
           <ErrorNote message={error} />
         </div>
       )}
-      {loading ? <LoadingState /> : <>
+      {loading ? <LoadingState layout="list" label="Loading reports" /> : <>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex rounded-full border border-line bg-white p-1" role="tablist" aria-label="Chart">
           <ChartTab current={chart} value="trend" label="Payroll trend" onClick={setChart} />

@@ -1,11 +1,12 @@
 "use client";
 
-import { ChevronDown } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
+import { Banknote, CalendarDays, ChevronDown, ChevronRight, Search, X } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Button, Card, ErrorNote, LoadingState, PageBanner, SuccessCheck } from "@/components/ui";
 import { api, ApiError, type Employee } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatPeso } from "@/lib/format";
+import { formatHolidayDate, holidaysForYear, holidayOn, type Holiday } from "@/lib/holidays";
 
 export default function AdminSalary() {
   const { ready } = useRequireRole("admin");
@@ -13,10 +14,14 @@ export default function AdminSalary() {
   const [hourlyRate, setHourlyRate] = useState("200");
   const [holidays, setHolidays] = useState<string[]>([]);
   const [pickedDate, setPickedDate] = useState("");
+  const [holidayYear, setHolidayYear] = useState(() => new Date().getFullYear());
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [job, setJob] = useState("all");
   const [loading, setLoading] = useState(true);
+  const [open, setOpen] = useState<null | "overtime" | "holidays">(null);
+  const [saving, setSaving] = useState(false);
+  const [holidayQuery, setHolidayQuery] = useState("");
+  const [saved, setSaved] = useState<null | "overtime" | "holidays">(null);
 
   const jobs = useMemo(
     () => [...new Set(employees.map((employee) => employee.position))].sort((a, b) => a.localeCompare(b)),
@@ -28,121 +33,120 @@ export default function AdminSalary() {
     return [...list].sort((a, b) => a.name.localeCompare(b.name));
   }, [employees, job]);
 
+  const yearHolidays = useMemo(() => holidaysForYear(holidayYear), [holidayYear]);
+  const yearIsos = useMemo(() => new Set(yearHolidays.map((item) => item.iso)), [yearHolidays]);
+  const extraHolidays = useMemo(
+    () => holidays.filter((day) => !holidayOn(day)).sort(),
+    [holidays],
+  );
+  const holidayYears = useMemo(() => {
+    const now = new Date().getFullYear();
+    return [now - 1, now, now + 1, now + 2];
+  }, []);
+  const selectedThisYear = yearHolidays.filter((item) => holidays.includes(item.iso)).length;
+  const listedHolidays = useMemo(() => {
+    const needle = holidayQuery.trim().toLowerCase();
+    if (!needle) return yearHolidays;
+    return yearHolidays.filter((item) => {
+      const dateLabel = formatHolidayDate(item.iso).toLowerCase();
+      return item.name.toLowerCase().includes(needle) || dateLabel.includes(needle) || item.kind.includes(needle);
+    });
+  }, [yearHolidays, holidayQuery]);
+
   useEffect(() => {
     if (!ready) return;
-    Promise.all([api.employees(), api.settings()])
-      .then(([emps, s]) => {
-        setEmployees(emps);
+    let active = true;
+    api
+      .settings()
+      .then((s) => {
+        if (!active) return;
         setHourlyRate(String(s.ot_hourly_rate));
-        setHolidays(s.holidays);
+        setHolidays(Array.isArray(s.holidays) ? s.holidays : []);
       })
-      .catch((e: ApiError) => setError(e.message))
-      .finally(() => setLoading(false));
+      .catch((e: ApiError) => active && setError(e.message));
+    api
+      .employees()
+      .then((emps) => {
+        if (active) setEmployees(emps);
+      })
+      .catch((e: ApiError) => active && setError(e.message))
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [ready]);
 
-  async function saveSettings() {
-    setNotice(null);
+  useEffect(() => {
+    if (!saved) return;
+    const timer = window.setTimeout(() => setSaved(null), 2800);
+    return () => window.clearTimeout(timer);
+  }, [saved]);
+
+  useEffect(() => {
+    if (!open && !saved) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setOpen(null);
+        setSaved(null);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = previous;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, saved]);
+
+  async function saveSettings(kind: "overtime" | "holidays") {
     const hourly = Number(hourlyRate);
-    if (!Number.isFinite(hourly) || hourly <= 0 || hourly > 10000) {
+    if (kind === "overtime" && (!Number.isFinite(hourly) || hourly <= 0 || hourly > 10000)) {
       setError("Per hour must be a peso amount greater than 0.");
       return;
     }
+    setSaving(true);
     try {
       await api.updateSettings({ ot_hourly_rate: hourly, holidays });
       setError(null);
-      setNotice("Overtime rates saved.");
+      setOpen(null);
+      setSaved(kind);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not save overtime rates.");
+      setError(e instanceof ApiError ? e.message : "Could not save.");
+    } finally {
+      setSaving(false);
     }
   }
+
+  const hourly = Number(hourlyRate);
+  const hourlyLabel = Number.isFinite(hourly) && hourly > 0 ? `${formatPeso(hourly)} per hour` : "Set the overtime rate";
 
   return (
     <>
       <PageBanner art="salary" title="Salary" subtitle="Daily fees, work weeks, and the overtime rate." />
 
-      {loading ? <LoadingState /> : <div className="space-y-6">
+      <div className="space-y-6">
         {error && <ErrorNote message={error} />}
-        {notice && (
-          <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
-            {notice}
-          </p>
-        )}
 
-        <Card>
-          <h2 className="text-lg font-semibold text-heading">Overtime rate</h2>
-          <div className="mt-4 space-y-5">
-            <div>
-              <label htmlFor="ot-hour" className="text-sm font-medium text-heading">
-                Per hour
-              </label>
-              <div className="mt-1.5 flex items-center gap-3">
-                <input
-                  id="ot-hour"
-                  inputMode="decimal"
-                  value={hourlyRate}
-                  onChange={(e) => setHourlyRate(e.target.value)}
-                  className="w-28 rounded-xl border border-line bg-white px-4 py-2.5 text-sm focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
-                />
-                <span className="text-sm text-muted">PHP</span>
-              </div>
-              <p className="mt-1.5 text-sm text-muted">
-                A day outside the schedule, such as Saturday for a Monday to Friday employee, is this rate × 8 hours.
-              </p>
-            </div>
-            <div>
-              <p className="text-sm font-medium text-heading">Per day</p>
-              <p className="mt-1.5 text-sm text-heading">2 × daily fee</p>
-              <p className="mt-1.5 text-sm text-muted">
-                A holiday is always double pay. This cannot be changed.
-              </p>
-            </div>
-            <div>
-              <label htmlFor="holiday-picker" className="text-sm font-medium text-heading">
-                Holiday dates
-              </label>
-              <div className="mt-1.5 flex flex-wrap items-center gap-3">
-                <input
-                  id="holiday-picker"
-                  type="date"
-                  value={pickedDate}
-                  onChange={(e) => setPickedDate(e.target.value)}
-                  className="rounded-xl border border-line bg-white px-4 py-2.5 text-sm text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={!pickedDate}
-                  onClick={() => {
-                    setHolidays((current) => (current.includes(pickedDate) ? current : [...current, pickedDate].sort()));
-                    setPickedDate("");
-                  }}
-                >
-                  Add date
-                </Button>
-              </div>
-              {holidays.length > 0 && (
-                <ul className="mt-3 flex flex-wrap gap-2">
-                  {holidays.map((day) => (
-                    <li key={day} className="inline-flex items-center gap-2 rounded-full border border-line bg-white px-3 py-1.5 text-sm text-heading">
-                      {formatHoliday(day)}
-                      <button
-                        type="button"
-                        className="text-muted hover:text-violet"
-                        aria-label={`Remove ${formatHoliday(day)}`}
-                        onClick={() => setHolidays((current) => current.filter((item) => item !== day))}
-                      >
-                        ×
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-            <Button variant="outline" onClick={saveSettings}>
-              Save rates
-            </Button>
-          </div>
-        </Card>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <SettingsLaunch
+            icon={<Banknote className="size-5" />}
+            title="Overtime rate"
+            hint={hourlyLabel}
+            onClick={() => setOpen("overtime")}
+          />
+          <SettingsLaunch
+            icon={<CalendarDays className="size-5" />}
+            title="Holidays"
+            hint={`${holidays.length} date${holidays.length === 1 ? "" : "s"} · ${selectedThisYear} in ${holidayYear}`}
+            onClick={() => {
+              setHolidayQuery("");
+              setOpen("holidays");
+            }}
+          />
+        </div>
 
         <div className="flex justify-start">
           <label className="flex items-center gap-3 text-sm text-muted">
@@ -165,48 +169,318 @@ export default function AdminSalary() {
           </label>
         </div>
 
-        <Card className="overflow-hidden p-0">
-          {visibleEmployees.length === 0 ? (
-            <p className="px-6 py-6 text-sm text-muted">No employees match this job.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-176 text-left text-sm">
-                <thead>
-                  <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
-                    <th className="px-6 py-4 font-semibold">Employee</th>
-                    <th className="px-4 py-4 font-semibold">Position</th>
-                    <th className="px-4 py-4 pr-16 text-right font-semibold">Per day</th>
-                    <th className="py-4 pr-6 pl-16 font-semibold">Work week</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleEmployees.map((employee) => (
-                    <tr key={employee.id} className="border-b border-line/70 last:border-0">
-                      <td className="px-6 py-4 font-semibold text-heading">{employee.name}</td>
-                      <td className="px-4 py-4 text-heading">{employee.position}</td>
-                      <td className="px-4 py-4 pr-16 text-right font-semibold text-heading tabular-nums">
-                        {formatPeso(employee.per_day_fee)}
-                      </td>
-                      <td className="py-4 pr-6 pl-16 text-heading">{workWeekLabel(employee.work_days)}</td>
+        {loading ? (
+          <LoadingState layout="table" label="Loading employees" />
+        ) : (
+          <Card className="overflow-hidden p-0">
+            {visibleEmployees.length === 0 ? (
+              <p className="px-6 py-6 text-sm text-muted">No employees match this job.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-176 text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
+                      <th className="px-6 py-4 font-semibold">Employee</th>
+                      <th className="px-4 py-4 font-semibold">Position</th>
+                      <th className="px-4 py-4 pr-16 text-right font-semibold">Per day</th>
+                      <th className="py-4 pr-6 pl-16 font-semibold">Work week</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {visibleEmployees.map((employee) => (
+                      <tr key={employee.id} className="border-b border-line/70 last:border-0">
+                        <td className="px-6 py-4 font-semibold text-heading">{employee.name}</td>
+                        <td className="px-4 py-4 text-heading">{employee.position}</td>
+                        <td className="px-4 py-4 pr-16 text-right font-semibold text-heading tabular-nums">
+                          {formatPeso(employee.per_day_fee)}
+                        </td>
+                        <td className="py-4 pr-6 pl-16 text-heading">{workWeekLabel(employee.work_days)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        )}
+      </div>
+
+      {open === "overtime" && (
+        <Modal title="Overtime rate" onClose={() => !saving && setOpen(null)}>
+          <div className="text-center">
+            <label htmlFor="ot-hour" className="text-sm font-medium text-heading">
+              Per hour
+            </label>
+            <div className="relative mx-auto mt-1.5 w-44">
+              <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 text-sm text-muted">₱</span>
+              <input
+                id="ot-hour"
+                inputMode="decimal"
+                value={hourlyRate}
+                onChange={(e) => setHourlyRate(feeDigits(e.target.value))}
+                onKeyDown={(e) => {
+                  if (e.key === "-" || e.key === "e" || e.key === "E" || e.key === "+") e.preventDefault();
+                }}
+                className="w-full rounded-xl border border-line bg-white py-2.5 pr-4 pl-8 text-sm tabular-nums focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
+              />
             </div>
+            <p className="mt-1.5 text-sm text-muted">
+              A day outside the schedule, such as Saturday for a Monday to Friday employee, is this rate × 8 hours.
+            </p>
+            <p className="mt-5 text-sm font-medium text-heading">Per day</p>
+            <p className="mt-1.5 text-sm text-heading">2 × daily fee</p>
+            <p className="mt-1.5 text-sm text-muted">A holiday is always double pay. This cannot be changed.</p>
+          </div>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(null)}>
+              Cancel
+            </Button>
+            <Button type="button" disabled={saving} onClick={() => void saveSettings("overtime")}>
+              {saving ? "Saving…" : "Save rate"}
+            </Button>
+          </div>
+        </Modal>
+      )}
+
+      {open === "holidays" && (
+        <Modal title="Holidays" wide onClose={() => !saving && setOpen(null)}>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <p className="text-sm text-muted">
+              Regular and special non-working days. Checked dates get double pay after you save.
+            </p>
+            <label className="flex items-center gap-2 text-sm text-muted">
+              Year
+              <span className="relative inline-flex items-center">
+                <select
+                  value={holidayYear}
+                  onChange={(event) => setHolidayYear(Number(event.target.value))}
+                  className="cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+                >
+                  {holidayYears.map((year) => (
+                    <option key={year} value={year}>
+                      {year}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-3 size-4 text-violet" aria-hidden />
+              </span>
+            </label>
+          </div>
+          <div className="relative mt-4">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
+            <input
+              type="search"
+              value={holidayQuery}
+              onChange={(event) => setHolidayQuery(event.target.value)}
+              placeholder="Search holiday"
+              aria-label="Search holiday"
+              className="w-full rounded-xl border border-line bg-white py-2.5 pr-4 pl-10 text-sm text-heading placeholder:text-muted focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
+            />
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button type="button" variant="outline" onClick={() => setHolidays((current) => mergeDays(current, yearHolidays.map((item) => item.iso)))}>
+              Select all {holidayYear}
+            </Button>
+            <Button type="button" variant="ghost" onClick={() => setHolidays((current) => current.filter((day) => !yearIsos.has(day)))}>
+              Clear {holidayYear}
+            </Button>
+          </div>
+          <ul className="mt-4 max-h-[40vh] divide-y divide-line overflow-y-auto rounded-2xl border border-line">
+            {listedHolidays.length === 0 ? (
+              <li className="px-4 py-6 text-center text-sm text-muted">No holidays match this search.</li>
+            ) : (
+              listedHolidays.map((item) => {
+                const on = holidays.includes(item.iso);
+                return (
+                  <li key={item.id}>
+                    <label className="flex cursor-pointer items-start gap-3 px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        onChange={() =>
+                          setHolidays((current) =>
+                            on ? current.filter((day) => day !== item.iso) : [...current, item.iso].sort(),
+                          )
+                        }
+                        className="mt-1 size-4 rounded border-line text-violet focus:ring-violet/40"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium text-heading">{item.name}</span>
+                          <HolidayKindBadge kind={item.kind} />
+                        </span>
+                        <span className="mt-0.5 block text-sm text-muted">{formatHolidayDate(item.iso)}</span>
+                      </span>
+                    </label>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+          <label htmlFor="holiday-picker" className="mt-4 block text-sm font-medium text-heading">
+            Extra date
+          </label>
+          <p className="mt-1 text-sm text-muted">Company or local holidays that are not on the national list.</p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-3">
+            <input
+              id="holiday-picker"
+              type="date"
+              value={pickedDate}
+              onChange={(e) => setPickedDate(e.target.value)}
+              className="rounded-xl border border-line bg-white px-4 py-2.5 text-sm text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!pickedDate}
+              onClick={() => {
+                setHolidays((current) => (current.includes(pickedDate) ? current : [...current, pickedDate].sort()));
+                setPickedDate("");
+              }}
+            >
+              Add date
+            </Button>
+          </div>
+          {extraHolidays.length > 0 && (
+            <ul className="mt-3 flex flex-wrap gap-2">
+              {extraHolidays.map((day) => (
+                <li key={day} className="inline-flex items-center gap-2 rounded-full border border-line bg-white px-3 py-1.5 text-sm text-heading">
+                  {formatHolidayDate(day)}
+                  <button
+                    type="button"
+                    className="text-muted hover:text-violet"
+                    aria-label={`Remove ${formatHolidayDate(day)}`}
+                    onClick={() => setHolidays((current) => current.filter((item) => item !== day))}
+                  >
+                    ×
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
-        </Card>
-      </div>}
+          <div className="mt-6 flex justify-end gap-2">
+            <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(null)}>
+              Cancel
+            </Button>
+            <Button type="button" disabled={saving} onClick={() => void saveSettings("holidays")}>
+              {saving ? "Saving…" : "Save holidays"}
+            </Button>
+          </div>
+        </Modal>
+      )}
+
+      {saved && (
+        <div className="fixed inset-0 z-[70] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setSaved(null)}>
+          <div
+            role="status"
+            aria-modal="true"
+            aria-live="polite"
+            className="w-full max-w-sm rounded-3xl border border-line bg-white px-8 py-10 text-center shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <SuccessCheck />
+            <p className="mt-5 text-lg font-semibold text-heading">
+              {saved === "holidays" ? "Holidays saved" : "Overtime rate saved"}
+            </p>
+            <p className="mt-2 text-sm text-muted">
+              {saved === "holidays"
+                ? "Holiday dates for payroll were updated."
+                : "The overtime hourly rate was updated."}
+            </p>
+          </div>
+        </div>
+      )}
     </>
   );
 }
 
-function formatHoliday(iso: string): string {
-  const [year, month, day] = iso.split("-").map(Number);
-  return new Date(year, month - 1, day).toLocaleDateString("en-PH", {
-    month: "long",
-    day: "numeric",
-    year: "numeric",
-  });
+function SettingsLaunch({
+  icon,
+  title,
+  hint,
+  onClick,
+}: {
+  icon: ReactNode;
+  title: string;
+  hint: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full items-center gap-4 rounded-3xl border border-line bg-white p-5 text-left shadow-sm transition hover:border-violet/40 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+    >
+      <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-violet/10 text-violet">{icon}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-base font-semibold text-heading">{title}</span>
+        <span className="mt-0.5 block text-sm text-muted">{hint}</span>
+      </span>
+      <ChevronRight className="size-5 shrink-0 text-violet" aria-hidden />
+    </button>
+  );
+}
+
+function Modal({
+  title,
+  onClose,
+  children,
+  wide = false,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  wide?: boolean;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-navy/70 px-4 py-8 backdrop-blur-sm" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="salary-modal-title"
+        className={`w-full rounded-3xl border border-line bg-white p-6 shadow-xl sm:p-8 ${wide ? "max-w-lg" : "max-w-md"}`}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="relative">
+          <button
+            type="button"
+            className="absolute top-0 right-0 grid size-8 place-items-center rounded-full text-muted hover:bg-violet/5 hover:text-violet"
+            aria-label="Close"
+            onClick={onClose}
+          >
+            <X className="size-4" />
+          </button>
+          <h3 id="salary-modal-title" className="pr-10 text-center text-lg font-semibold text-heading">
+            {title}
+          </h3>
+        </div>
+        <div className="mt-5">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function feeDigits(value: string): string {
+  const cleaned = value.replace(/[^\d.]/g, "");
+  const dot = cleaned.indexOf(".");
+  if (dot === -1) return cleaned;
+  return `${cleaned.slice(0, dot + 1)}${cleaned.slice(dot + 1).replace(/\./g, "")}`;
+}
+
+function mergeDays(current: string[], added: string[]): string[] {
+  return [...new Set([...current, ...added])].sort();
+}
+
+function HolidayKindBadge({ kind }: { kind: Holiday["kind"] }) {
+  return (
+    <span
+      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+        kind === "regular" ? "bg-navy/10 text-navy" : "bg-violet/10 text-violet"
+      }`}
+    >
+      {kind === "regular" ? "Regular" : "Special"}
+    </span>
+  );
 }
 
 const WEEKDAY_FULL = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] as const;

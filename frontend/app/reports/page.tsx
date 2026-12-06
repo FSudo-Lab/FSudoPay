@@ -4,7 +4,7 @@ import { Download } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
-import { Button, Card, ErrorNote, PageBanner, StatCard, StatusBadge } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadingState, PageBanner, StatCard, StatusBadge } from "@/components/ui";
 import { api, ApiError, type PayrollDetail } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatMonthName, formatPeso } from "@/lib/format";
@@ -454,7 +454,15 @@ export default function ReportsPage() {
     }
   }
 
-  if (!ready || loading) return <FullPageLoading />;
+  if (!ready) return <FullPageLoading />;
+  if (loading) {
+    return (
+      <AppShell>
+        <PageBanner art="reports" title="Reports" subtitle="A summary of your salary that you can download." />
+        <LoadingState label="Loading reports" />
+      </AppShell>
+    );
+  }
 
   return (
     <AppShell>

@@ -3,10 +3,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
-import { Card, ErrorNote, PageBanner, StatCard, StatusBadge } from "@/components/ui";
+import { Card, ErrorNote, LoadingState, PageBanner, StatCard, StatusBadge } from "@/components/ui";
 import { api, ApiError, type PayrollDetail } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
-import { formatMonth, formatPeso } from "@/lib/format";
+import { formatMonth, formatPeso, formatWorkedHours } from "@/lib/format";
 
 export default function SalaryDetails() {
   const { ready } = useRequireRole("employee");
@@ -80,6 +80,8 @@ export default function SalaryDetails() {
         </div>
       )}
 
+      {!data && !error && <LoadingState label="Loading salary" />}
+
       {data && (
         <div className="space-y-6">
           {/* Monthly summary cards */}
@@ -98,9 +100,13 @@ export default function SalaryDetails() {
             <StatCard
               label="Overtime pay"
               value={formatPeso(data.ot_pay)}
-              hint={`${data.ot_days} day${data.ot_days !== 1 ? "s" : ""}`}
+              hint={
+                data.extra_ot_hours
+                  ? `${data.ot_days} rest day${data.ot_days !== 1 ? "s" : ""} · ${data.extra_ot_hours} extra hr`
+                  : `${data.ot_days} day${data.ot_days !== 1 ? "s" : ""}`
+              }
             />
-            <StatCard label="Per day fee" value={formatPeso(data.per_day_fee)} hint={`OT: ${data.ot_multiplier}×`} />
+            <StatCard label="Per day fee" value={formatPeso(data.per_day_fee)} hint={`OT: ${formatPeso(data.ot_hourly_rate)}/hr`} />
           </div>
 
           {/* Detailed breakdown */}
@@ -114,14 +120,19 @@ export default function SalaryDetails() {
             <dl className="space-y-4 text-base">
               <BreakdownRow
                 label="Regular days"
-                detail={`${data.regular_days} days × ${formatPeso(data.per_day_fee)}`}
+                detail={`${data.regular_days} day${data.regular_days !== 1 ? "s" : ""} × ${formatPeso(data.per_day_fee)}`}
                 value={formatPeso(data.regular_pay)}
               />
               <BreakdownRow
-                label="Overtime days"
-                detail={`${data.ot_days} days × ${formatPeso(data.per_day_fee)} × ${data.ot_multiplier}×`}
+                label="Overtime"
+                detail={
+                  data.extra_ot_hours
+                    ? `${data.ot_days} rest days × ${formatPeso(data.ot_hourly_rate)} × ${data.ot_hours}h + ${data.extra_ot_hours} extra hr × ${formatPeso(data.ot_hourly_rate)}`
+                    : `${data.ot_days} rest days × ${formatPeso(data.ot_hourly_rate)} × ${data.ot_hours}h`
+                }
                 value={formatPeso(data.ot_pay)}
               />
+              <BreakdownRow label="Total work time" value={formatWorkedHours(data.worked_hours ?? data.regular_hours ?? 0)} />
               <div className="border-t border-line pt-4">
                 <BreakdownRow label="Total salary" value={formatPeso(data.total_salary)} strong />
               </div>

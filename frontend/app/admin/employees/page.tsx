@@ -45,7 +45,6 @@ export default function ManageEmployees() {
   const [error, setError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pendingRemove, setPendingRemove] = useState<Employee | null>(null);
   const [pendingAdd, setPendingAdd] = useState<{
@@ -65,8 +64,16 @@ export default function ManageEmployees() {
   const [roleTitle, setRoleTitle] = useState("");
   const [roleFee, setRoleFee] = useState("");
   const [editingRole, setEditingRole] = useState<JobRole | null>(null);
+  const [editTitle, setEditTitle] = useState("");
   const [editFee, setEditFee] = useState("");
+  const [editDays, setEditDays] = useState<number[]>([0, 1, 2, 3, 4]);
   const [editNameQuery, setEditNameQuery] = useState("");
+  const [pendingSaveRole, setPendingSaveRole] = useState<{
+    role: JobRole;
+    title: string;
+    perDayFee: number;
+    workDays: number[];
+  } | null>(null);
   const [roleError, setRoleError] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [roleBusy, setRoleBusy] = useState(false);
@@ -74,12 +81,6 @@ export default function ManageEmployees() {
   const [pendingRemoveRole, setPendingRemoveRole] = useState<JobRole | null>(null);
   const [profileId, setProfileId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), 4000);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
 
   useEffect(() => {
     if (!added) return;
@@ -105,11 +106,28 @@ export default function ManageEmployees() {
     return () => window.clearTimeout(timer);
   }, [roleDone]);
 
+  const overlayOpen = Boolean(
+    profileId ||
+      showAdd ||
+      showRoles ||
+      editingRole ||
+      pendingSaveRole ||
+      pendingRemoveRole ||
+      roleDone ||
+      addFail ||
+      added ||
+      pendingAdd ||
+      removed ||
+      pendingRemove,
+  );
+
   useEffect(() => {
-    if (!profileId) return;
+    if (!overlayOpen) return;
     const scrollY = window.scrollY;
+    const html = document.documentElement;
     const body = document.body;
     const previous = {
+      htmlOverflow: html.style.overflow,
       position: body.style.position,
       top: body.style.top,
       left: body.style.left,
@@ -117,6 +135,7 @@ export default function ManageEmployees() {
       width: body.style.width,
       overflow: body.style.overflow,
     };
+    html.style.overflow = "hidden";
     body.style.position = "fixed";
     body.style.top = `-${scrollY}px`;
     body.style.left = "0";
@@ -124,6 +143,7 @@ export default function ManageEmployees() {
     body.style.width = "100%";
     body.style.overflow = "hidden";
     return () => {
+      html.style.overflow = previous.htmlOverflow;
       body.style.position = previous.position;
       body.style.top = previous.top;
       body.style.left = previous.left;
@@ -132,7 +152,7 @@ export default function ManageEmployees() {
       body.style.overflow = previous.overflow;
       window.scrollTo(0, scrollY);
     };
-  }, [profileId]);
+  }, [overlayOpen]);
 
   const jobs = useMemo(() => {
     const titles = jobRoles.map((role) => role.title);
@@ -177,7 +197,6 @@ export default function ManageEmployees() {
 
   async function addEmployee(event: FormEvent) {
     event.preventDefault();
-    setNotice(null);
     const perDayFee = Number(fee);
     const jobTitle = position.trim();
     const problems: Record<string, string> = {};
@@ -210,7 +229,6 @@ export default function ManageEmployees() {
   async function confirmAdd() {
     if (!pendingAdd) return;
     setAdding(true);
-    setNotice(null);
     try {
       const created = await api.addEmployee({
         name: pendingAdd.name,
@@ -260,7 +278,6 @@ export default function ManageEmployees() {
     if (!pendingRemove) return;
     const employee = pendingRemove;
     setBusyId(employee.id);
-    setNotice(null);
     try {
       await api.removeEmployee(employee.id);
       setEmployees((current) => current.filter((row) => row.id !== employee.id));
@@ -287,7 +304,6 @@ export default function ManageEmployees() {
 
   function closeProfile() {
     setProfileId(null);
-    setNotice(null);
   }
 
   async function addRole(event: FormEvent) {
@@ -305,7 +321,7 @@ export default function ManageEmployees() {
     setRoleBusy(true);
     setRoleError(null);
     try {
-      const created = await api.addJobRole(title, perDayFee);
+      const created = await api.addJobRole(title, perDayFee, [0, 1, 2, 3, 4]);
       setJobRoles((current) => [...current, created].sort((a, b) => a.title.localeCompare(b.title)));
       setRoleTitle("");
       setRoleFee("");
@@ -317,21 +333,56 @@ export default function ManageEmployees() {
     }
   }
 
-  async function saveRoleFee(role: JobRole) {
+  function sameDays(left: number[], right: number[]) {
+    return [...left].sort((a, b) => a - b).join(",") === [...right].sort((a, b) => a - b).join(",");
+  }
+
+  function askSaveRole(role: JobRole) {
+    const title = editTitle.trim();
     const perDayFee = Number(editFee);
-    if (!Number.isFinite(perDayFee) || perDayFee <= 0) {
+    if (!title) {
+      setEditError("Enter a job title.");
+      return;
+    }
+    if (!editFee.trim() || !Number.isFinite(perDayFee) || perDayFee <= 0) {
       setEditError("Enter a per day fee greater than 0.");
       return;
     }
+    if (editDays.length === 0) {
+      setEditError("Choose at least one work day.");
+      return;
+    }
+    if (title === role.title && perDayFee === role.per_day_fee && sameDays(editDays, role.work_days ?? [0, 1, 2, 3, 4])) {
+      setEditError("Nothing to save.");
+      return;
+    }
+    setEditError(null);
+    setPendingSaveRole({ role, title, perDayFee, workDays: [...editDays].sort((a, b) => a - b) });
+  }
+
+  async function confirmSaveRole() {
+    if (!pendingSaveRole) return;
+    const { role, title, perDayFee, workDays } = pendingSaveRole;
     setRoleBusy(true);
     setEditError(null);
     try {
-      const updated = await api.updateJobRole(role.id, perDayFee);
+      const updated = await api.updateJobRole(role.id, {
+        title,
+        per_day_fee: perDayFee,
+        work_days: workDays,
+      });
       setJobRoles((current) => current.map((row) => (row.id === updated.id ? updated : row)));
+      if (title !== role.title) {
+        setEmployees((current) =>
+          current.map((person) => (person.position === role.title ? { ...person, position: title } : person)),
+        );
+      }
+      setPendingSaveRole(null);
       setEditingRole(null);
       setRoleDone({ title: updated.title, action: "updated" });
     } catch (e) {
-      setEditError(e instanceof ApiError ? e.message : "Could not update that fee.");
+      setPendingSaveRole(null);
+      setEditError(e instanceof ApiError ? e.message : "Could not update that job.");
     } finally {
       setRoleBusy(false);
     }
@@ -359,7 +410,6 @@ export default function ManageEmployees() {
 
   function saveProfile(updated: Employee) {
     setEmployees((current) => current.map((row) => (row.id === updated.id ? updated : row)));
-    setNotice(`${updated.name} was updated.`);
     setError(null);
     void api.jobRoles().then(setJobRoles).catch(() => undefined);
   }
@@ -375,7 +425,7 @@ export default function ManageEmployees() {
 
       <div className="space-y-6">
         {error && !profile && <ErrorNote message={error} />}
-        {loading ? <LoadingState /> : <>
+        {loading ? <LoadingState layout="table" label="Loading employees" /> : <>
 
         <Card className="overflow-hidden p-0">
           <div className="px-6 pt-6">
@@ -485,6 +535,7 @@ export default function ManageEmployees() {
             <ProfilePanel
               employee={profile}
               jobs={jobs}
+              jobRoles={jobRoles}
               month={payroll?.month ?? ""}
               months={availableMonths}
               error={error}
@@ -542,7 +593,10 @@ export default function ManageEmployees() {
                     onChange={(value) => {
                       setPosition(value);
                       const role = jobRoles.find((item) => item.title === value);
-                      if (role) setFee(String(role.per_day_fee));
+                      if (role) {
+                        setFee(String(role.per_day_fee));
+                        setAddDays(role.work_days?.length ? [...role.work_days] : [0, 1, 2, 3, 4]);
+                      }
                     }}
                     placeholder={jobs.length === 0 ? "Add a job first" : "Select a position"}
                     options={jobs}
@@ -681,7 +735,7 @@ export default function ManageEmployees() {
                         <div className="min-w-0">
                           <p className="text-sm font-medium text-heading">{role.title}</p>
                           <p className="text-xs text-muted">
-                            {formatPeso(role.per_day_fee)} per day
+                            {formatPeso(role.per_day_fee)} per day · {formatWorkWeek(role.work_days ?? [0, 1, 2, 3, 4])}
                             {used
                               ? ` · ${role.employee_count} employee${role.employee_count === 1 ? "" : "s"}`
                               : " · Not assigned yet"}
@@ -691,7 +745,9 @@ export default function ManageEmployees() {
                           type="button"
                           onClick={() => {
                             setEditingRole(role);
+                            setEditTitle(role.title);
                             setEditFee(String(role.per_day_fee));
+                            setEditDays(role.work_days?.length ? [...role.work_days] : [0, 1, 2, 3, 4]);
                             setEditNameQuery("");
                             setEditError(null);
                           }}
@@ -730,9 +786,17 @@ export default function ManageEmployees() {
                 <X className="size-4" />
               </button>
               <h3 id="edit-role-title" className="pr-10 text-center text-lg font-semibold text-heading">Edit job</h3>
-              <p className="mt-1 text-center text-sm text-muted">{editingRole.title}</p>
+              <p className="mt-1 text-center text-sm text-muted">Job title, daily fee, and default work days.</p>
             </div>
             <label className="mt-5 block text-sm font-medium text-heading">
+              Job title
+              <input
+                value={editTitle}
+                onChange={(event) => setEditTitle(event.target.value)}
+                className={`${controlClass} mt-1.5`}
+              />
+            </label>
+            <label className="mt-4 block text-sm font-medium text-heading">
               Per day fee
               <input
                 inputMode="decimal"
@@ -741,6 +805,34 @@ export default function ManageEmployees() {
                 className={`${controlClass} mt-1.5`}
               />
             </label>
+            <div className="mt-4">
+              <p className="text-sm font-medium text-heading">Default work days</p>
+              <p className="mt-1 text-sm text-muted">{formatWorkWeek(editDays)}</p>
+              <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Default work days for this job">
+                {WEEKDAY_LETTER.map((letter, day) => {
+                  const on = editDays.includes(day);
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      aria-pressed={on}
+                      aria-label={WEEKDAY_SHORT[day]}
+                      onClick={() =>
+                        setEditDays((current) =>
+                          current.includes(day) ? current.filter((item) => item !== day) : [...current, day].sort((a, b) => a - b),
+                        )
+                      }
+                      className={`size-9 rounded-full text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 ${
+                        on ? "bg-navy text-white" : "bg-line/60 text-muted hover:text-violet"
+                      }`}
+                    >
+                      {letter}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-2 text-xs text-muted">New employees in this job start with these days. You can still change them when adding someone.</p>
+            </div>
             {editError && <p className="mt-3 text-sm text-red-600">{editError}</p>}
             <div className="mt-5">
               <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">Employees in this job</p>
@@ -787,8 +879,70 @@ export default function ManageEmployees() {
                 <Trash2 className="size-4" />
                 Remove job
               </button>
-              <Button type="button" disabled={roleBusy} onClick={() => void saveRoleFee(editingRole)}>
-                {roleBusy ? "Saving…" : "Save"}
+              <Button type="button" disabled={roleBusy} onClick={() => askSaveRole(editingRole)}>
+                Save
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingSaveRole && (
+        <div className="fixed inset-0 z-[70] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => !roleBusy && setPendingSaveRole(null)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="save-job-title"
+            className="w-full max-w-md rounded-3xl border border-line bg-white p-6 text-center shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <p id="save-job-title" className="text-lg font-semibold text-heading">Save these job changes?</p>
+            <p className="mt-2 text-sm text-muted">
+              {pendingSaveRole.role.employee_count === 0
+                ? "No employees have this job yet."
+                : `${pendingSaveRole.role.employee_count} employee${pendingSaveRole.role.employee_count === 1 ? "" : "s"} currently ${pendingSaveRole.role.employee_count === 1 ? "has" : "have"} this job.`}
+            </p>
+            <dl className="mt-5 overflow-hidden rounded-2xl border border-line bg-paper text-left text-sm">
+              {[
+                [
+                  "Job title",
+                  pendingSaveRole.title === pendingSaveRole.role.title
+                    ? pendingSaveRole.title
+                    : `${pendingSaveRole.role.title} → ${pendingSaveRole.title}`,
+                ],
+                [
+                  "Per day fee",
+                  pendingSaveRole.perDayFee === pendingSaveRole.role.per_day_fee
+                    ? formatPeso(pendingSaveRole.perDayFee)
+                    : `${formatPeso(pendingSaveRole.role.per_day_fee)} → ${formatPeso(pendingSaveRole.perDayFee)}`,
+                ],
+                [
+                  "Work days",
+                  sameDays(pendingSaveRole.workDays, pendingSaveRole.role.work_days ?? [0, 1, 2, 3, 4])
+                    ? formatWorkWeek(pendingSaveRole.workDays)
+                    : `${formatWorkWeek(pendingSaveRole.role.work_days ?? [0, 1, 2, 3, 4])} → ${formatWorkWeek(pendingSaveRole.workDays)}`,
+                ],
+              ].map(([label, value]) => (
+                <div key={label} className="grid grid-cols-[6.75rem_1fr] items-start gap-x-3 px-4 py-2.5">
+                  <dt className="text-muted">{label}</dt>
+                  <dd className="min-w-0 text-left font-medium text-heading">{value}</dd>
+                </div>
+              ))}
+            </dl>
+            {pendingSaveRole.title !== pendingSaveRole.role.title && pendingSaveRole.role.employee_count > 0 && (
+              <p className="mt-3 text-sm text-muted">
+                Their position name will update to {pendingSaveRole.title}.
+              </p>
+            )}
+            <p className="mt-3 text-xs text-muted">
+              Work days apply to new employees. Current work weeks stay as they are.
+            </p>
+            <div className="mt-6 flex justify-center gap-2">
+              <Button type="button" variant="outline" disabled={roleBusy} onClick={() => setPendingSaveRole(null)}>
+                Cancel
+              </Button>
+              <Button type="button" disabled={roleBusy} onClick={() => void confirmSaveRole()}>
+                {roleBusy ? "Saving…" : "Confirm"}
               </Button>
             </div>
           </div>
@@ -824,6 +978,7 @@ export default function ManageEmployees() {
         <div className="fixed inset-0 z-[70] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setRoleDone(null)}>
           <div
             role="status"
+            aria-modal="true"
             aria-live="polite"
             className="w-full max-w-sm rounded-3xl border border-line bg-white px-8 py-10 text-center shadow-xl"
             onClick={(event) => event.stopPropagation()}
@@ -840,18 +995,10 @@ export default function ManageEmployees() {
               {roleDone.action === "added"
                 ? `${roleDone.title} is now in Available jobs.`
                 : roleDone.action === "updated"
-                  ? `The per day fee for ${roleDone.title} was saved.`
+                  ? `${roleDone.title} was saved.`
                   : `${roleDone.title} was removed from Available jobs.`}
             </p>
           </div>
-        </div>
-      )}
-
-      {notice && (
-        <div className="pointer-events-none fixed top-6 right-0 left-0 z-40 flex justify-center px-4 lg:left-64">
-          <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700 shadow-lg">
-            {notice}
-          </p>
         </div>
       )}
 
@@ -877,7 +1024,6 @@ export default function ManageEmployees() {
                 onClick={() => {
                   setAddFail(null);
                   signOut();
-                  router.replace("/login");
                 }}
               >
                 Sign in
@@ -891,6 +1037,7 @@ export default function ManageEmployees() {
         <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setAdded(null)}>
           <div
             role="status"
+            aria-modal="true"
             aria-live="polite"
             className="w-full max-w-sm rounded-3xl border border-line bg-white px-8 py-10 text-center shadow-xl"
             onClick={(event) => event.stopPropagation()}
@@ -954,6 +1101,7 @@ export default function ManageEmployees() {
         <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setRemoved(null)}>
           <div
             role="status"
+            aria-modal="true"
             aria-live="polite"
             className="w-full max-w-sm rounded-3xl border border-line bg-white px-8 py-10 text-center shadow-xl"
             onClick={(event) => event.stopPropagation()}
@@ -1007,6 +1155,7 @@ export default function ManageEmployees() {
 function ProfilePanel({
   employee,
   jobs,
+  jobRoles,
   month,
   months,
   error,
@@ -1017,6 +1166,7 @@ function ProfilePanel({
 }: {
   employee: Employee;
   jobs: string[];
+  jobRoles: JobRole[];
   month: string;
   months: string[];
   error: string | null;
@@ -1037,6 +1187,7 @@ function ProfilePanel({
   const [workDays, setWorkDays] = useState<number[]>(employee.work_days);
   const [saving, setSaving] = useState(false);
   const [savingDays, setSavingDays] = useState(false);
+  const [saved, setSaved] = useState<null | "job" | "week">(null);
 
   useEffect(() => {
     if (!attendanceMonth) return;
@@ -1086,6 +1237,7 @@ function ProfilePanel({
     setAttendanceByMonth({});
     setAttendanceMonth(month);
     setPayrollMonth(month);
+    setSaved(null);
     // Reset only when a different employee is opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [employee.id]);
@@ -1108,7 +1260,9 @@ function ProfilePanel({
         per_day_fee: perDayFee,
       });
       onSaved(updated);
+      notifyNotificationsChanged();
       setEditing(false);
+      setSaved("job");
     } catch (e) {
       onError(e instanceof ApiError ? e.message : "Could not update employee.");
     } finally {
@@ -1130,6 +1284,7 @@ function ProfilePanel({
       const updated = await api.updateEmployee(employee.id, { work_days: workDays });
       onSaved(updated);
       await onWorkWeekSaved();
+      setSaved("week");
       if (attendanceMonth) {
         const row = await api.payrollDetail(employee.id, attendanceMonth);
         setAttendanceByMonth((current) => ({ ...current, [attendanceMonth]: row }));
@@ -1143,6 +1298,12 @@ function ProfilePanel({
 
   const savedWorkDays = [...employee.work_days].sort((a, b) => a - b).join(",");
   const workWeekChanged = [...workDays].sort((a, b) => a - b).join(",") !== savedWorkDays;
+  const nextJobTitle = (position === "other" ? customJob : position).trim();
+  const nextFee = Number(fee);
+  const jobDirty =
+    nextJobTitle !== employee.position.trim() ||
+    !Number.isFinite(nextFee) ||
+    nextFee !== Number(employee.per_day_fee);
 
   const attendance = attendanceMonth ? attendanceByMonth[attendanceMonth] : undefined;
   const email = employee.email?.trim() || "No login yet";
@@ -1150,6 +1311,7 @@ function ProfilePanel({
   const address = employee.location?.trim() || "—";
 
   return (
+    <>
     <div role="dialog" aria-modal="true" aria-labelledby="profile-title" className="overflow-hidden rounded-3xl border border-line bg-white shadow-xl">
       <div className="relative border-b border-violet/10 bg-linear-to-r from-violet/15 via-lilac/40 to-white px-5 py-3">
         <button type="button" className="absolute top-3.5 right-3.5 rounded-full p-1 text-muted hover:text-violet" aria-label="Close profile" onClick={onClose}>
@@ -1223,7 +1385,18 @@ function ProfilePanel({
                   <div className="grid grid-cols-[9.5rem_1fr] items-center gap-4 py-1.5 text-sm">
                     <p className="text-muted">Position</p>
                     <div>
-                      <ChoiceSelect flush value={position} onChange={setPosition} placeholder="Select a position" options={jobs} otherLabel="Others/Specify" />
+                      <ChoiceSelect
+                        flush
+                        value={position}
+                        onChange={(value) => {
+                          setPosition(value);
+                          const role = jobRoles.find((item) => item.title === value);
+                          if (role) setFee(String(role.per_day_fee));
+                        }}
+                        placeholder="Select a position"
+                        options={jobs}
+                        otherLabel="Others/Specify"
+                      />
                       {position === "other" && (
                         <input value={customJob} onChange={(e) => setCustomJob(e.target.value)} placeholder="Type the job title" className={`${controlClass} mt-2`} />
                       )}
@@ -1238,7 +1411,7 @@ function ProfilePanel({
                     <Button variant="outline" disabled={saving} onClick={() => setEditing(false)}>
                       Cancel
                     </Button>
-                    <Button disabled={saving} onClick={save}>
+                    <Button disabled={saving || !jobDirty} onClick={save}>
                       {saving ? "Saving…" : "Save"}
                     </Button>
                   </div>
@@ -1254,7 +1427,6 @@ function ProfilePanel({
             <InfoCard icon={<Shield className="size-4" />} title="Account information">
               <FactRow label="Account role" value="Employee" />
               <FactRow label="Account status" value="Active" tone="good" />
-              <FactRow label="Last login" value="—" />
             </InfoCard>
           </div>
         )}
@@ -1345,6 +1517,32 @@ function ProfilePanel({
         <Button type="button" onClick={onClose}>Close</Button>
       </div>
     </div>
+      {saved && (
+        <div className="fixed inset-0 z-[70] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setSaved(null)}>
+          <div
+            role="status"
+            aria-live="polite"
+            className="w-full max-w-sm rounded-3xl border border-line bg-white px-8 py-10 text-center shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <SuccessCheck />
+            <p className="mt-5 text-lg font-semibold text-heading">
+              {saved === "week" ? "Work week saved" : "Employee saved"}
+            </p>
+            <p className="mt-2 text-sm text-muted">
+              {saved === "week"
+                ? "The work week used for salary was updated."
+                : employee.email?.trim()
+                  ? "Position and daily fee were updated. We emailed the employee the changes."
+                  : "Position and daily fee were updated."}
+            </p>
+            <Button className="mt-6" onClick={() => setSaved(null)}>
+              Done
+            </Button>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 

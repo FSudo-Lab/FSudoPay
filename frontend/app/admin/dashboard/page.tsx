@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Card, ErrorNote, LoadingState, PageBanner, StatCard } from "@/components/ui";
+import { Card, ErrorNote, LoadingState, PageBanner, Shimmer, StatCard } from "@/components/ui";
 import { api, ApiError, type Employee, type PayrollSummary } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatPeso } from "@/lib/format";
@@ -15,21 +15,52 @@ export default function HrDashboard() {
   const [hourlyRate, setHourlyRate] = useState<number | null>(null);
   const [holidayCount, setHolidayCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [peopleReady, setPeopleReady] = useState(false);
+  const [summaryReady, setSummaryReady] = useState(false);
+  const [settingsReady, setSettingsReady] = useState(false);
 
   useEffect(() => {
     if (!ready) return;
-    setLoading(true);
-    const summaryPromise = api.months().then((months) => (months[0] ? api.payroll(months[0]) : null));
-    Promise.all([api.employees(), api.settings(), summaryPromise])
-      .then(([rows, settings, summary]) => {
-        setEmployees(rows);
+    let active = true;
+    api
+      .employees()
+      .then((rows) => {
+        if (active) setEmployees(rows);
+      })
+      .catch((e: ApiError) => {
+        if (active) setError(e.message);
+      })
+      .finally(() => {
+        if (active) setPeopleReady(true);
+      });
+    api
+      .settings()
+      .then((settings) => {
+        if (!active) return;
         setHourlyRate(settings.ot_hourly_rate);
         setHolidayCount(settings.holidays.length);
-        setSummary(summary);
       })
-      .catch((e: ApiError) => setError(e.message))
-      .finally(() => setLoading(false));
+      .catch((e: ApiError) => {
+        if (active) setError(e.message);
+      })
+      .finally(() => {
+        if (active) setSettingsReady(true);
+      });
+    api
+      .months()
+      .then((months) => (months[0] ? api.payroll(months[0]) : null))
+      .then((next) => {
+        if (active) setSummary(next);
+      })
+      .catch((e: ApiError) => {
+        if (active) setError(e.message);
+      })
+      .finally(() => {
+        if (active) setSummaryReady(true);
+      });
+    return () => {
+      active = false;
+    };
   }, [ready]);
 
   const jobs = new Map<string, number>();
@@ -59,54 +90,121 @@ export default function HrDashboard() {
         </div>
       )}
 
-      {loading ? <LoadingState /> : <div className="space-y-6">
+      {!peopleReady && !summaryReady && !settingsReady ? (
+        <LoadingState label="Loading dashboard" />
+      ) : (
+      <div className="space-y-6">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <StatCard accent label="Employees" value={employees.length} hint={`${jobRows.length} jobs`} />
-          <StatCard
-            label="Payroll this month"
-            value={summary ? formatPeso(summary.total_payroll) : "—"}
-            hint={summary ? formatMonth(summary.month) : undefined}
-          />
-          <StatCard label="Unpaid" value={summary ? formatPeso(summary.total_unpaid) : "—"} />
-          <StatCard
-            label="Paid employees"
-            value={summary ? `${summary.paid_count} / ${summary.employee_count}` : "—"}
-          />
+          {peopleReady ? (
+            <StatCard accent label="Employees" value={employees.length} hint={`${jobRows.length} jobs`} />
+          ) : (
+            <StatGhost accent />
+          )}
+          {summaryReady ? (
+            <StatCard
+              label="Payroll this month"
+              value={summary ? formatPeso(summary.total_payroll) : "—"}
+              hint={summary ? formatMonth(summary.month) : undefined}
+            />
+          ) : (
+            <StatGhost />
+          )}
+          {summaryReady ? (
+            <StatCard label="Unpaid" value={summary ? formatPeso(summary.total_unpaid) : "—"} />
+          ) : (
+            <StatGhost />
+          )}
+          {summaryReady ? (
+            <StatCard
+              label="Paid employees"
+              value={summary ? `${summary.paid_count} / ${summary.employee_count}` : "—"}
+            />
+          ) : (
+            <StatGhost />
+          )}
         </div>
 
         <div className="grid gap-4 lg:grid-cols-2">
           <Card>
             <h2 className="text-lg font-semibold text-heading">Employees by job</h2>
-            <ul className="mt-4 divide-y divide-line">
-              {jobRows.map(([job, count]) => (
-                <li key={job} className="flex items-center justify-between py-3 text-sm">
-                  <span className="text-heading">{job}</span>
-                  <span className="font-semibold text-violet">{count}</span>
-                </li>
-              ))}
-            </ul>
+            {peopleReady ? (
+              <ul className="mt-4 divide-y divide-line">
+                {jobRows.map(([job, count]) => (
+                  <li key={job} className="flex items-center justify-between py-3 text-sm">
+                    <span className="text-heading">{job}</span>
+                    <span className="font-semibold text-violet">{count}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="mt-4 space-y-3" role="status" aria-label="Loading jobs">
+                {Array.from({ length: 5 }, (_, index) => (
+                  <div key={index} className="flex items-center justify-between py-2">
+                    <Shimmer className="h-3 w-36" />
+                    <Shimmer className="h-3 w-8" />
+                  </div>
+                ))}
+              </div>
+            )}
           </Card>
 
           <Card>
             <h2 className="text-lg font-semibold text-heading">This month</h2>
-            <dl className="mt-4 space-y-3 text-sm">
-              <SummaryRow label="Paid" value={summary ? formatPeso(summary.total_paid) : "—"} />
-              <SummaryRow label="Unpaid" value={summary ? formatPeso(summary.total_unpaid) : "—"} />
-              <SummaryRow label="Overtime days" value={String(otDays)} />
-              <SummaryRow label="Holiday days worked" value={String(holidayDays)} />
-            </dl>
+            {summaryReady ? (
+              <dl className="mt-4 space-y-3 text-sm">
+                <SummaryRow label="Paid" value={summary ? formatPeso(summary.total_paid) : "—"} />
+                <SummaryRow label="Unpaid" value={summary ? formatPeso(summary.total_unpaid) : "—"} />
+                <SummaryRow label="Overtime days" value={String(otDays)} />
+                <SummaryRow label="Holiday days worked" value={String(holidayDays)} />
+              </dl>
+            ) : (
+              <div className="mt-4 space-y-3" role="status" aria-label="Loading this month">
+                {Array.from({ length: 4 }, (_, index) => (
+                  <div key={index} className="flex items-center justify-between">
+                    <Shimmer className="h-3 w-28" />
+                    <Shimmer className="h-3 w-16" />
+                  </div>
+                ))}
+              </div>
+            )}
             <h2 className="mt-8 text-lg font-semibold text-heading">Rates</h2>
-            <dl className="mt-4 space-y-3 text-sm">
-              <SummaryRow label="Overtime" value={hourlyRate === null ? "—" : `${formatPeso(hourlyRate)} / hour`} />
-              <SummaryRow label="Holiday" value="2 × daily fee" />
-              <SummaryRow label="Holiday dates" value={String(holidayCount)} />
-            </dl>
+            {settingsReady ? (
+              <dl className="mt-4 space-y-3 text-sm">
+                <SummaryRow label="Overtime" value={hourlyRate === null ? "—" : `${formatPeso(hourlyRate)} / hour`} />
+                <SummaryRow label="Holiday" value="2 × daily fee" />
+                <SummaryRow label="Holiday dates" value={String(holidayCount)} />
+              </dl>
+            ) : (
+              <div className="mt-4 space-y-3" role="status" aria-label="Loading rates">
+                {Array.from({ length: 3 }, (_, index) => (
+                  <div key={index} className="flex items-center justify-between">
+                    <Shimmer className="h-3 w-24" />
+                    <Shimmer className="h-3 w-20" />
+                  </div>
+                ))}
+              </div>
+            )}
           </Card>
         </div>
 
         <Card>
           <h2 className="text-lg font-semibold text-heading">Recently added employees</h2>
-          {recent.length === 0 ? (
+          {!peopleReady ? (
+            <div className="mt-4 space-y-3" role="status" aria-label="Loading recent employees">
+              {Array.from({ length: 4 }, (_, index) => (
+                <div key={index} className="flex items-center justify-between gap-3 py-2">
+                  <div className="flex flex-1 items-center gap-3">
+                    <Shimmer className="size-10 rounded-full" />
+                    <div className="flex-1 space-y-2">
+                      <Shimmer className="h-3 w-40" />
+                      <Shimmer className="h-3 w-24" />
+                    </div>
+                  </div>
+                  <Shimmer className="h-3 w-20" />
+                </div>
+              ))}
+            </div>
+          ) : recent.length === 0 ? (
             <p className="mt-4 text-sm text-muted">No employees yet.</p>
           ) : (
             <ul className="mt-4 divide-y divide-line">
@@ -129,7 +227,8 @@ export default function HrDashboard() {
             </ul>
           )}
         </Card>
-      </div>}
+      </div>
+      )}
     </>
   );
 }
@@ -190,6 +289,20 @@ function formatAdded(value: string | undefined) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
   return date.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
+}
+
+function StatGhost({ accent = false }: { accent?: boolean }) {
+  return (
+    <div
+      className={`rounded-2xl p-5 ${accent ? "bg-linear-to-br from-navy to-violet" : "border border-line bg-white"}`}
+      role="status"
+      aria-label="Loading"
+    >
+      <Shimmer accent={accent} className="h-3 w-20" />
+      <Shimmer accent={accent} className="mt-3 h-7 w-16" />
+      <Shimmer accent={accent} className="mt-2 h-3 w-24" />
+    </div>
+  );
 }
 
 function SummaryRow({ label, value }: { label: string; value: string }) {

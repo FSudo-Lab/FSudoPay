@@ -3,7 +3,7 @@
 import { Building2, Mail, MapPin, Shield, User } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ChangePassword, PhotoAvatar } from "@/components/profile-account";
-import { Button, Card, PageBanner } from "@/components/ui";
+import { Button, Card, LoadingState, PageBanner } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useAuth, useRequireRole } from "@/lib/auth";
 
@@ -45,7 +45,7 @@ export default function ProfilePage() {
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  if (!ready || !user) return null;
+  if (!ready || !user) return <LoadingState layout="list" label="Loading profile" />;
 
   const position = jobTitle(user.position ?? "");
   const joined = joinedLabel(user.joined_at);

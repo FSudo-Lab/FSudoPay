@@ -3,31 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
-import { Card, ErrorNote, PageBanner, StatCard } from "@/components/ui";
+import { Card, ErrorNote, LoadingState, PageBanner, StatCard } from "@/components/ui";
 import { api, ApiError, type PayrollDetail } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
-import { formatMonth, formatWorkWeek, WEEKDAY_SHORT } from "@/lib/format";
+import { formatMonth, formatPeso, formatWorkWeek, WEEKDAY_SHORT } from "@/lib/format";
+import { holidayOn } from "@/lib/holidays";
 
-// Philippine public holidays — month is 1-based, year-agnostic
-const PH_HOLIDAYS: { month: number; day: number; name: string; type: "regular" | "special" }[] = [
-  { month: 1,  day: 1,  name: "New Year's Day",                      type: "regular" },
-  { month: 4,  day: 9,  name: "Araw ng Kagitingan",                  type: "regular" },
-  { month: 5,  day: 1,  name: "Labor Day",                           type: "regular" },
-  { month: 6,  day: 12, name: "Independence Day",                    type: "regular" },
-  { month: 8,  day: 21, name: "Ninoy Aquino Day",                    type: "special" },
-  { month: 8,  day: 25, name: "National Heroes Day",                 type: "regular" },
-  { month: 11, day: 1,  name: "All Saints' Day",                     type: "special" },
-  { month: 11, day: 2,  name: "All Souls' Day",                      type: "special" },
-  { month: 11, day: 30, name: "Bonifacio Day",                       type: "regular" },
-  { month: 12, day: 8,  name: "Feast of the Immaculate Conception",  type: "special" },
-  { month: 12, day: 24, name: "Christmas Eve",                       type: "special" },
-  { month: 12, day: 25, name: "Christmas Day",                       type: "regular" },
-  { month: 12, day: 30, name: "Rizal Day",                           type: "regular" },
-  { month: 12, day: 31, name: "New Year's Eve",                      type: "special" },
-];
-
-function getHoliday(month: number, day: number) {
-  return PH_HOLIDAYS.find((h) => h.month === month && h.day === day) ?? null;
+function isoFromParts(year: number, month: number, day: number): string {
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 export default function MySchedule() {
@@ -64,8 +47,8 @@ export default function MySchedule() {
     for (let offset = 0; offset <= 90; offset++) {
       const dt = new Date(today);
       dt.setDate(today.getDate() + offset);
-      const h = getHoliday(dt.getMonth() + 1, dt.getDate());
-      if (h) result.push({ date: dt, name: h.name, type: h.type, daysUntil: offset });
+      const h = holidayOn(isoFromParts(dt.getFullYear(), dt.getMonth() + 1, dt.getDate()));
+      if (h) result.push({ date: dt, name: h.name, type: h.kind, daysUntil: offset });
     }
     return result.slice(0, 6);
   }, []);
@@ -80,13 +63,15 @@ export default function MySchedule() {
 
       {error && <div className="mb-6"><ErrorNote message={error} /></div>}
 
+      {!data && !error && <LoadingState label="Loading schedule" />}
+
       {data && (
         <div className="space-y-6">
           {/* Stat cards */}
           <div className="grid gap-4 sm:grid-cols-3">
             <StatCard accent label="Days worked" value={data.days_worked} hint={formatMonth(data.month)} />
             <StatCard label="Regular days" value={data.regular_days} hint="Within work week" />
-            <StatCard label="Overtime days" value={data.ot_days} hint={`${data.ot_multiplier}× rate`} />
+            <StatCard label="Overtime days" value={data.ot_days} hint={`${formatPeso(data.ot_hourly_rate)}/hr`} />
           </div>
 
           {/* Two-column layout */}
@@ -276,7 +261,8 @@ function MonthCalendar({ data }: { data: PayrollDetail }) {
     for (let d = 1; d <= daysInMonth; d++) {
       const iso = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
       const date = new Date(y, m - 1, d);
-      const holiday = getHoliday(m, d);
+      const found = holidayOn(iso);
+      const holiday = found ? { name: found.name, type: found.kind } : null;
       let kind: FilledCell["kind"] = "off";
       if (regular.has(iso)) kind = "regular";
       else if (ot.has(iso)) kind = "ot";

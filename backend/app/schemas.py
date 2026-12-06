@@ -127,6 +127,7 @@ class TimePunch(BaseModel):
     time_out: str | None = None
     on_break: bool = False
     breaks: list[BreakSpan] = Field(default_factory=list)
+    earnings: float | None = None
 
 
 class TimeLog(TimePunch):
@@ -143,16 +144,20 @@ class JobRoleOut(BaseModel):
     id: str
     title: str
     per_day_fee: float
+    work_days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4])
     employee_count: int = 0
 
 
 class JobRoleCreate(BaseModel):
     title: str = Field(min_length=1, max_length=80)
     per_day_fee: float = Field(gt=0, le=100000)
+    work_days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4])
 
 
 class JobRoleUpdate(BaseModel):
-    per_day_fee: float = Field(gt=0, le=100000)
+    title: str | None = Field(default=None, min_length=1, max_length=80)
+    per_day_fee: float | None = Field(default=None, gt=0, le=100000)
+    work_days: list[int] | None = None
 
 
 class EmployeeCreate(BaseModel):
@@ -174,6 +179,10 @@ class EmployeeUpdate(BaseModel):
 
 class PaidUpdate(BaseModel):
     paid: bool
+
+
+class TotalUpdate(BaseModel):
+    total_salary: float = Field(gt=0, le=10_000_000)
 
 
 class LeaveOut(BaseModel):
@@ -302,14 +311,27 @@ class PayrollRow(BaseModel):
     ot_hours: int
     holiday_day_rate: float
     regular_days: int
+    regular_hours: float = 0
+    worked_hours: float = 0
     ot_days: int
     holiday_days: int
     days_worked: int
     regular_pay: float
     ot_pay: float
+    extra_ot_hours: float = 0
+    extra_ot_pay: float = 0
     holiday_pay: float
     total_salary: float
     paid: bool
+
+
+class PayrollDay(BaseModel):
+    work_date: str
+    kind: str
+    time_in: str | None = None
+    time_out: str | None = None
+    breaks: list[BreakSpan] = Field(default_factory=list)
+    earnings: float | None = None
 
 
 class PayrollDetail(PayrollRow):
@@ -317,6 +339,7 @@ class PayrollDetail(PayrollRow):
     ot_dates: list[str]
     holiday_dates: list[str]
     work_days: list[int]
+    days: list[PayrollDay] = Field(default_factory=list)
 
 
 class PayrollEmployeeDetail(PayrollDetail):

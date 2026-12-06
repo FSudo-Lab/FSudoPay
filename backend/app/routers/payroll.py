@@ -3,7 +3,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import auth, store
-from ..schemas import PaidUpdate, PayrollDetail, PayrollEmployeeDetail, PayrollSummary, ReportOut
+from ..schemas import PaidUpdate, PayrollDetail, PayrollEmployeeDetail, PayrollSummary, ReportOut, TotalUpdate
 from ..services import payroll as payroll_service
 
 router = APIRouter(tags=["payroll"])
@@ -82,6 +82,20 @@ def set_paid(
     return {"employee_id": employee_id, "month": month, "paid": body.paid}
 
 
+@router.patch("/payroll/{employee_id}/{month}/total")
+def set_month_total(
+    employee_id: str,
+    month: str,
+    body: TotalUpdate,
+    _: dict = Depends(auth.require_admin),
+) -> dict:
+    month = _valid_month(month)
+    saved = store.set_month_total(employee_id, month, body.total_salary)
+    if saved is None:
+        raise HTTPException(404, "Employee not found")
+    return saved
+
+
 # ---- employee (own salary only) -------------------------------------------
 @router.get("/me/salary", response_model=PayrollDetail)
 def my_salary(
@@ -103,12 +117,16 @@ def my_salaries(user: dict = Depends(auth.current_user)) -> list[dict]:
         by_month.setdefault(f"{day.year:04d}-{day.month:02d}", []).append(day)
     rows = []
     for month in store.available_months():
+        totals: dict[str, float] = {}
+        if month in (history.get("totals") or {}):
+            totals[employee["id"]] = history["totals"][month]
         context = {
             "days": {employee["id"]: by_month.get(month, [])},
             "paid": {employee["id"]: bool(history["paid"].get(month, False))},
             "holidays": history["holidays"],
             "hourly": history["hourly"],
             "holiday_rate": history["holiday_rate"],
+            "totals": totals,
         }
         row = payroll_service.compute_month(employee, month, context)
         row["work_days"] = employee["work_days"]

@@ -1,8 +1,10 @@
 import os
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from .cloud_store import CloudUnavailable, SLOW_NETWORK, _transient
 from .routers import auth, employees, payroll
 
 app = FastAPI(title="FSudoPay API", version="0.1.0")
@@ -22,6 +24,18 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(employees.router)
 app.include_router(payroll.router)
+
+
+@app.exception_handler(CloudUnavailable)
+async def cloud_unavailable(_: Request, exc: CloudUnavailable) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": str(exc) or SLOW_NETWORK})
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(_: Request, exc: Exception) -> JSONResponse:
+    if _transient(exc):
+        return JSONResponse(status_code=503, content={"detail": SLOW_NETWORK})
+    raise exc
 
 
 @app.get("/health")

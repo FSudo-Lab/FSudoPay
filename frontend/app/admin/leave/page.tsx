@@ -85,7 +85,7 @@ export default function LeaveManagement() {
       <PageBanner art="leave" title="Leave management" subtitle="Review each request, then approve or reject it." />
       <div className="space-y-6">
         {error && !selected && <ErrorNote message={error} />}
-        {loading ? <LoadingState /> : <>
+        {loading ? <LoadingState layout="table" label="Loading leave" /> : <>
         {notice && (
           <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
             {notice}

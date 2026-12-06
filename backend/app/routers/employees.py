@@ -90,6 +90,15 @@ def my_time(user: dict = Depends(auth.current_user)) -> dict:
 
 @router.post("/me/time-in", response_model=TimePunch)
 def clock_in(user: dict = Depends(auth.current_user)) -> dict:
+    punch = _track(user, store.today_punch, store.staff_today)
+    if punch is None:
+        raise HTTPException(404, "Account not found")
+    if punch.get("time_in"):
+        return punch
+    if store.time_in_too_early():
+        raise HTTPException(422, store.TIME_IN_OPENS_MESSAGE)
+    if store.time_window_closed():
+        raise HTTPException(422, store.TIME_WINDOW_CLOSED_MESSAGE)
     return _saved_punch(_track(user, store.time_in, store.staff_time_in))
 
 
@@ -105,6 +114,15 @@ def clock_back(user: dict = Depends(auth.current_user)) -> dict:
 
 @router.post("/me/time-out", response_model=TimePunch)
 def clock_out(user: dict = Depends(auth.current_user)) -> dict:
+    if store.time_window_closed():
+        punch = _track(user, store.today_punch, store.staff_today)
+        if punch is None:
+            raise HTTPException(404, "Account not found")
+        if not punch.get("time_in"):
+            raise HTTPException(409, "Time in first")
+        if punch.get("time_out"):
+            return punch
+        raise HTTPException(422, store.TIME_WINDOW_CLOSED_MESSAGE)
     return _saved_punch(_track(user, store.time_out, store.staff_time_out))
 
 
@@ -119,7 +137,7 @@ def list_job_roles(_: dict = Depends(auth.require_admin)) -> list[dict]:
 @router.post("/job-roles", response_model=JobRoleOut, status_code=201)
 def create_job_role(body: JobRoleCreate, _: dict = Depends(auth.require_admin)) -> dict:
     try:
-        created = store.add_job_role(body.title, body.per_day_fee)
+        created = store.add_job_role(body.title, body.per_day_fee, body.work_days)
     except store.RolesNotReady as exc:
         raise HTTPException(503, str(exc)) from exc
     if isinstance(created, str):
@@ -129,8 +147,10 @@ def create_job_role(body: JobRoleCreate, _: dict = Depends(auth.require_admin)) 
 
 @router.patch("/job-roles/{role_id}", response_model=JobRoleOut)
 def patch_job_role(role_id: str, body: JobRoleUpdate, _: dict = Depends(auth.require_admin)) -> dict:
+    if body.title is None and body.per_day_fee is None and body.work_days is None:
+        raise HTTPException(422, "Nothing to update")
     try:
-        updated = store.update_job_role(role_id, body.per_day_fee)
+        updated = store.update_job_role(role_id, title=body.title, per_day_fee=body.per_day_fee, work_days=body.work_days)
     except store.RolesNotReady as exc:
         raise HTTPException(503, str(exc)) from exc
     if updated == "Job not found":
@@ -203,6 +223,9 @@ def update_employee(
     if body.work_days is not None:
         if not body.work_days or any(d < 0 or d > 6 for d in body.work_days):
             raise HTTPException(422, "work_days must contain values from 0 (Mon) to 6 (Sun)")
+    current = store.get_employee(employee_id)
+    if current is None:
+        raise HTTPException(404, "Employee not found")
     updated = store.update_employee(
         employee_id,
         per_day_fee=body.per_day_fee,
@@ -212,7 +235,29 @@ def update_employee(
     )
     if updated is None:
         raise HTTPException(404, "Employee not found")
+    _email_job_changes(current, updated)
     return updated
+
+
+def _email_job_changes(before: dict, after: dict) -> None:
+    old_title = str(before.get("position") or "").strip() or "—"
+    new_title = str(after.get("position") or "").strip() or "—"
+    old_fee = float(before.get("per_day_fee") or 0)
+    new_fee = float(after.get("per_day_fee") or 0)
+    if old_title == new_title and round(old_fee, 2) == round(new_fee, 2):
+        return
+    email = str(after.get("email") or "").strip()
+    if not email:
+        return
+    mail.send_job_change(
+        name=str(after.get("name") or ""),
+        email=email,
+        old_position=old_title,
+        old_fee=f"₱{old_fee:,.2f}",
+        new_position=new_title,
+        new_fee=f"₱{new_fee:,.2f}",
+        company_name=str(store.get_settings().get("company_name") or "FSudoLab"),
+    )
 
 
 def _clock(value: str) -> str:

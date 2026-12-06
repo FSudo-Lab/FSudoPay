@@ -3,12 +3,13 @@
 import { BarChart2, Bell, CalendarDays, CalendarOff, CircleDollarSign, ClipboardList, Clock, FileText, LayoutDashboard, LogOut, Menu, Settings, User, Users, Wallet, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
-import { api } from "@/lib/api";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { api, warmupWorkspace } from "@/lib/api";
 import { needsOnboarding, useAuth } from "@/lib/auth";
 import { unreadSessionRequests } from "@/lib/session-requests";
+import { AuthSplash } from "./auth-splash";
 import { Logo } from "./logo";
-import { Button } from "./ui";
+import { Button, LoadingState, PageBanner, type PageArt } from "./ui";
 
 const ADMIN_LINKS = [
   { href: "/admin/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -33,6 +34,43 @@ const EMPLOYEE_LINKS = [
   { href: "/reports", label: "Reports", icon: BarChart2 },
   { href: "/profile", label: "Profile", icon: User },
 ];
+
+function skeletonLayout(href: string): "page" | "table" | "list" {
+  if (href.includes("/employees") || href.includes("/leave") || href.includes("/admin/requests") || href.includes("/attendance") || href.includes("/salary")) return "table";
+  if (href.includes("notifications") || href === "/requests") return "list";
+  return "page";
+}
+
+const PAGE_BANNERS: Record<string, { art: PageArt; title: string; subtitle: string }> = {
+  "/admin/dashboard": { art: "dashboard", title: "Dashboard", subtitle: "Your payroll overview." },
+  "/admin": { art: "payroll", title: "Payroll", subtitle: "Monthly pay, overtime, and who is still unpaid." },
+  "/admin/salary": { art: "salary", title: "Salary", subtitle: "Daily fees, work weeks, and the overtime rate." },
+  "/admin/employees": { art: "people", title: "Employees", subtitle: "Add people, update their details, and review attendance." },
+  "/admin/attendance": { art: "schedule", title: "Attendance", subtitle: "See when employees time in and time out, and record your own day." },
+  "/admin/leave": { art: "leave", title: "Leave management", subtitle: "Review each request, then approve or reject it." },
+  "/admin/requests": { art: "requests", title: "Requests", subtitle: "Review requests from employees, and send overtime requests." },
+  "/admin/reports": { art: "reports", title: "Reports", subtitle: "Payroll totals, unpaid employees, and overtime." },
+  "/admin/notifications": { art: "notifications", title: "Notifications", subtitle: "Updates about employees, leave, and payroll." },
+  "/admin/settings": { art: "settings", title: "Settings", subtitle: "Company name, overtime pay, and holidays." },
+  "/admin/profile": { art: "profile", title: "My Profile", subtitle: "Manage your personal information and account settings." },
+  "/dashboard": { art: "dashboard", title: "Dashboard", subtitle: "Your salary, attendance, and requests for this month." },
+  "/attendance": { art: "schedule", title: "Attendance", subtitle: "Time in, take a break, and look back at your days." },
+  "/salary-details": { art: "payroll", title: "Salary Details", subtitle: "Your pay, overtime, and what has already been paid." },
+  "/my-schedule": { art: "schedule", title: "My Schedule", subtitle: "The days you worked and your regular work week." },
+  "/requests": { art: "requests", title: "Requests", subtitle: "Leave and overtime requests you have sent." },
+  "/reports": { art: "reports", title: "Reports", subtitle: "A summary of your salary that you can download." },
+  "/profile": { art: "profile", title: "My Profile", subtitle: "Manage your personal information and account settings." },
+};
+
+function PendingPage({ href }: { href: string }) {
+  const banner = PAGE_BANNERS[href];
+  return (
+    <>
+      {banner ? <PageBanner art={banner.art} title={banner.title} subtitle={banner.subtitle} /> : null}
+      <LoadingState label="Loading page" layout={skeletonLayout(href)} />
+    </>
+  );
+}
 
 function countLabel(count: number) {
   return count > 99 ? "99+" : String(count);
@@ -137,6 +175,7 @@ function EmployeeMenu({
   role,
   photo,
   pendingFromHr,
+  onIntent,
   onNavigate,
   onSignOut,
   lockSetup,
@@ -146,7 +185,8 @@ function EmployeeMenu({
   role?: string;
   photo?: string;
   pendingFromHr: number;
-  onNavigate: () => void;
+  onIntent: (href: string) => void;
+  onNavigate: (href: string) => void;
   onSignOut: () => void;
   lockSetup?: boolean;
 }) {
@@ -161,10 +201,16 @@ function EmployeeMenu({
             <Link
               key={link.href}
               href={lockSetup && link.href !== "/profile" ? "/profile" : link.href}
+              prefetch
               aria-current={active ? "page" : undefined}
+              onPointerDown={(event) => {
+                if (lockSetup || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                onIntent(link.href);
+              }}
               onClick={(event) => {
                 if (lockSetup && link.href !== "/profile") event.preventDefault();
-                onNavigate();
+                onNavigate(link.href);
+                if (!lockSetup && event.detail !== 0) event.preventDefault();
               }}
               className={`inline-flex items-center gap-3 rounded-2xl px-3 py-2.5 text-sm font-medium transition ${
                 active ? "bg-white text-navy shadow-lg shadow-black/10" : "text-white/75 hover:bg-white/10 hover:text-white"
@@ -218,8 +264,15 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [unread, setUnread] = useState(0);
   const [pendingRequests, setPendingRequests] = useState(0);
   const [pendingFromHr, setPendingFromHr] = useState(0);
+  const warmed = useRef(false);
   const photo = user?.photo || null;
   const lockSetup = needsOnboarding(user);
+
+  useEffect(() => {
+    if (!user || warmed.current) return;
+    warmed.current = true;
+    warmupWorkspace(user.role === "admin" ? "admin" : "employee");
+  }, [user]);
 
   useEffect(() => {
     let ignore = false;
@@ -266,8 +319,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [pathname]);
 
   useEffect(() => {
-    if (!isAdmin) return;
-    for (const link of ADMIN_LINKS) router.prefetch(link.href);
+    const links = isAdmin ? ADMIN_LINKS : EMPLOYEE_LINKS;
+    for (const link of links) router.prefetch(link.href);
   }, [isAdmin, router]);
 
   useEffect(() => {
@@ -285,8 +338,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [menuOpen]);
 
   function signOutAndLeave() {
+    setConfirmSignOut(false);
     signOut();
-    router.replace("/login");
   }
 
   function askSignOut() {
@@ -330,7 +383,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div
           id="hr-menu"
           role="dialog"
-          aria-modal="true"
+          aria-modal={menuOpen}
           aria-label="Navigation menu"
           aria-hidden={!menuOpen}
           className={`fixed inset-y-0 left-0 z-10 flex w-72 max-w-[85vw] flex-col overflow-y-auto bg-navy text-white shadow-2xl shadow-ink/40 transition-transform duration-300 ease-out motion-reduce:transition-none lg:hidden ${
@@ -383,7 +436,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           />
         </aside>
         <div className="min-w-0 flex-1 lg:pl-64">
-          <main className="w-full px-4 py-6 sm:px-6 sm:py-10">{children}</main>
+          <main className="w-full px-4 py-6 sm:px-6 sm:py-10">
+            {pendingPath && pendingPath !== pathname ? <PendingPage href={pendingPath} /> : children}
+          </main>
         </div>
         {confirmSignOut && (
           <div className="fixed inset-0 z-[80] grid place-items-center bg-navy/70 backdrop-blur-sm px-6" onClick={() => setConfirmSignOut(false)}>
@@ -439,7 +494,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div
           id="emp-menu"
           role="dialog"
-          aria-modal="true"
+          aria-modal={menuOpen}
           aria-label="Navigation menu"
           aria-hidden={!menuOpen}
           className={`fixed inset-y-0 left-0 z-10 flex w-72 max-w-[85vw] flex-col overflow-y-auto bg-navy text-white shadow-2xl shadow-ink/40 transition-transform duration-300 ease-out motion-reduce:transition-none lg:hidden ${
@@ -460,12 +515,16 @@ export function AppShell({ children }: { children: ReactNode }) {
             </button>
           </div>
           <EmployeeMenu
-            pathname={pathname}
+            pathname={pendingPath ?? pathname}
             name={user?.name}
             role={user?.role}
             photo={photo ?? undefined}
             pendingFromHr={pendingFromHr}
-            onNavigate={() => setMenuOpen(false)}
+            onIntent={beginNavigate}
+            onNavigate={(href) => {
+              setPendingPath(href);
+              setMenuOpen(false);
+            }}
             onSignOut={askSignOut}
             lockSetup={lockSetup}
           />
@@ -479,19 +538,22 @@ export function AppShell({ children }: { children: ReactNode }) {
           </Link>
         </div>
         <EmployeeMenu
-          pathname={pathname}
+          pathname={pendingPath ?? pathname}
           name={user?.name}
           role={user?.role}
           photo={photo ?? undefined}
           pendingFromHr={pendingFromHr}
-          onNavigate={() => undefined}
+          onIntent={beginNavigate}
+          onNavigate={setPendingPath}
           onSignOut={askSignOut}
           lockSetup={lockSetup}
         />
       </aside>
       {/* Content */}
       <div className="min-w-0 flex-1">
-        <main className="w-full px-4 py-6 sm:px-6 sm:py-10">{children}</main>
+        <main className="w-full px-4 py-6 sm:px-6 sm:py-10">
+            {pendingPath && pendingPath !== pathname ? <PendingPage href={pendingPath} /> : children}
+        </main>
       </div>
       {/* Sign-out confirm modal */}
       {confirmSignOut && (
@@ -516,10 +578,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 }
 
-export function FullPageLoading() {
+export function FullPageLoading({ label = "Loading" }: { label?: string }) {
   return (
-    <div className="grid min-h-screen place-items-center text-sm text-muted" role="status">
-      Loading…
+    <div className="relative min-h-screen bg-navy">
+      <AuthSplash label={label} />
     </div>
   );
 }

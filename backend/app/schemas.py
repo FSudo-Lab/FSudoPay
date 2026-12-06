@@ -185,32 +185,6 @@ class TotalUpdate(BaseModel):
     total_salary: float = Field(gt=0, le=10_000_000)
 
 
-class LeaveOut(BaseModel):
-    id: str
-    employee_id: str
-    name: str
-    type: str
-    start_date: str
-    end_date: str
-    note: str = ""
-    status: str
-    decision_note: str = ""
-    created_at: str
-
-
-class LeaveCreate(BaseModel):
-    employee_id: str = Field(min_length=1)
-    type: str = Field(min_length=1, max_length=20)
-    start_date: str
-    end_date: str
-    note: str = Field(default="", max_length=200)
-
-
-class LeaveStatusUpdate(BaseModel):
-    status: str
-    decision_note: str = Field(default="", max_length=200)
-
-
 class RequestHours(BaseModel):
     work_date: str
     time_from: str

@@ -6,7 +6,7 @@ Run these files in the Supabase SQL Editor, in order:
 
 1. `migrations/001_schema.sql` — tables and the new-user profile trigger
 2. `migrations/002_policies.sql` — grants and row level security
-3. `migrations/003_seed.sql` — the six demo employees, leaves, notifications, and reports
+3. `migrations/003_seed.sql` — the six demo employees, notifications, and reports
 4. `migrations/005_attendance_times.sql` — time in and time out on each attendance day
 5. `migrations/006_attendance_breaks.sql` — break and back to work on each attendance day
 6. `migrations/007_profile_photo.sql` — profile photo on each account
@@ -20,6 +20,10 @@ Run these files in the Supabase SQL Editor, in order:
 14. `migrations/015_job_role_work_days.sql` — default work week on each job title
 15. `migrations/016_salary_override.sql` — HR override for an employee month total salary
 16. `migrations/017_attendance_day_fee.sql` — daily rate locked on each attendance day
+17. `migrations/018_schema_cleanup.sql` — HR `staff_attendance` table plus indexes on live query columns
+18. `migrations/019_drop_leaves.sql` — drop `leaves`; HR leave now lives on Requests (`employee_requests`)
+
+See `SCHEMA.md` for the table audit. The browser does not talk to Supabase; only the API service role does.
 
 Login accounts are not in the seed. Create them under Authentication, after the SQL has run, and set user metadata so the trigger can fill `profiles`:
 

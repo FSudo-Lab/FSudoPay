@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart2, Bell, CalendarDays, CalendarOff, CircleDollarSign, ClipboardList, Clock, FileText, LayoutDashboard, LogOut, Menu, Settings, User, Users, Wallet, X } from "lucide-react";
+import { BarChart2, Bell, CalendarDays, CircleDollarSign, ClipboardList, Clock, FileText, LayoutDashboard, LogOut, Menu, Settings, User, Users, Wallet, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -17,7 +17,6 @@ const ADMIN_LINKS = [
   { href: "/admin/salary", label: "Salary", icon: CircleDollarSign },
   { href: "/admin/employees", label: "Employees", icon: Users },
   { href: "/admin/attendance", label: "Attendance", icon: Clock },
-  { href: "/admin/leave", label: "Leave management", icon: CalendarOff },
   { href: "/admin/requests", label: "Requests", icon: ClipboardList },
   { href: "/admin/reports", label: "Reports", icon: FileText },
   { href: "/admin/notifications", label: "Notifications", icon: Bell },
@@ -36,7 +35,7 @@ const EMPLOYEE_LINKS = [
 ];
 
 function skeletonLayout(href: string): "page" | "table" | "list" {
-  if (href.includes("/employees") || href.includes("/leave") || href.includes("/admin/requests") || href.includes("/attendance") || href.includes("/salary")) return "table";
+  if (href.includes("/employees") || href.includes("/admin/requests") || href.includes("/attendance") || href.includes("/salary")) return "table";
   if (href.includes("notifications") || href === "/requests") return "list";
   return "page";
 }
@@ -47,7 +46,6 @@ const PAGE_BANNERS: Record<string, { art: PageArt; title: string; subtitle: stri
   "/admin/salary": { art: "salary", title: "Salary", subtitle: "Daily fees, work weeks, and the overtime rate." },
   "/admin/employees": { art: "people", title: "Employees", subtitle: "Add people, update their details, and review attendance." },
   "/admin/attendance": { art: "schedule", title: "Attendance", subtitle: "See when employees time in and time out, and record your own day." },
-  "/admin/leave": { art: "leave", title: "Leave management", subtitle: "Review each request, then approve or reject it." },
   "/admin/requests": { art: "requests", title: "Requests", subtitle: "Review requests from employees, and send overtime requests." },
   "/admin/reports": { art: "reports", title: "Reports", subtitle: "Payroll totals, unpaid employees, and overtime." },
   "/admin/notifications": { art: "notifications", title: "Notifications", subtitle: "Updates about employees, leave, and payroll." },

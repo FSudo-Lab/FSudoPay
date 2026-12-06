@@ -28,19 +28,6 @@ export interface Settings {
   company_name: string;
 }
 
-export interface LeaveRecord {
-  id: string;
-  employee_id: string;
-  name: string;
-  type: string;
-  start_date: string;
-  end_date: string;
-  note: string;
-  status: string;
-  decision_note: string;
-  created_at: string;
-}
-
 export interface RequestHours {
   work_date: string;
   time_from: string;
@@ -435,14 +422,6 @@ export const api = {
   updateJobRole: (id: string, body: { title?: string; per_day_fee?: number; work_days?: number[] }) =>
     request<JobRole>(`/job-roles/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   removeJobRole: (id: string) => request<null>(`/job-roles/${id}`, { method: "DELETE" }),
-  leaves: () => request<LeaveRecord[]>("/leaves"),
-  addLeave: (body: { employee_id: string; type: string; start_date: string; end_date: string; note?: string }) =>
-    request<LeaveRecord>("/leaves", { method: "POST", body: JSON.stringify(body) }),
-  setLeaveStatus: (id: string, status: "approved" | "rejected", decisionNote = "") =>
-    request<LeaveRecord>(`/leaves/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ status, decision_note: decisionNote }),
-    }),
   myRequests: () => request<EmployeeRequestRecord[]>("/me/requests"),
   addMyRequest: (body: {
     type: string;
@@ -525,7 +504,6 @@ export function warmupWorkspace(role: Role) {
         }),
       () => api.notifications(),
       () => api.requests(),
-      () => api.leaves(),
       () => api.hrOvertime(),
       () => api.reports(),
       () => api.myTime(),

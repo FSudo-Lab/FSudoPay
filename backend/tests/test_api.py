@@ -488,53 +488,9 @@ def test_payroll_detail_and_reports():
     assert reports.json()[0]["title"] == "November 2026 payroll"
 
 
-def test_leave_management():
-    employee = login("employee@fsudopay.demo")
-    assert client.get("/leaves", headers=employee).status_code == 403
+def test_legacy_leaves_route_gone():
     admin = login("admin@fsudopay.demo")
-    listed = client.get("/leaves", headers=admin)
-    assert listed.status_code == 200, listed.text
-    assert any(row["employee_id"] == "e-4" for row in listed.json())
-    created = client.post(
-        "/leaves",
-        json={
-            "employee_id": "e-4",
-            "type": "sick",
-            "start_date": "2026-12-01",
-            "end_date": "2026-12-02",
-            "note": "Checkup",
-        },
-        headers=admin,
-    )
-    assert created.status_code == 201, created.text
-    assert created.json()["name"] == "Camille Navarro"
-    assert created.json()["status"] == "pending"
-    approved = client.patch(f"/leaves/{created.json()['id']}", json={"status": "approved"}, headers=admin)
-    assert approved.status_code == 200, approved.text
-    assert approved.json()["status"] == "approved"
-    again = client.post(
-        "/leaves",
-        json={"employee_id": "e-5", "type": "vacation", "start_date": "2026-12-20", "end_date": "2026-12-21"},
-        headers=admin,
-    )
-    assert client.patch(f"/leaves/{again.json()['id']}", json={"status": "rejected"}, headers=admin).status_code == 422
-    rejected = client.patch(
-        f"/leaves/{again.json()['id']}",
-        json={"status": "rejected", "decision_note": "Schedule conflict"},
-        headers=admin,
-    )
-    assert rejected.status_code == 200, rejected.text
-    assert rejected.json()["decision_note"] == "Schedule conflict"
-    assert client.post(
-        "/leaves",
-        json={"employee_id": "e-4", "type": "sick", "start_date": "2026-12-05", "end_date": "2026-12-01"},
-        headers=admin,
-    ).status_code == 422
-    assert client.post(
-        "/leaves",
-        json={"employee_id": "missing", "type": "vacation", "start_date": "2026-12-01", "end_date": "2026-12-02"},
-        headers=admin,
-    ).status_code == 404
+    assert client.get("/leaves", headers=admin).status_code == 404
 
 
 def test_employee_time_in_and_out(monkeypatch):

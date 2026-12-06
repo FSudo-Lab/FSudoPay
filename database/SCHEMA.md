@@ -1,0 +1,41 @@
+# Public schema (after 018)
+
+Audit of the production `public` schema against `backend/app/cloud_store.py`.
+
+The Next.js app does not query Supabase. The FastAPI service role client is the only writer. Row Level Security still applies if someone uses the anon or authenticated key.
+
+## Tables
+
+| Table | Used | Notes |
+| --- | --- | --- |
+| `employees` | yes | Payroll people, fees, work week |
+| `profiles` | yes | Auth user, role, photo, phone, linked `employee_id` |
+| `attendance` | yes | Employee punches; `per_day_fee` locked per day |
+| `staff_attendance` | yes (code) | HR punches; created in 018 if missing |
+| `payments` | yes | Paid flag + optional `total_override` |
+| `job_roles` | yes | Title, default fee, default work days |
+| `company_settings` | yes | OT hourly rate, holiday multiplier, company name |
+| `holidays` | yes | Dates that pay holiday rate |
+| `notifications` | yes | HR inbox |
+| `reports` / `report_lines` | yes | Saved report snapshots |
+| `employee_requests` | yes | Employee leave / OT / half-day (Requests page) |
+| `hr_overtime_requests` | yes | OT asked by HR |
+
+`leaves` was the old Leave management screen. It duplicated Requests, so it was dropped in 019.
+
+## 018 changes
+
+- Create `staff_attendance` with RLS (admins only).
+- Indexes: `attendance.work_date`, `payments.month`, `profiles.employee_id`, `staff_attendance.work_date`.
+
+## 019 changes
+
+- Drop `leaves`. Use Requests (`employee_requests`) for leave.
+
+## Types
+
+`frontend/lib/database.types.ts` is a snapshot of these tables. The UI still uses `frontend/lib/api.ts`. To refresh from a linked project:
+
+```bash
+npx supabase gen types typescript --project-id <id> > frontend/lib/database.types.ts
+```

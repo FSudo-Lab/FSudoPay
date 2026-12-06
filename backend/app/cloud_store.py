@@ -1444,56 +1444,6 @@ class CloudStore:
             self.secret.table("notifications").update({"read": True}).eq("read", False).execute()
         return len(pending)
 
-    def list_leaves(self) -> list[dict]:
-        rows = self.secret.table("leaves").select("*").order("created_at", desc=True).execute().data or []
-        names = {row["id"]: row["name"] for row in (self.secret.table("employees").select("id, name").execute().data or [])}
-        return [self._leave(row, names.get(row["employee_id"], "")) for row in rows]
-
-    def add_leave(self, *, employee_id: str, leave_type: str, start_date: str, end_date: str, note: str) -> dict | None:
-        employee = self.get_employee(employee_id)
-        if employee is None:
-            return None
-        rows = self.secret.table("leaves").select("id").execute().data or []
-        numbers = [int(row["id"][2:]) for row in rows if str(row["id"]).startswith("l-") and str(row["id"])[2:].isdigit()]
-        item = {
-            "id": f"l-{(max(numbers) if numbers else 0) + 1}",
-            "employee_id": employee_id,
-            "type": leave_type,
-            "start_date": start_date,
-            "end_date": end_date,
-            "note": note.strip(),
-            "status": "pending",
-            "decision_note": "",
-            "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-        }
-        self.secret.table("leaves").insert(item).execute()
-        self._notify(
-            "Leave filed",
-            f"{employee['name']} has a {leave_type} leave from {start_date} to {end_date}.",
-            "employee",
-        )
-        item["name"] = employee["name"]
-        return item
-
-    def set_leave_status(self, leave_id: str, status: str, decision_note: str = "") -> dict | None:
-        rows = self.secret.table("leaves").select("*").eq("id", leave_id).limit(1).execute().data or []
-        if not rows:
-            return None
-        updated = (
-            self.secret.table("leaves")
-            .update({"status": status, "decision_note": decision_note.strip()})
-            .eq("id", leave_id)
-            .execute()
-            .data
-            or []
-        )
-        item = updated[0] if updated else rows[0]
-        employee = self.get_employee(item["employee_id"])
-        name = employee["name"] if employee else "Employee"
-        detail = f" {decision_note.strip()}" if decision_note.strip() else ""
-        self._notify("Leave updated", f"{name}'s {item['type']} leave was {status}.{detail}", "employee")
-        return self._leave(item, name)
-
     def list_employee_requests(self, employee_id: str | None = None) -> list[dict]:
         query = self.secret.table("employee_requests").select("*").order("created_at", desc=True)
         if employee_id is not None:
@@ -1767,21 +1717,6 @@ class CloudStore:
             "created_at": str(row.get("created_at") or ""),
             "read": bool(row.get("read", False)),
         }
-
-    def _leave(self, row: dict, name: str) -> dict:
-        return {
-            "id": row["id"],
-            "employee_id": row["employee_id"],
-            "name": name,
-            "type": row["type"],
-            "start_date": str(row["start_date"]),
-            "end_date": str(row["end_date"]),
-            "note": row.get("note") or "",
-            "status": row.get("status") or "pending",
-            "decision_note": row.get("decision_note") or "",
-            "created_at": str(row.get("created_at") or ""),
-        }
-
 
 def _token_ttl(token: str) -> float:
     try:

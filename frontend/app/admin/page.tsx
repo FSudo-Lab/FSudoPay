@@ -4,9 +4,9 @@ import { ChevronDown, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, LoadingState, PageBanner, Shimmer, StatCard, StatusBadge, SuccessCheck } from "@/components/ui";
-import { api, ApiError, notifyNotificationsChanged, type BreakSpan, type PayrollDay, type PayrollDetail, type PayrollSummary } from "@/lib/api";
+import { api, ApiError, notifyNotificationsChanged, type BreakSpan, type PayrollDay, type PayrollDetail, type PayrollRow, type PayrollSummary } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
-import { formatClock, formatMonth, formatPeso, formatWorkWeek } from "@/lib/format";
+import { formatClock, formatMonth, formatPeso, formatWorkWeek, formatWorkedHours } from "@/lib/format";
 
 export default function AdminPayroll() {
   const { ready } = useRequireRole("admin");
@@ -20,6 +20,9 @@ export default function AdminPayroll() {
   const [detail, setDetail] = useState<PayrollDetail | null>(null);
   const [query, setQuery] = useState("");
   const [jobFilter, setJobFilter] = useState("all");
+  const [pendingPay, setPendingPay] = useState<PayrollRow | null>(null);
+  const [payDetail, setPayDetail] = useState<PayrollDetail | null>(null);
+  const [paidName, setPaidName] = useState<string | null>(null);
 
   useEffect(() => {
     if (!ready) return;
@@ -51,6 +54,31 @@ export default function AdminPayroll() {
   useEffect(() => {
     if (ready && month) load(month);
   }, [ready, month, load]);
+
+  useEffect(() => {
+    if (!paidName) return;
+    const timer = window.setTimeout(() => setPaidName(null), 2800);
+    return () => window.clearTimeout(timer);
+  }, [paidName]);
+
+  useEffect(() => {
+    if (!pendingPay || !month) {
+      setPayDetail(null);
+      return;
+    }
+    let ignore = false;
+    api
+      .payrollDetail(pendingPay.employee_id, month)
+      .then((row) => {
+        if (!ignore) setPayDetail(row);
+      })
+      .catch(() => {
+        if (!ignore) setPayDetail(null);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [pendingPay, month]);
 
   useEffect(() => {
     if (!detailId || !month) return;
@@ -89,11 +117,17 @@ export default function AdminPayroll() {
     });
   }, [summary, query, jobFilter]);
 
-  async function togglePaid(employeeId: string, paid: boolean) {
-    setBusyId(employeeId);
+  async function confirmMarkPaid() {
+    if (!pendingPay) return;
+    const employee = pendingPay;
+    setBusyId(employee.employee_id);
     try {
-      await api.setPaid(employeeId, month, paid);
-      await load(month, true); // re-read so the totals come from the server
+      await api.setPaid(employee.employee_id, month, true);
+      notifyNotificationsChanged();
+      await load(month, true);
+      setPendingPay(null);
+      setPayDetail(null);
+      setPaidName(employee.name);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not update payment status.");
     } finally {
@@ -188,13 +222,21 @@ export default function AdminPayroll() {
                         <Button variant="outline" onClick={() => { setDetail(null); setDetailId(r.employee_id); }}>
                           View details
                         </Button>
-                        <Button
-                          variant={r.paid ? "ghost" : "primary"}
-                          disabled={busyId === r.employee_id}
-                          onClick={() => togglePaid(r.employee_id, !r.paid)}
-                        >
-                          {r.paid ? "Mark unpaid" : "Mark as paid"}
-                        </Button>
+                        {r.paid ? (
+                          <span className="inline-flex min-w-28 items-center justify-center px-3 py-2 text-sm font-semibold text-emerald-700">
+                            Paid
+                          </span>
+                        ) : (
+                          <Button
+                            disabled={busyId === r.employee_id}
+                            onClick={() => {
+                              setPayDetail(null);
+                              setPendingPay(r);
+                            }}
+                          >
+                            Mark as paid
+                          </Button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -203,6 +245,82 @@ export default function AdminPayroll() {
             </table>
             )}
           </Card>
+        </div>
+      )}
+      {pendingPay && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-navy/70 px-4 py-8 backdrop-blur-sm"
+          onClick={() => busyId === null && setPendingPay(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mark-paid-title"
+            className="w-full max-w-4xl rounded-3xl border border-line bg-white p-6 shadow-xl sm:p-8"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="mark-paid-title" className="text-center text-lg font-semibold text-heading">
+              Mark {pendingPay.name} as paid?
+            </h2>
+            <p className="mt-1 text-center text-sm text-muted">
+              Confirm you have paid {pendingPay.name} for {formatMonth(pendingPay.month || month)}.
+            </p>
+            <div className="mt-6 max-h-[70vh] space-y-4 overflow-y-auto text-sm [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <section className="rounded-2xl border border-line bg-paper/70 px-4 py-3.5">
+                  <h3 className="font-semibold text-heading">This month</h3>
+                  <dl className="mt-3 space-y-2">
+                    <DetailRow label="Total salary" value={formatPeso(pendingPay.total_salary)} />
+                    <DetailRow
+                      label="Total work hours"
+                      value={formatWorkedHours(pendingPay.worked_hours ?? pendingPay.regular_hours ?? 0)}
+                    />
+                    <DetailRow label="Days worked" value={String(pendingPay.days_worked)} />
+                    <DetailRow label="Status" value={<StatusBadge paid={false} />} />
+                  </dl>
+                </section>
+                <section className="rounded-2xl border border-line bg-paper/70 px-4 py-3.5">
+                  <h3 className="font-semibold text-heading">Pay breakdown</h3>
+                  <dl className="mt-3 space-y-2">
+                    <DetailRow label="Regular pay" value={formatPeso(pendingPay.regular_pay)} />
+                    <DetailRow label="Overtime pay" value={formatPeso(pendingPay.ot_pay)} />
+                    <DetailRow label="Holiday pay" value={formatPeso(pendingPay.holiday_pay)} />
+                    <DetailRow label="Per day" value={formatPeso(pendingPay.per_day_fee)} />
+                  </dl>
+                </section>
+              </div>
+              <section className="rounded-2xl border border-line bg-paper/70 p-4">
+                <h3 className="text-center font-semibold text-heading">Attendance</h3>
+                {payDetail ? (
+                  <DayTable days={payDetail.days ?? []} total={pendingPay.total_salary} />
+                ) : (
+                  <p className="mt-3 text-center text-muted">Loading attendance…</p>
+                )}
+              </section>
+            </div>
+            <div className="mt-6 flex justify-end gap-2">
+              <Button variant="outline" disabled={busyId !== null} onClick={() => setPendingPay(null)}>
+                Cancel
+              </Button>
+              <Button disabled={busyId !== null} onClick={() => void confirmMarkPaid()}>
+                {busyId === pendingPay.employee_id ? "Saving…" : "Mark as paid"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+      {paidName && (
+        <div className="fixed inset-0 z-[60] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setPaidName(null)}>
+          <div
+            role="status"
+            aria-live="polite"
+            className="w-full max-w-sm rounded-3xl border border-line bg-white px-8 py-10 text-center shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <SuccessCheck />
+            <p className="mt-5 text-lg font-semibold text-heading">Marked as paid</p>
+            <p className="mt-2 text-sm text-muted">{paidName} has been paid for {formatMonth(month)}.</p>
+          </div>
         </div>
       )}
       {detailId && (
@@ -289,6 +407,9 @@ function PayrollDetailPanel({
                 {detail.name}
               </h2>
               <p className="text-sm text-muted">{detail.position}</p>
+              <div className="mt-2 flex justify-center">
+                <StatusBadge paid={detail.paid} />
+              </div>
             </>
           ) : (
             <>
@@ -319,7 +440,7 @@ function PayrollDetailPanel({
                   <DetailRow label="Email" value={detail.email || "No login yet"} />
                   <DetailRow label="Per day" value={formatPeso(detail.per_day_fee)} />
                   <DetailRow label="Work week" value={formatWorkWeek(detail.work_days)} />
-                  <DetailRow label="Status" value={detail.paid ? "Paid" : "Unpaid"} />
+                  <DetailRow label="Status" value={<StatusBadge paid={detail.paid} />} />
                 </dl>
               </section>
               <section className="rounded-2xl border border-line bg-paper/70 px-4 py-3.5">

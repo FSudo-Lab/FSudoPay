@@ -147,6 +147,8 @@ class CloudStore:
             if _transient(exc):
                 raise CloudUnavailable(SLOW_NETWORK) from exc
             raise
+        if not self._account_may_sign_in(user):
+            return None
         user["token"] = result.session.access_token
         return user
 
@@ -175,7 +177,10 @@ class CloudStore:
         auth_user = result.user
         if auth_user is None:
             return None
-        return self._account(auth_user.id, auth_user.email or "", auth_user.user_metadata or {})
+        user = self._account(auth_user.id, auth_user.email or "", auth_user.user_metadata or {})
+        if not self._account_may_sign_in(user):
+            return None
+        return user
 
     def _profile(self, user_id: str) -> dict:
         def load(columns: str):
@@ -394,12 +399,31 @@ class CloudStore:
             "per_day_fee": float(row["per_day_fee"]),
             "work_days": [int(day) for day in row.get("work_days") or []],
             "created_at": str(created),
+            "deleted_at": str(row.get("deleted_at") or ""),
+            "inactive_reason": str(row.get("inactive_reason") or ""),
+            "inactive_notes": str(row.get("inactive_notes") or ""),
         }
 
+    def _account_may_sign_in(self, user: dict | None) -> bool:
+        if not user:
+            return False
+        employee_id = user.get("employee_id")
+        if not employee_id or user.get("role") != "employee":
+            return True
+        employee = self.get_employee(str(employee_id))
+        return employee is not None and not str(employee.get("deleted_at") or "").strip()
+
     def _employee_role_counts(self) -> dict[str, int]:
-        rows = self.secret.table("employees").select("position").execute().data or []
+        try:
+            rows = self.secret.table("employees").select("position, deleted_at").execute().data or []
+        except Exception as exc:
+            if "deleted_at" not in str(exc):
+                raise
+            rows = self.secret.table("employees").select("position").execute().data or []
         counts: dict[str, int] = {}
         for row in rows:
+            if str(row.get("deleted_at") or "").strip():
+                continue
             key = str(row.get("position") or "").strip().casefold()
             if key:
                 counts[key] = counts.get(key, 0) + 1
@@ -639,12 +663,14 @@ class CloudStore:
         except Exception:
             return
 
-    def list_employees(self) -> list[dict]:
+    def list_employees(self, *, include_deleted: bool = False) -> list[dict]:
         rows = self.secret.table("employees").select("*").order("id").execute().data or []
         accounts = self._accounts_by_employee()
         punches = self._today_punches()
         listed = []
         for row in rows:
+            if not include_deleted and str(row.get("deleted_at") or "").strip():
+                continue
             employee = self._employee(row, accounts.get(row["id"]))
             employee.update(self._with_earnings(row["id"], date.today().isoformat(), _punch_fields(punches.get(row["id"]))))
             listed.append(employee)
@@ -1073,22 +1099,80 @@ class CloudStore:
         employee["email"] = email
         return employee
 
-    def remove_employee(self, employee_id: str) -> bool:
-        rows = self.secret.table("employees").select("id, name").eq("id", employee_id).limit(1).execute().data or []
-        if not rows:
+    def remove_employee(self, employee_id: str, *, reason: str, notes: str = "") -> bool:
+        try:
+            rows = (
+                self.secret.table("employees")
+                .select("id, name, deleted_at")
+                .eq("id", employee_id)
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+        except Exception as exc:
+            if "deleted_at" in str(exc) and "does not exist" in str(exc):
+                from .store import EmployeeDeleteNotReady
+
+                raise EmployeeDeleteNotReady("Employee removal is not ready yet. Update the database first.") from exc
+            raise
+        if not rows or str(rows[0].get("deleted_at") or "").strip():
             return False
-        profiles = (
-            self.secret.table("profiles").select("id").eq("employee_id", employee_id).execute().data or []
-        )
-        for profile in profiles:
-            try:
-                self.secret.auth.admin.delete_user(profile["id"])
-            except Exception:
-                pass
-        self.secret.table("employees").delete().eq("id", employee_id).execute()
+        payload = {
+            "deleted_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "inactive_reason": reason,
+            "inactive_notes": notes,
+        }
+        try:
+            self.secret.table("employees").update(payload).eq("id", employee_id).execute()
+        except Exception as exc:
+            text = str(exc)
+            if "deleted_at" in text and "does not exist" in text:
+                from .store import EmployeeDeleteNotReady
+
+                raise EmployeeDeleteNotReady("Employee removal is not ready yet. Update the database first.") from exc
+            if "inactive_reason" in text or "inactive_notes" in text:
+                self.secret.table("employees").update({"deleted_at": payload["deleted_at"]}).eq("id", employee_id).execute()
+            else:
+                raise
         self._forget("emails")
+        self._forget("user:")
         self._forget("month:")
-        self._notify("Employee removed", f"{rows[0]['name']} was removed from the employee list.", "employee")
+        self._notify("Employee set as inactive", f"{rows[0]['name']} was set as inactive ({reason}).", "employee")
+        return True
+
+    def restore_employee(self, employee_id: str) -> bool:
+        try:
+            rows = (
+                self.secret.table("employees")
+                .select("id, name, deleted_at")
+                .eq("id", employee_id)
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+        except Exception as exc:
+            if "deleted_at" in str(exc) and "does not exist" in str(exc):
+                from .store import EmployeeDeleteNotReady
+
+                raise EmployeeDeleteNotReady("Employee status is not ready yet. Update the database first.") from exc
+            raise
+        if not rows or not str(rows[0].get("deleted_at") or "").strip():
+            return False
+        payload = {"deleted_at": None, "inactive_reason": "", "inactive_notes": ""}
+        try:
+            self.secret.table("employees").update(payload).eq("id", employee_id).execute()
+        except Exception as exc:
+            text = str(exc)
+            if "inactive_reason" in text or "inactive_notes" in text:
+                self.secret.table("employees").update({"deleted_at": None}).eq("id", employee_id).execute()
+            else:
+                raise
+        self._forget("emails")
+        self._forget("user:")
+        self._forget("month:")
+        self._notify("Employee set as active", f"{rows[0]['name']} was set as active again.", "employee")
         return True
 
     def update_employee(
@@ -1101,7 +1185,7 @@ class CloudStore:
         department: str | None = None,
     ) -> dict | None:
         current = self.get_employee(employee_id)
-        if current is None:
+        if current is None or str(current.get("deleted_at") or "").strip():
             return None
         previous_title = str(current.get("position") or "")
         previous_fee = float(current.get("per_day_fee") or 0)
@@ -1309,6 +1393,25 @@ class CloudStore:
             },
         }
 
+    def unpaid_payroll_months(self, employee_id: str) -> list[str]:
+        current = f"{date.today().year:04d}-{date.today().month:02d}"
+        history = self.employee_history(employee_id)
+        paid_flags = history.get("paid") or {}
+        months = set(self.available_months())
+        months.add(current)
+        worked_months = {
+            day.isoformat()[:7] if isinstance(day, date) else str(day)[:7]
+            for day in history.get("days") or []
+        }
+        unpaid: list[str] = []
+        for month in sorted(months):
+            if month not in worked_months and month != current:
+                continue
+            if paid_flags.get(month) or self.is_paid(employee_id, month):
+                continue
+            unpaid.append(month)
+        return unpaid
+
     def is_paid(self, employee_id: str, month: str) -> bool:
         rows = (
             self.secret.table("payments")
@@ -1328,6 +1431,10 @@ class CloudStore:
             on_conflict="employee_id,month",
         ).execute()
         self._forget(f"month:{month}")
+        if paid:
+            person = self.get_employee(employee_id)
+            name = person["name"] if person else employee_id
+            self._notify("Salary marked as paid", f"{name}'s salary for {month} was marked as paid.", "payroll")
 
     def set_month_total(self, employee_id: str, month: str, total_salary: float) -> dict | None:
         current = self.get_employee(employee_id)

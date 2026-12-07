@@ -1,6 +1,6 @@
 "use client";
 
-import { Briefcase, CalendarDays, ChevronDown, Clock, Eye, EyeOff, LogIn, LogOut, Mail, MapPin, Pencil, Phone, Search, Shield, Trash2, UserPlus, UserRound, Wallet, X } from "lucide-react";
+import { Briefcase, CalendarDays, ChevronDown, Clock, Eye, EyeOff, LogIn, LogOut, Mail, MapPin, Pencil, Phone, Search, Shield, Trash2, UserCheck, UserPlus, UserRound, Wallet, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
@@ -12,6 +12,20 @@ import { formatClock, formatMonth, formatPeso, formatWorkWeek, WEEKDAY_LETTER, W
 const controlClass =
   "w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-heading placeholder:text-muted/70 focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20";
 const fieldClass = `mt-1.5 ${controlClass}`;
+
+const INACTIVE_REASONS = ["Resigned", "Terminated", "End of Contract", "Retired", "Deceased", "Other"];
+
+const STATUS_BADGE = {
+  active: { wrap: "bg-emerald-50 text-emerald-700", dot: "bg-emerald-500", label: "Active" },
+  inactive: { wrap: "bg-amber-50 text-amber-700", dot: "bg-amber-500", label: "Inactive" },
+  on_leave: { wrap: "bg-violet/10 text-violet", dot: "bg-violet", label: "On leave" },
+} as const;
+
+function employmentStatus(employee: Employee, removed: boolean): keyof typeof STATUS_BADGE {
+  if (removed) return "inactive";
+  if (employee.status === "on_leave") return "on_leave";
+  return "active";
+}
 
 function feeDigits(value: string): string {
   const cleaned = value.replace(/[^\d.]/g, "");
@@ -47,6 +61,9 @@ export default function ManageEmployees() {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pendingRemove, setPendingRemove] = useState<Employee | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [inactiveReason, setInactiveReason] = useState("");
+  const [inactiveNotes, setInactiveNotes] = useState("");
   const [pendingAdd, setPendingAdd] = useState<{
     name: string;
     email: string;
@@ -59,6 +76,9 @@ export default function ManageEmployees() {
   const [added, setAdded] = useState<{ name: string; inviteSent: boolean } | null>(null);
   const [addFail, setAddFail] = useState<{ title: string; detail: string; session?: boolean } | null>(null);
   const [removed, setRemoved] = useState<string | null>(null);
+  const [restored, setRestored] = useState<string | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<Employee | null>(null);
+  const [listFilter, setListFilter] = useState<"active" | "inactive" | "on_leave">("active");
   const [showAdd, setShowAdd] = useState(false);
   const [showRoles, setShowRoles] = useState(false);
   const [roleTitle, setRoleTitle] = useState("");
@@ -99,6 +119,12 @@ export default function ManageEmployees() {
     const timer = window.setTimeout(() => setRemoved(null), 2800);
     return () => window.clearTimeout(timer);
   }, [removed]);
+
+  useEffect(() => {
+    if (!restored) return;
+    const timer = window.setTimeout(() => setRestored(null), 2800);
+    return () => window.clearTimeout(timer);
+  }, [restored]);
 
   useEffect(() => {
     if (!roleDone) return;
@@ -161,13 +187,19 @@ export default function ManageEmployees() {
   }, [jobRoles, employees]);
   useEffect(() => {
     if (!ready) return;
-    Promise.all([api.employees(), api.jobRoles().catch(() => [] as JobRole[])])
+    setLoading(true);
+    Promise.all([api.employees(listFilter), api.jobRoles().catch(() => [] as JobRole[])])
       .then(([people, roles]) => {
         setEmployees(people);
         setJobRoles(roles);
+        setError(null);
       })
       .catch((e: ApiError) => setError(e.message))
       .finally(() => setLoading(false));
+  }, [ready, listFilter]);
+
+  useEffect(() => {
+    if (!ready) return;
     api
       .months()
       .then((months) => {
@@ -277,26 +309,76 @@ export default function ManageEmployees() {
   async function confirmRemove() {
     if (!pendingRemove) return;
     const employee = pendingRemove;
+    if (!inactiveReason) {
+      setRemoveError("Choose a reason.");
+      return;
+    }
+    if (inactiveReason === "Other" && !inactiveNotes.trim()) {
+      setRemoveError("Add notes for Other.");
+      return;
+    }
     setBusyId(employee.id);
+    setRemoveError(null);
     try {
-      await api.removeEmployee(employee.id);
+      await api.setEmployeeInactive(employee.id, inactiveReason, inactiveNotes.trim());
       setEmployees((current) => current.filter((row) => row.id !== employee.id));
       if (profileId === employee.id) setProfileId(null);
       setError(null);
       setRemoved(employee.name);
       notifyNotificationsChanged();
       setPendingRemove(null);
+      setInactiveReason("");
+      setInactiveNotes("");
+    } catch (e) {
+      const unpaid = e instanceof ApiError && e.status === 409;
+      const session = e instanceof ApiError && e.status === 401;
+      if (unpaid) {
+        setRemoveError(
+          e instanceof ApiError
+            ? e.message
+            : "Pay this employee on the Payroll page first.",
+        );
+      } else {
+        setAddFail({
+          title: session ? "Your session expired" : "Could not set employee inactive",
+          detail: session
+            ? "Sign in again, then try again."
+            : e instanceof ApiError
+              ? e.message
+              : "Could not set employee inactive.",
+          session,
+        });
+        setPendingRemove(null);
+      }
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function confirmRestore() {
+    if (!pendingRestore) return;
+    const employee = pendingRestore;
+    setBusyId(employee.id);
+    try {
+      await api.setEmployeeActive(employee.id);
+      setEmployees((current) => current.filter((row) => row.id !== employee.id));
+      if (profileId === employee.id) setProfileId(null);
+      setError(null);
+      setRestored(employee.name);
+      notifyNotificationsChanged();
+      setPendingRestore(null);
     } catch (e) {
       const session = e instanceof ApiError && e.status === 401;
       setAddFail({
-        title: session ? "Your session expired" : "Could not remove employee",
+        title: session ? "Your session expired" : "Could not set employee as active",
         detail: session
-          ? "Sign in again, then try removing the employee."
+          ? "Sign in again, then try again."
           : e instanceof ApiError
             ? e.message
-            : "Could not remove employee.",
+            : "Could not set employee as active.",
         session,
       });
+      setPendingRestore(null);
     } finally {
       setBusyId(null);
     }
@@ -429,13 +511,17 @@ export default function ManageEmployees() {
 
         <Card className="overflow-hidden p-0">
           <div className="px-6 pt-6">
-            <h2 className="text-center text-lg font-semibold text-heading">Employee list</h2>
+            <h2 className="text-center text-lg font-semibold text-heading">
+              {listFilter === "inactive" ? "Inactive employees" : listFilter === "on_leave" ? "On leave" : "Employee list"}
+            </h2>
             <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-wrap justify-end gap-2 sm:order-2">
-              <Button type="button" onClick={() => setShowAdd(true)}>
-                <UserPlus className="size-4" />
-                Add employee
-              </Button>
+              {listFilter === "active" && (
+                <Button type="button" onClick={() => setShowAdd(true)}>
+                  <UserPlus className="size-4" />
+                  Add employee
+                </Button>
+              )}
               <Button type="button" onClick={() => { setShowRoles(true); setRoleError(null); }}>
                 <Briefcase className="size-4" />
                 Manage roles
@@ -459,12 +545,34 @@ export default function ManageEmployees() {
                 allowAll
                 flush
               />
+              <span className="relative block">
+                <select
+                  aria-label="Employee status"
+                  value={listFilter}
+                  onChange={(event) => {
+                    setProfileId(null);
+                    setListFilter(event.target.value as "active" | "inactive" | "on_leave");
+                  }}
+                  className="w-full cursor-pointer appearance-none rounded-xl border border-line bg-white py-2.5 pr-10 pl-4 text-sm font-normal text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20 sm:w-48"
+                >
+                  <option value="active">Active</option>
+                  <option value="on_leave">On leave</option>
+                  <option value="inactive">Inactive employees</option>
+                </select>
+                <ChevronDown className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-violet" aria-hidden />
+              </span>
             </div>
             </div>
           </div>
 
           {listed.length === 0 ? (
-            <p className="px-6 py-6 text-sm text-muted">No employees match this search.</p>
+            <p className="px-6 py-6 text-sm text-muted">
+              {listFilter === "inactive"
+                ? "No inactive employees."
+                : listFilter === "on_leave"
+                  ? "No employees on leave."
+                  : "No employees match this search."}
+            </p>
           ) : (
             <div className="mt-5 overflow-x-auto">
               <table className="w-full min-w-176 text-left text-sm">
@@ -472,13 +580,23 @@ export default function ManageEmployees() {
                   <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
                     <th className="px-6 py-4 font-semibold">Employee</th>
                     <th className="px-4 py-4 font-semibold">Position</th>
-                    <th className="px-4 py-4 text-right font-semibold">Per day</th>
-                    <th className="px-6 py-4 text-center font-semibold">Action</th>
+                    <th className="px-6 py-4 text-right font-semibold">Per day</th>
                   </tr>
                 </thead>
                 <tbody>
                   {listed.map((employee) => (
-                    <tr key={employee.id} className="border-b border-line/70 last:border-0">
+                    <tr
+                      key={employee.id}
+                      className="cursor-pointer border-b border-line/70 last:border-0 hover:bg-violet/5"
+                      tabIndex={0}
+                      onClick={() => setProfileId(employee.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          setProfileId(employee.id);
+                        }
+                      }}
+                    >
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-3">
                           <Avatar name={employee.name} createdAt={employee.created_at} photo={employee.photo} />
@@ -491,29 +609,8 @@ export default function ManageEmployees() {
                         </div>
                       </td>
                       <td className="px-4 py-4 text-heading">{employee.position}</td>
-                      <td className="px-4 py-4 text-right font-semibold text-heading tabular-nums">
+                      <td className="px-6 py-4 text-right font-semibold text-heading tabular-nums">
                         {formatPeso(employee.per_day_fee)}
-                      </td>
-                      <td className="px-6 py-4 text-center">
-                        <div className="flex flex-wrap justify-center gap-2">
-                          <button
-                            type="button"
-                            className="inline-flex items-center gap-2 rounded-xl border border-violet/25 bg-violet/5 px-3 py-2 text-sm font-semibold text-violet transition hover:bg-violet/10"
-                            onClick={() => setProfileId(employee.id)}
-                          >
-                            <Eye className="size-4" />
-                            View profile
-                          </button>
-                          <button
-                            type="button"
-                            className="inline-flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-50"
-                            disabled={busyId === employee.id}
-                            onClick={() => setPendingRemove(employee)}
-                          >
-                            <Trash2 className="size-4" />
-                            {busyId === employee.id ? "Removing…" : "Remove"}
-                          </button>
-                        </div>
                       </td>
                     </tr>
                   ))}
@@ -539,10 +636,18 @@ export default function ManageEmployees() {
               month={payroll?.month ?? ""}
               months={availableMonths}
               error={error}
+              removed={Boolean(profile.deleted_at)}
               onClose={closeProfile}
               onSaved={saveProfile}
               onWorkWeekSaved={refreshPayroll}
               onError={setError}
+              onRemove={() => {
+                setRemoveError(null);
+                setInactiveReason("");
+                setInactiveNotes("");
+                setPendingRemove(profile);
+              }}
+              onRestore={() => setPendingRestore(profile)}
             />
           </div>
           </div>
@@ -1097,6 +1202,54 @@ export default function ManageEmployees() {
         </div>
       )}
 
+      {restored && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setRestored(null)}>
+          <div
+            role="status"
+            aria-modal="true"
+            aria-live="polite"
+            className="w-full max-w-sm rounded-3xl border border-line bg-white px-8 py-10 text-center shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <AddedCheck />
+            <p className="mt-5 text-lg font-semibold text-heading">Set as active</p>
+            <p className="mt-2 text-sm text-muted">
+              {restored} can sign in again.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {pendingRestore && (
+        <div
+          className="fixed inset-0 z-[80] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm"
+          onClick={() => busyId === null && setPendingRestore(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="restore-title"
+            className="w-full max-w-md rounded-3xl border border-line bg-white p-7 text-left shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="restore-title" className="text-center text-lg font-semibold text-heading">
+              Set as active
+            </h2>
+            <p className="mt-2 text-center text-sm text-muted">
+              Set {pendingRestore.name} as active? They can sign in again.
+            </p>
+            <div className="mt-6 flex justify-center gap-2">
+              <Button variant="outline" disabled={busyId !== null} onClick={() => setPendingRestore(null)}>
+                Cancel
+              </Button>
+              <Button disabled={busyId !== null} onClick={confirmRestore}>
+                {busyId ? "Saving…" : "Set as active"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {removed && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setRemoved(null)}>
           <div
@@ -1107,43 +1260,84 @@ export default function ManageEmployees() {
             onClick={(event) => event.stopPropagation()}
           >
             <AddedCheck />
-            <p className="mt-5 text-lg font-semibold text-heading">Successfully removed the employee</p>
-            <p className="mt-2 text-sm text-muted">{removed} was taken off the employee list.</p>
+            <p className="mt-5 text-lg font-semibold text-heading">Set as inactive</p>
+            <p className="mt-2 text-sm text-muted">
+              {removed} can no longer sign in. Their records were kept.
+            </p>
           </div>
         </div>
       )}
 
       {pendingRemove && (
         <div
-          className="fixed inset-0 z-50 grid place-items-center bg-navy/70 px-6 backdrop-blur-sm"
+          className="fixed inset-0 z-[80] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm"
           onClick={() => busyId === null && setPendingRemove(null)}
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="remove-title"
-            className="w-full max-w-md rounded-3xl border border-line bg-white p-7 text-center shadow-xl"
+            className="w-full max-w-md rounded-3xl border border-line bg-white p-7 text-left shadow-xl"
             onClick={(event) => event.stopPropagation()}
           >
-            <p id="remove-title" className="text-lg font-semibold text-heading">
-              Remove {pendingRemove.name}?
+            <p id="remove-title" className="text-center text-lg font-semibold text-heading">
+              Set {pendingRemove.name} as inactive?
             </p>
-            <p className="mt-2 text-sm text-muted">
-              {pendingRemove.name} will be taken off the employee list, and their login will stop working.
+            <p className="mt-2 text-center text-sm text-muted">
+              Their salary must be marked paid on the Payroll page first. They will not be able to sign in.
+              Attendance and payroll records stay.
             </p>
+            <label className="mt-5 block text-sm font-medium text-heading">
+              Reason
+              <span className="mt-1.5 block">
+                <ChoiceSelect
+                  value={inactiveReason}
+                  onChange={setInactiveReason}
+                  placeholder="Select a reason"
+                  options={INACTIVE_REASONS}
+                  flush
+                />
+              </span>
+            </label>
+            {inactiveReason === "Other" && (
+              <label className="mt-3 block text-sm font-medium text-heading">
+                Notes
+                <textarea
+                  value={inactiveNotes}
+                  onChange={(event) => setInactiveNotes(event.target.value)}
+                  rows={3}
+                  className={fieldClass}
+                  placeholder="Why is this employee inactive?"
+                />
+              </label>
+            )}
+            {removeError && <p className="mt-3 text-center text-sm font-medium text-red-600">{removeError}</p>}
             <div className="mt-6 flex justify-center gap-2">
               <Button variant="outline" disabled={busyId !== null} onClick={() => setPendingRemove(null)}>
                 Cancel
               </Button>
-              <button
-                type="button"
-                className="inline-flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-50"
-                disabled={busyId !== null}
-                onClick={confirmRemove}
-              >
-                <Trash2 className="size-4" />
-                {busyId ? "Removing…" : "Remove"}
-              </button>
+              {removeError && /payroll/i.test(removeError) ? (
+                <Button
+                  type="button"
+                  disabled={busyId !== null}
+                  onClick={() => {
+                    setPendingRemove(null);
+                    setProfileId(null);
+                    router.push("/admin");
+                  }}
+                >
+                  Go to Payroll
+                </Button>
+              ) : (
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-50"
+                  disabled={busyId !== null}
+                  onClick={() => void confirmRemove()}
+                >
+                  {busyId ? "Saving…" : "Set as inactive"}
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1159,10 +1353,13 @@ function ProfilePanel({
   month,
   months,
   error,
+  removed = false,
   onClose,
   onSaved,
   onWorkWeekSaved,
   onError,
+  onRemove,
+  onRestore,
 }: {
   employee: Employee;
   jobs: string[];
@@ -1170,10 +1367,13 @@ function ProfilePanel({
   month: string;
   months: string[];
   error: string | null;
+  removed?: boolean;
   onClose: () => void;
   onSaved: (employee: Employee) => void;
   onWorkWeekSaved: () => Promise<void>;
   onError: (message: string) => void;
+  onRemove: () => void;
+  onRestore: () => void;
 }) {
   const [tab, setTab] = useState<"profile" | "attendance" | "payroll">("profile");
   const [attendanceByMonth, setAttendanceByMonth] = useState<Record<string, PayrollDetail>>({});
@@ -1309,6 +1509,8 @@ function ProfilePanel({
   const email = employee.email?.trim() || "No login yet";
   const phone = employee.phone?.trim() || "—";
   const address = employee.location?.trim() || "—";
+  const status = employmentStatus(employee, removed);
+  const badge = STATUS_BADGE[status];
 
   return (
     <>
@@ -1341,15 +1543,38 @@ function ProfilePanel({
               </div>
               <p className="mt-3 text-base font-bold text-heading">{employee.name}</p>
               <p className="mt-0.5 text-sm text-muted">{shown(employee.position)}</p>
-              <p className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
-                <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden />
-                Active
+              <p
+                className={`mt-3 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${badge.wrap}`}
+              >
+                <span className={`size-1.5 rounded-full ${badge.dot}`} aria-hidden />
+                {badge.label}
               </p>
             </div>
             <div className="space-y-2.5 border-t border-violet/10 px-4 py-4 text-left">
               <DetailText label="Email" icon={<Mail className="size-4" />} value={email} />
               <DetailText label="Contact number" icon={<Phone className="size-4" />} value={phone} />
               <DetailText label="Address" icon={<MapPin className="size-4" />} value={address} />
+            </div>
+            <div className="border-t border-violet/10 px-4 py-4">
+              {removed ? (
+                <button
+                  type="button"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                  onClick={onRestore}
+                >
+                  <UserCheck className="size-4" />
+                  Set as active
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-600 transition hover:bg-red-100"
+                  onClick={onRemove}
+                >
+                  <Trash2 className="size-4" />
+                  Set as inactive
+                </button>
+              )}
             </div>
           </div>
         </aside>
@@ -1372,7 +1597,7 @@ function ProfilePanel({
               icon={<Briefcase className="size-4" />}
               title="Employment information"
               action={
-                editing ? null : (
+                editing || removed ? null : (
                   <Button type="button" className="px-4 py-2" onClick={() => setEditing(true)}>
                     <Pencil className="size-4" />
                     Edit
@@ -1426,7 +1651,17 @@ function ProfilePanel({
             </InfoCard>
             <InfoCard icon={<Shield className="size-4" />} title="Account information">
               <FactRow label="Account role" value="Employee" />
-              <FactRow label="Account status" value="Active" tone="good" />
+              <FactRow
+                label="Account status"
+                value={badge.label}
+                tone={status === "active" ? "good" : undefined}
+              />
+              {removed && employee.inactive_reason ? (
+                <FactRow label="Inactive reason" value={employee.inactive_reason} />
+              ) : null}
+              {removed && employee.inactive_notes ? (
+                <FactRow label="Notes" value={employee.inactive_notes} />
+              ) : null}
             </InfoCard>
           </div>
         )}

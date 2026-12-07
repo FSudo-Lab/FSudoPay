@@ -8,7 +8,7 @@ The Next.js app does not query Supabase. The FastAPI service role client is the 
 
 | Table | Used | Notes |
 | --- | --- | --- |
-| `employees` | yes | Payroll people, fees, work week |
+| `employees` | yes | Payroll people, fees, work week. `deleted_at` set when HR removes them |
 | `profiles` | yes | Auth user, role, photo, phone, linked `employee_id` |
 | `attendance` | yes | Employee punches; `per_day_fee` locked per day |
 | `staff_attendance` | yes (code) | HR punches; created in 018 if missing |
@@ -31,6 +31,10 @@ The Next.js app does not query Supabase. The FastAPI service role client is the 
 ## 019 changes
 
 - Drop `leaves`. Use Requests (`employee_requests`) for leave.
+
+## 020 changes
+
+- Add `employees.deleted_at`, `inactive_reason`, and `inactive_notes`. Set as inactive no longer deletes the row, attendance, payments, or the Auth user.
 
 ## Types
 

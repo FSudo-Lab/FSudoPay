@@ -73,6 +73,10 @@ class EmployeeOut(BaseModel):
     breaks: list[BreakSpan] = Field(default_factory=list)
     photo: str = ""
     invite_sent: bool | None = None
+    deleted_at: str = ""
+    inactive_reason: str = ""
+    inactive_notes: str = ""
+    status: str = "active"
 
 
 class PhotoUpdate(BaseModel):
@@ -126,6 +130,7 @@ class TimePunch(BaseModel):
     time_in: str | None = None
     time_out: str | None = None
     on_break: bool = False
+    on_leave: bool = False
     breaks: list[BreakSpan] = Field(default_factory=list)
     earnings: float | None = None
 
@@ -175,6 +180,11 @@ class EmployeeUpdate(BaseModel):
     work_days: list[int] | None = None
     position: str | None = Field(default=None, min_length=1, max_length=80)
     department: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class EmployeeInactive(BaseModel):
+    reason: str = Field(min_length=1, max_length=80)
+    notes: str = Field(default="", max_length=500)
 
 
 class PaidUpdate(BaseModel):

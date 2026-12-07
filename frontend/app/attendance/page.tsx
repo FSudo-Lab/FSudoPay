@@ -56,6 +56,7 @@ function dateLabel(value: string): string {
 }
 
 function statusLabel(punch: TimePunch | null): string {
+  if (punch?.on_leave && !punch.time_in) return "On leave";
   if (!punch?.time_in) return "Not timed in";
   if (punch.time_out) return "Timed out";
   if (punch.on_break) return "On break";
@@ -110,6 +111,10 @@ export default function AttendancePage() {
   const windowClosed = isTimeWindowClosed(now);
 
   async function clock(action: "in" | "break" | "back" | "out") {
+    if (action === "in" && punch?.on_leave) {
+      setPunchError("You are on leave today, so you cannot time in.");
+      return;
+    }
     if (action === "in" && tooEarly) {
       setPunchError(`Time in opens at ${formatTimeInOpens()}.`);
       return;
@@ -202,11 +207,13 @@ export default function AttendancePage() {
                 </span>
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
-                    punch?.time_in && !punch.time_out && !punch.on_break
-                      ? "bg-emerald-50 text-emerald-700"
-                      : punch?.on_break
-                        ? "bg-violet/10 text-violet"
-                        : "bg-paper text-muted"
+                    punch?.on_leave && !punch.time_in
+                      ? "bg-violet/10 text-violet"
+                      : punch?.time_in && !punch.time_out && !punch.on_break
+                        ? "bg-emerald-50 text-emerald-700"
+                        : punch?.on_break
+                          ? "bg-violet/10 text-violet"
+                          : "bg-paper text-muted"
                   }`}
                 >
                   <span className="size-1.5 rounded-full bg-current" />
@@ -234,7 +241,10 @@ export default function AttendancePage() {
                   Break {formatClock(item.start)} · {item.end ? `Back at ${formatClock(item.end)}` : "now"}
                 </p>
               ))}
-              {!punch?.time_in && tooEarly && !windowClosed ? (
+              {punch?.on_leave && !punch.time_in ? (
+                <p className="mt-2 text-sm text-muted">You are on leave today, so you cannot time in.</p>
+              ) : null}
+              {!punch?.time_in && tooEarly && !windowClosed && !punch?.on_leave ? (
                 <p className="mt-2 text-sm text-muted">Time in opens at {formatTimeInOpens()}.</p>
               ) : null}
               {windowClosed ? (
@@ -254,7 +264,7 @@ export default function AttendancePage() {
                 !punch ||
                 Boolean(punch.time_out) ||
                 windowClosed ||
-                (!punch.time_in && tooEarly)
+                (!punch.time_in && (tooEarly || Boolean(punch.on_leave)))
               }
             >
               {punching === "in" ? <Loader2 className="size-5 animate-spin" /> : <Clock className="size-5" />}

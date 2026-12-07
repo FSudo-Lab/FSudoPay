@@ -686,7 +686,7 @@ export default function EmployeeRequests() {
       )}
 
       {confirmingApprove && selected && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-4" onClick={() => !savingDecision && setConfirmingApprove(false)}>
+        <div className="fixed inset-0 z-[80] grid place-items-center bg-navy/70 backdrop-blur-sm px-4" onClick={() => !savingDecision && setConfirmingApprove(false)}>
           <div
             role="dialog"
             aria-modal="true"
@@ -705,7 +705,7 @@ export default function EmployeeRequests() {
       )}
 
       {savingDecision && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6">
+        <div className="fixed inset-0 z-[80] grid place-items-center bg-navy/70 backdrop-blur-sm px-6">
           <div role="dialog" aria-modal="true" aria-labelledby="deciding-title" aria-busy="true" className="w-full max-w-sm rounded-2xl border border-line bg-white px-8 py-10 text-center shadow-xl">
             <Loader2 className="mx-auto size-10 animate-spin text-violet" aria-hidden />
             <p id="deciding-title" className="mt-4 text-lg font-semibold text-heading">
@@ -716,7 +716,7 @@ export default function EmployeeRequests() {
       )}
 
       {decisionResult && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-4">
+        <div className="fixed inset-0 z-[80] grid place-items-center bg-navy/70 backdrop-blur-sm px-4">
           <div role="dialog" aria-modal="true" aria-labelledby="decision-title" className="w-full max-w-sm rounded-2xl border border-line bg-white px-8 py-10 text-center shadow-xl">
             {decisionResult.status === "approved" ? <ApprovedCheck /> : <RejectedMark />}
             <p id="decision-title" className="mt-4 text-lg font-semibold text-heading">

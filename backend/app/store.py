@@ -47,6 +47,13 @@ class RequestsNotReady(Exception):
 
 class RolesNotReady(Exception):
     """The job roles table has not been created yet."""
+
+
+class EmployeeDeleteNotReady(Exception):
+    """The employees table has no deleted_at column yet."""
+
+
+INACTIVE_REASONS = ("Resigned", "Terminated", "End of Contract", "Retired", "Deceased", "Other")
 _state: dict
 _cloud_store = None
 _cloud_checked = False
@@ -100,6 +107,9 @@ def _apply(doc: dict) -> None:
                 "per_day_fee": float(emp["per_day_fee"]),
                 "work_days": [int(day) for day in emp["work_days"]],
                 "created_at": str(emp.get("created_at") or ""),
+                "deleted_at": str(emp.get("deleted_at") or ""),
+                "inactive_reason": str(emp.get("inactive_reason") or ""),
+                "inactive_notes": str(emp.get("inactive_notes") or ""),
             }
             for emp in doc["employees"]
         }
@@ -538,6 +548,55 @@ def find_user_by_id(user_id: str) -> dict | None:
 
 
 # ---- employees -----------------------------------------------------------
+def _is_removed(emp: dict | None) -> bool:
+    return bool(emp and str(emp.get("deleted_at") or "").strip())
+
+
+LEAVE_STATUS_TYPES = frozenset({"leave", "half-day"})
+TIME_IN_ON_LEAVE_MESSAGE = "You are on leave today, so you cannot time in."
+
+
+def on_leave_employee_ids(today: date | None = None) -> set[str]:
+    day = (today or date.today()).isoformat()
+    try:
+        rows = list_employee_requests()
+    except Exception:
+        return set()
+    on_leave: set[str] = set()
+    for item in rows:
+        if str(item.get("status") or "") != "approved":
+            continue
+        if str(item.get("type") or "") not in LEAVE_STATUS_TYPES:
+            continue
+        start = str(item.get("start_date") or "")[:10]
+        end = str(item.get("end_date") or start)[:10]
+        employee_id = str(item.get("employee_id") or "")
+        if employee_id and start and start <= day <= end:
+            on_leave.add(employee_id)
+    return on_leave
+
+
+def with_employment_status(employee: dict, on_leave: set[str] | None = None) -> dict:
+    row = dict(employee)
+    if _is_removed(row):
+        row["status"] = "inactive"
+    elif row.get("id") in (on_leave if on_leave is not None else on_leave_employee_ids()):
+        row["status"] = "on_leave"
+    else:
+        row["status"] = "active"
+    return row
+
+
+def account_may_sign_in(user: dict | None) -> bool:
+    if not user:
+        return False
+    employee_id = user.get("employee_id")
+    if not employee_id or user.get("role") != "employee":
+        return True
+    employee = get_employee(str(employee_id))
+    return employee is not None and not _is_removed(employee)
+
+
 def _public_employee(emp: dict) -> dict:
     user = next((row for row in _state["users"] if row.get("employee_id") == emp["id"]), None)
     viewed = deepcopy(emp)
@@ -775,6 +834,8 @@ def _next_job_id(roles: list[dict]) -> str:
 def _role_usage() -> dict[str, int]:
     counts: dict[str, int] = {}
     for emp in _state["employees"].values():
+        if _is_removed(emp):
+            continue
         key = str(emp.get("position") or "").strip().casefold()
         if key:
             counts[key] = counts.get(key, 0) + 1
@@ -891,14 +952,15 @@ def remove_job_role(role_id: str) -> str | None:
         return None
 
 
-def list_employees() -> list[dict]:
+def list_employees(*, include_deleted: bool = False) -> list[dict]:
     if (cloud := _cloud()) is not None:
-        return cloud.list_employees()
+        return cloud.list_employees(include_deleted=include_deleted)
     with _lock:
         _auto_close_open_punches()
         return [
             {**_public_employee(emp), **_employee_punch(emp["id"], _today_key(), _state.get("punches", {}).get(emp["id"], {}).get(_today_key()))}
             for emp in _state["employees"].values()
+            if include_deleted or not _is_removed(emp)
         ]
 
 
@@ -950,6 +1012,9 @@ def add_employee(
             "per_day_fee": per_day_fee,
             "work_days": sorted(set(work_days)),
             "created_at": datetime.now().isoformat(timespec="seconds"),
+            "deleted_at": "",
+            "inactive_reason": "",
+            "inactive_notes": "",
         }
         _state["employees"][employee_id] = employee
         _state["attendance"][employee_id] = set()
@@ -978,26 +1043,40 @@ def add_employee(
         return _public_employee(employee)
 
 
-def remove_employee(employee_id: str) -> bool:
+def remove_employee(employee_id: str, *, reason: str, notes: str = "") -> bool:
     if (cloud := _cloud()) is not None:
-        return cloud.remove_employee(employee_id)
+        return cloud.remove_employee(employee_id, reason=reason, notes=notes)
     with _lock:
         emp = _state["employees"].get(employee_id)
-        if emp is None:
+        if emp is None or _is_removed(emp):
             return False
-        name = emp["name"]
-        del _state["employees"][employee_id]
-        _state["attendance"].pop(employee_id, None)
-        _state["payments"] = {key: paid for key, paid in _state["payments"].items() if key[0] != employee_id}
-        _state["salary_overrides"] = {
-            key: amount for key, amount in _state.get("salary_overrides", {}).items() if key[0] != employee_id
-        }
-        _state["users"] = [
-            user
-            for user in _state["users"]
-            if not (user.get("role") == "employee" and user.get("employee_id") == employee_id)
-        ]
-        _push_notification("Employee removed", f"{name} was removed from the employee list.", "employee")
+        emp["deleted_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        emp["inactive_reason"] = reason
+        emp["inactive_notes"] = notes
+        _push_notification(
+            "Employee set as inactive",
+            f"{emp['name']} was set as inactive ({reason}).",
+            "employee",
+        )
+        _save()
+        return True
+
+
+def restore_employee(employee_id: str) -> bool:
+    if (cloud := _cloud()) is not None:
+        return cloud.restore_employee(employee_id)
+    with _lock:
+        emp = _state["employees"].get(employee_id)
+        if emp is None or not _is_removed(emp):
+            return False
+        emp["deleted_at"] = ""
+        emp["inactive_reason"] = ""
+        emp["inactive_notes"] = ""
+        _push_notification(
+            "Employee set as active",
+            f"{emp['name']} was set as active again.",
+            "employee",
+        )
         _save()
         return True
 
@@ -1020,7 +1099,7 @@ def update_employee(
         )
     with _lock:
         emp = _state["employees"].get(employee_id)
-        if emp is None:
+        if emp is None or _is_removed(emp):
             return None
         previous_title = str(emp.get("position") or "")
         previous_fee = float(emp["per_day_fee"])
@@ -1234,8 +1313,10 @@ def _call_cloud(method, employee_id: str):
         raise
 
 
-def time_in(employee_id: str) -> dict | None:
+def time_in(employee_id: str) -> dict | None | str:
     """Record today's time in. A second tap keeps the first time."""
+    if employee_id in on_leave_employee_ids():
+        return TIME_IN_ON_LEAVE_MESSAGE
     if (cloud := _cloud()) is not None:
         return _call_cloud(cloud.time_in, employee_id)
     with _lock:
@@ -1421,12 +1502,45 @@ def is_paid(employee_id: str, month: str) -> bool:
         return _state["payments"].get((employee_id, month), False)
 
 
+UNPAID_REMOVE_MESSAGE = "Pay this employee on the Payroll page first."
+
+
+def unpaid_payroll_months(employee_id: str) -> list[str]:
+    """Months HR still needs to mark paid before this employee can be removed."""
+    if (cloud := _cloud()) is not None:
+        return cloud.unpaid_payroll_months(employee_id)
+    current = _month_key(date.today())
+    history = employee_history(employee_id)
+    paid_flags = history.get("paid") or {}
+    months = set(available_months())
+    months.add(current)
+    worked_months = {
+        _month_key(day) if isinstance(day, date) else str(day)[:7] for day in history.get("days") or []
+    }
+    unpaid: list[str] = []
+    for month in sorted(months):
+        if month not in worked_months and month != current:
+            continue
+        if paid_flags.get(month) or is_paid(employee_id, month):
+            continue
+        unpaid.append(month)
+    return unpaid
+
+
 def set_paid(employee_id: str, month: str, paid: bool) -> None:
     if (cloud := _cloud()) is not None:
         cloud.set_paid(employee_id, month, paid)
         return
     with _lock:
         _state["payments"][(employee_id, month)] = paid
+        emp = _state["employees"].get(employee_id)
+        name = emp["name"] if emp else employee_id
+        if paid:
+            _push_notification(
+                "Salary marked as paid",
+                f"{name}'s salary for {month} was marked as paid.",
+                "payroll",
+            )
         _save()
 
 

@@ -1,5 +1,5 @@
 /**
- * Snapshot of public Supabase tables after migration 018.
+ * Snapshot of public Supabase tables after migration 020.
  * The UI talks to FastAPI (`api.ts`), not these tables.
  */
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];
@@ -16,6 +16,9 @@ export type Database = {
           per_day_fee: number;
           work_days: number[];
           created_at: string;
+          deleted_at: string | null;
+          inactive_reason: string;
+          inactive_notes: string;
         };
         Insert: {
           id: string;
@@ -25,6 +28,9 @@ export type Database = {
           per_day_fee: number;
           work_days?: number[];
           created_at?: string;
+          deleted_at?: string | null;
+          inactive_reason?: string;
+          inactive_notes?: string;
         };
         Update: {
           id?: string;
@@ -34,6 +40,9 @@ export type Database = {
           per_day_fee?: number;
           work_days?: number[];
           created_at?: string;
+          deleted_at?: string | null;
+          inactive_reason?: string;
+          inactive_notes?: string;
         };
         Relationships: [];
       };

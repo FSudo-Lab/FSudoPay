@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import auth, store
 from ..schemas import PaidUpdate, PayrollDetail, PayrollEmployeeDetail, PayrollSummary, ReportOut, TotalUpdate
+from ..services import mail
 from ..services import payroll as payroll_service
 
 router = APIRouter(tags=["payroll"])
@@ -16,6 +17,20 @@ def _valid_month(month: str | None) -> str:
     if not _MONTH_RE.match(month):
         raise HTTPException(422, "month must look like YYYY-MM")
     return month
+
+
+def _payroll_employees(context: dict) -> list[dict]:
+    in_month = (
+        set(context.get("days") or {})
+        | set(context.get("punches") or {})
+        | set(context.get("paid") or {})
+        | set(context.get("totals") or {})
+    )
+    return [
+        employee
+        for employee in store.list_employees(include_deleted=True)
+        if not str(employee.get("deleted_at") or "").strip() or employee["id"] in in_month
+    ]
 
 
 @router.get("/months", response_model=list[str])
@@ -31,7 +46,7 @@ def payroll_summary(
 ) -> dict:
     month = _valid_month(month)
     context = store.month_context(month)
-    rows = [payroll_service.compute_month(e, month, context) for e in store.list_employees()]
+    rows = [payroll_service.compute_month(e, month, context) for e in _payroll_employees(context)]
     total = round(sum(r["total_salary"] for r in rows), 2)
     paid = round(sum(r["total_salary"] for r in rows if r["paid"]), 2)
     return {
@@ -52,7 +67,7 @@ def payroll_employee(
     _: dict = Depends(auth.require_admin),
 ) -> dict:
     month = _valid_month(month)
-    employee = next((row for row in store.list_employees() if row["id"] == employee_id), None)
+    employee = next((row for row in store.list_employees(include_deleted=True) if row["id"] == employee_id), None)
     if employee is None:
         raise HTTPException(404, "Employee not found")
     row = payroll_service.compute_month(employee, month, store.month_context(month))
@@ -78,7 +93,26 @@ def set_paid(
     employee = store.get_employee(employee_id)
     if employee is None:
         raise HTTPException(404, "Employee not found")
+    if not body.paid and store.is_paid(employee_id, month):
+        raise HTTPException(409, "Paid payroll cannot be marked unpaid.")
     store.set_paid(employee_id, month, body.paid)
+    if body.paid:
+        listed = next(
+            (row for row in store.list_employees(include_deleted=True) if row["id"] == employee_id),
+            employee,
+        )
+        email = str(listed.get("email") or "").strip()
+        if email:
+            row = payroll_service.compute_month(listed, month, store.month_context(month))
+            mail.send_paid(
+                name=str(listed.get("name") or ""),
+                email=email,
+                month=month,
+                total_salary=float(row["total_salary"]),
+                days_worked=int(row["days_worked"]),
+                worked_hours=float(row["worked_hours"]),
+                company_name=str(store.get_settings().get("company_name") or "FSudoLab"),
+            )
     return {"employee_id": employee_id, "month": month, "paid": body.paid}
 
 

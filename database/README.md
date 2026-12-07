@@ -22,6 +22,7 @@ Run these files in the Supabase SQL Editor, in order:
 16. `migrations/017_attendance_day_fee.sql` — daily rate locked on each attendance day
 17. `migrations/018_schema_cleanup.sql` — HR `staff_attendance` table plus indexes on live query columns
 18. `migrations/019_drop_leaves.sql` — drop `leaves`; HR leave now lives on Requests (`employee_requests`)
+19. `migrations/020_employee_deleted_at.sql` — `employees.deleted_at` so HR can remove a person without deleting payroll history
 
 See `SCHEMA.md` for the table audit. The browser does not talk to Supabase; only the API service role does.
 

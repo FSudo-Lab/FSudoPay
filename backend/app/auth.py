@@ -76,7 +76,7 @@ def current_user(authorization: str | None = Header(default=None)) -> dict:
     else:
         user_id = verify_token(token)
         user = store.find_user_by_id(user_id) if user_id else None
-    if user is None:
+    if user is None or not store.account_may_sign_in(user):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token")
     return user
 

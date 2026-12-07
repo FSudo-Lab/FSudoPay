@@ -66,12 +66,12 @@ def _session(email: str, password: str) -> dict | None:
             user = cloud.sign_in(email, password)
         except CloudUnavailable as exc:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
-        if user is None:
+        if user is None or not store.account_may_sign_in(user):
             return None
         token = user.pop("token")
         return {"token": token, "user": auth.public_user(user)}
     user = store.find_user_by_email(email)
-    if user is None or user["password"] != password:
+    if user is None or user["password"] != password or not store.account_may_sign_in(user):
         return None
     return {"token": auth.create_token(user["id"]), "user": auth.public_user(user)}
 

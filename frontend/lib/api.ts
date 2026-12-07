@@ -96,6 +96,10 @@ export interface Employee {
   per_day_fee: number;
   work_days: number[];
   created_at: string;
+  deleted_at?: string;
+  inactive_reason?: string;
+  inactive_notes?: string;
+  status?: "active" | "inactive" | "on_leave";
   clock_status?: "in" | "out";
   time_in?: string | null;
   time_out?: string | null;
@@ -114,6 +118,7 @@ export interface TimePunch {
   time_in: string | null;
   time_out: string | null;
   on_break: boolean;
+  on_leave?: boolean;
   breaks: BreakSpan[];
   earnings?: number | null;
 }
@@ -412,7 +417,11 @@ export const api = {
         body: JSON.stringify({ total_salary: totalSalary }),
       },
     ),
-  employees: () => request<Employee[]>("/employees"),
+  employees: (status: "active" | "inactive" | "on_leave" | boolean = "active") => {
+    const kind = status === true ? "inactive" : status === false ? "active" : status;
+    const query = kind === "active" ? "" : `?status=${kind}`;
+    return request<Employee[]>(`/employees${query}`);
+  },
   jobRoles: () => request<JobRole[]>("/job-roles"),
   addJobRole: (title: string, perDayFee: number, workDays?: number[]) =>
     request<JobRole>("/job-roles", {
@@ -459,7 +468,13 @@ export const api = {
     password: string;
     work_days: number[];
   }) => request<Employee>("/employees", { method: "POST", body: JSON.stringify(body) }),
-  removeEmployee: (id: string) => request<null>(`/employees/${id}`, { method: "DELETE" }),
+  setEmployeeInactive: (id: string, reason: string, notes = "") =>
+    request<null>(`/employees/${id}/inactive`, {
+      method: "POST",
+      body: JSON.stringify({ reason, notes }),
+    }),
+  setEmployeeActive: (id: string) =>
+    request<null>(`/employees/${id}/active`, { method: "POST" }),
   updateEmployee: (id: string, body: { per_day_fee?: number; work_days?: number[]; position?: string; department?: string }) =>
     request<Employee>(`/employees/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   settings: () => request<Settings>("/settings"),

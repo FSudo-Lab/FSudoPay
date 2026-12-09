@@ -361,7 +361,7 @@ class CloudStore:
     def _load_accounts(self) -> dict[str, dict]:
         try:
             profiles = (
-                self.secret.table("profiles").select("id, employee_id, location, phone, photo").execute().data or []
+                self.secret.table("profiles").select("id, employee_id, location, phone, photo, role").execute().data or []
             )
         except Exception:
             try:
@@ -379,6 +379,7 @@ class CloudStore:
                 "location": row.get("location") or "",
                 "phone": row.get("phone") or "",
                 "photo": row.get("photo") or "",
+                "role": row.get("role") or "",
             }
             for row in profiles
             if row.get("employee_id")
@@ -402,13 +403,14 @@ class CloudStore:
             "deleted_at": str(row.get("deleted_at") or ""),
             "inactive_reason": str(row.get("inactive_reason") or ""),
             "inactive_notes": str(row.get("inactive_notes") or ""),
+            "role": account.get("role") or self._role_for_position(str(row.get("position") or "")),
         }
 
     def _account_may_sign_in(self, user: dict | None) -> bool:
         if not user:
             return False
         employee_id = user.get("employee_id")
-        if not employee_id or user.get("role") != "employee":
+        if not employee_id:
             return True
         employee = self.get_employee(str(employee_id))
         return employee is not None and not str(employee.get("deleted_at") or "").strip()
@@ -634,6 +636,7 @@ class CloudStore:
             for person in people:
                 if str(person.get("position") or "").strip().casefold() == old_title.casefold():
                     self.secret.table("employees").update({"position": next_title}).eq("id", person["id"]).execute()
+                    self._sync_login_for_job(str(person["id"]), next_title)
         merged = {**current, **changes, "title": next_title}
         return self._job_out(merged, self._employee_role_counts().get(next_title.casefold(), 0))
 
@@ -1044,6 +1047,37 @@ class CloudStore:
         )
         return self.today_punch(employee_id)
 
+    def _role_for_position(self, position: str) -> str:
+        from .store import role_for_position
+
+        return role_for_position(position)
+
+    def _sync_login_for_job(self, employee_id: str, position: str) -> None:
+        title = position.strip()
+        role = self._role_for_position(title)
+        rows = self.secret.table("profiles").select("id").eq("employee_id", employee_id).execute().data or []
+        if rows:
+            self.secret.table("profiles").update({"position": title, "role": role}).eq("employee_id", employee_id).execute()
+        for row in rows:
+            self._write_job_metadata(str(row["id"]), title, role, employee_id)
+        self._forget("user:")
+        self._forget("emails")
+
+    def _write_job_metadata(self, user_id: str, position: str, role: str, employee_id: str) -> None:
+        try:
+            result = self.secret.auth.admin.get_user_by_id(user_id)
+        except Exception:
+            return
+        auth_user = getattr(result, "user", None) or result
+        meta = getattr(auth_user, "user_metadata", None) or {}
+        if not isinstance(meta, dict):
+            meta = {}
+        meta = dict(meta)
+        meta["role"] = role
+        meta["position"] = position
+        meta["employee_id"] = employee_id
+        self.secret.auth.admin.update_user_by_id(user_id, {"user_metadata": meta})
+
     def add_employee(
         self,
         *,
@@ -1082,7 +1116,7 @@ class CloudStore:
                     "email_confirm": True,
                     "user_metadata": {
                         "name": employee["name"],
-                        "role": "employee",
+                        "role": self._role_for_position(employee["position"]),
                         "position": employee["position"],
                         "employee_id": employee_id,
                         "must_change_password": True,
@@ -1093,6 +1127,7 @@ class CloudStore:
         except Exception:
             self.secret.table("employees").delete().eq("id", employee_id).execute()
             return None
+        self._sync_login_for_job(employee_id, employee["position"])
         self._forget("emails")
         self._forget("month:")
         self._notify("New employee added", f"{employee['name']} was added as {employee['position']}.", "employee")
@@ -1204,7 +1239,7 @@ class CloudStore:
         if changes:
             self.secret.table("employees").update(changes).eq("id", employee_id).execute()
             if position is not None:
-                self.secret.table("profiles").update({"position": position.strip()}).eq("employee_id", employee_id).execute()
+                self._sync_login_for_job(employee_id, position.strip())
             self._forget("month:")
         updated = self.get_employee(employee_id)
         if updated:

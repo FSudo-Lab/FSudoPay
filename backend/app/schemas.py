@@ -77,6 +77,7 @@ class EmployeeOut(BaseModel):
     inactive_reason: str = ""
     inactive_notes: str = ""
     status: str = "active"
+    role: str = "employee"
 
 
 class PhotoUpdate(BaseModel):

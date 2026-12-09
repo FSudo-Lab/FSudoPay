@@ -34,7 +34,8 @@ const EMPLOYEE_LINKS = [
   { href: "/profile", label: "Profile", icon: User },
 ];
 
-function skeletonLayout(href: string): "page" | "table" | "list" {
+function skeletonLayout(href: string): "page" | "table" | "list" | "stats-table" {
+  if (href === "/admin") return "stats-table";
   if (href.includes("/employees") || href.includes("/admin/requests") || href.includes("/attendance") || href.includes("/salary")) return "table";
   if (href.includes("notifications") || href === "/requests") return "list";
   return "page";

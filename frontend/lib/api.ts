@@ -100,6 +100,7 @@ export interface Employee {
   inactive_reason?: string;
   inactive_notes?: string;
   status?: "active" | "inactive" | "on_leave";
+  role?: "admin" | "employee";
   clock_status?: "in" | "out";
   time_in?: string | null;
   time_out?: string | null;
@@ -368,7 +369,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  me: () => request<User>("/auth/me"),
+  me: (fresh = false) => {
+    if (fresh) getCache.delete("/auth/me");
+    return request<User>("/auth/me");
+  },
   updateProfile: (body: { name: string; email: string; location: string; phone?: string }) =>
     request<User>("/auth/profile", { method: "PATCH", body: JSON.stringify(body) }),
   setPhoto: (photo: string) =>

@@ -587,11 +587,25 @@ def with_employment_status(employee: dict, on_leave: set[str] | None = None) -> 
     return row
 
 
+def role_for_position(position: str) -> str:
+    """Human Resources runs the app. Every other job stays an employee."""
+    return "admin" if str(position or "").strip().casefold() == "human resources" else "employee"
+
+
+def _sync_login_for_job(employee_id: str, position: str) -> None:
+    title = position.strip()
+    role = role_for_position(title)
+    for user in _state["users"]:
+        if user.get("employee_id") == employee_id:
+            user["role"] = role
+            user["position"] = title
+
+
 def account_may_sign_in(user: dict | None) -> bool:
     if not user:
         return False
     employee_id = user.get("employee_id")
-    if not employee_id or user.get("role") != "employee":
+    if not employee_id:
         return True
     employee = get_employee(str(employee_id))
     return employee is not None and not _is_removed(employee)
@@ -604,6 +618,7 @@ def _public_employee(emp: dict) -> dict:
     viewed["location"] = str(user.get("location") or "") if user else ""
     viewed["phone"] = str(user.get("phone") or "") if user else ""
     viewed["photo"] = str(user.get("photo") or "") if user else ""
+    viewed["role"] = str(user.get("role") or role_for_position(str(emp.get("position") or ""))) if user else role_for_position(str(emp.get("position") or ""))
     return viewed
 
 
@@ -926,6 +941,7 @@ def update_job_role(
             for emp in _state["employees"].values():
                 if str(emp.get("position") or "").strip().casefold() == old_title.casefold():
                     emp["position"] = next_title
+                    _sync_login_for_job(emp["id"], next_title)
             role["title"] = next_title
         if per_day_fee is not None:
             role["per_day_fee"] = float(per_day_fee)
@@ -1030,7 +1046,7 @@ def add_employee(
                 "email": email,
                 "password": password,
                 "name": name.strip(),
-                "role": "employee",
+                "role": role_for_position(employee["position"]),
                 "employee_id": employee_id,
                 "position": position.strip(),
                 "location": "",
@@ -1113,6 +1129,7 @@ def update_employee(
         if position is not None:
             emp["position"] = position.strip()
             _ensure_job_title(emp["position"], emp["per_day_fee"])
+            _sync_login_for_job(employee_id, emp["position"])
         if department is not None:
             emp["department"] = department.strip()
         _notify_employment_edit(emp["name"], previous_title, emp["position"], previous_fee, float(emp["per_day_fee"]))

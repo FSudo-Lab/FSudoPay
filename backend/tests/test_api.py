@@ -412,6 +412,87 @@ def test_add_employee_sends_welcome_email():
     set_inactive(admin, employee_id)
 
 
+def test_human_resources_job_is_an_admin_who_still_gets_paid(monkeypatch):
+    monkeypatch.setattr(store, "time_in_too_early", lambda now=None: False)
+    monkeypatch.setattr(store, "time_window_closed", lambda now=None: False)
+    monkeypatch.setattr(
+        clock,
+        "now_manila",
+        lambda now=None: datetime.now(clock.MANILA).replace(hour=12, minute=0, second=0, microsecond=0),
+    )
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "New HR",
+            "position": "Human Resources",
+            "department": "HR",
+            "per_day_fee": 800,
+            "email": "new.hr@gmail.com",
+            "password": "demo1234",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["role"] == "admin"
+    employee_id = created.json()["id"]
+    signed = client.post("/auth/login", json={"email": "new.hr@gmail.com", "password": "demo1234"})
+    assert signed.status_code == 200, signed.text
+    body = signed.json()["user"]
+    assert body["role"] == "admin"
+    assert body["employee_id"] == employee_id
+    headers = {"Authorization": f"Bearer {signed.json()['token']}"}
+    assert client.get("/employees", headers=headers).status_code == 200
+    clocked = client.post("/me/time-in", headers=headers)
+    assert clocked.status_code == 200, clocked.text
+    today = date.today().isoformat()
+    team = client.get("/attendance", params={"date": today}, headers=admin).json()
+    row = next(item for item in team if item["employee_id"] == employee_id)
+    assert row["time_in"]
+
+    associate = client.post(
+        "/employees",
+        json={
+            "name": "HR Staff",
+            "position": "HR Associate",
+            "department": "HR",
+            "per_day_fee": 900,
+            "email": "hr.staff@gmail.com",
+            "password": "demo1234",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert associate.status_code == 201, associate.text
+    assert associate.json()["role"] == "employee"
+    staff = client.post("/auth/login", json={"email": "hr.staff@gmail.com", "password": "demo1234"})
+    assert staff.json()["user"]["role"] == "employee"
+    staff_headers = {"Authorization": f"Bearer {staff.json()['token']}"}
+    assert client.get("/employees", headers=staff_headers).status_code == 403
+
+    promoted = client.patch(
+        f"/employees/{associate.json()['id']}",
+        json={"position": "Human Resources"},
+        headers=admin,
+    )
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["role"] == "admin"
+    assert client.get("/employees", headers=staff_headers).status_code == 200
+    demoted = client.patch(
+        f"/employees/{associate.json()['id']}",
+        json={"position": "HR Associate"},
+        headers=admin,
+    )
+    assert demoted.status_code == 200, demoted.text
+    assert demoted.json()["role"] == "employee"
+    assert client.get("/employees", headers=staff_headers).status_code == 403
+
+    pay_current_month(admin, employee_id)
+    assert set_inactive(admin, employee_id).status_code == 204
+    assert client.post("/auth/login", json={"email": "new.hr@gmail.com", "password": "demo1234"}).status_code == 401
+
+
 def test_add_and_remove_employee():
     admin = login("admin@fsudopay.demo")
     created = client.post(

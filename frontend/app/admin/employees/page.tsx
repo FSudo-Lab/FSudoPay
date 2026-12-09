@@ -1650,7 +1650,7 @@ function ProfilePanel({
               )}
             </InfoCard>
             <InfoCard icon={<Shield className="size-4" />} title="Account information">
-              <FactRow label="Account role" value="Employee" />
+              <FactRow label="Account role" value={accountRoleLabel(employee)} />
               <FactRow
                 label="Account status"
                 value={badge.label}
@@ -1902,6 +1902,11 @@ function InfoCard({
       <dl className="px-4 py-1">{children}</dl>
     </section>
   );
+}
+
+function accountRoleLabel(employee: Employee): string {
+  if (employee.role === "admin" || employee.position.trim().toLowerCase() === "human resources") return "Admin";
+  return "Employee";
 }
 
 function shown(value: string | undefined | null) {

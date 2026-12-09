@@ -147,7 +147,7 @@ export default function AdminPayroll() {
         </div>
       )}
 
-      {loading ? <LoadingState label="Loading payroll" /> : summary && (
+      {loading ? <LoadingState layout="stats-table" label="Loading payroll" /> : summary && (
         <div className="space-y-6">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatCard accent label="Total payroll" value={formatPeso(summary.total_payroll)} hint={formatMonth(summary.month)} />

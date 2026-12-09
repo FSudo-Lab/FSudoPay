@@ -6,7 +6,7 @@ Run these files in the Supabase SQL Editor, in order:
 
 1. `migrations/001_schema.sql` — tables and the new-user profile trigger
 2. `migrations/002_policies.sql` — grants and row level security
-3. `migrations/003_seed.sql` — the six demo employees, leaves, notifications, and reports
+3. `migrations/003_seed.sql` — the six demo employees, notifications, and reports
 4. `migrations/005_attendance_times.sql` — time in and time out on each attendance day
 5. `migrations/006_attendance_breaks.sql` — break and back to work on each attendance day
 6. `migrations/007_profile_photo.sql` — profile photo on each account
@@ -15,6 +15,16 @@ Run these files in the Supabase SQL Editor, in order:
 9. `migrations/010_hr_overtime.sql` — overtime requests HR sends to employees
 10. `migrations/011_hr_overtime_status.sql` — employee accept or reject on those requests
 11. `migrations/012_request_decision_time.sql` — time a request was accepted or rejected
+12. `migrations/013_job_roles.sql` — master list of job titles HR can assign
+13. `migrations/014_job_role_fee.sql` — default per-day fee on each job title
+14. `migrations/015_job_role_work_days.sql` — default work week on each job title
+15. `migrations/016_salary_override.sql` — HR override for an employee month total salary
+16. `migrations/017_attendance_day_fee.sql` — daily rate locked on each attendance day
+17. `migrations/018_schema_cleanup.sql` — HR `staff_attendance` table plus indexes on live query columns
+18. `migrations/019_drop_leaves.sql` — drop `leaves`; HR leave now lives on Requests (`employee_requests`)
+19. `migrations/020_employee_deleted_at.sql` — `employees.deleted_at` so HR can remove a person without deleting payroll history
+
+See `SCHEMA.md` for the table audit. The browser does not talk to Supabase; only the API service role does.
 
 Login accounts are not in the seed. Create them under Authentication, after the SQL has run, and set user metadata so the trigger can fill `profiles`:
 

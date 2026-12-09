@@ -1,4 +1,8 @@
-const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
+/** Browser calls same-origin /backend/* (Next.js rewrite). Secrets stay on the FastAPI server. */
+const API_URL =
+  typeof window === "undefined"
+    ? (process.env.API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "")
+    : "/backend";
 
 export type Role = "admin" | "employee";
 
@@ -10,8 +14,11 @@ export interface User {
   employee_id: string | null;
   position?: string;
   location?: string;
+  phone?: string;
   photo?: string;
   joined_at?: string;
+  must_change_password?: boolean;
+  must_complete_profile?: boolean;
 }
 
 export interface Settings {
@@ -19,19 +26,6 @@ export interface Settings {
   holiday_day_rate: number;
   holidays: string[];
   company_name: string;
-}
-
-export interface LeaveRecord {
-  id: string;
-  employee_id: string;
-  name: string;
-  type: string;
-  start_date: string;
-  end_date: string;
-  note: string;
-  status: string;
-  decision_note: string;
-  created_at: string;
 }
 
 export interface RequestHours {
@@ -83,6 +77,14 @@ export function notifyNotificationsChanged() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event("fsudopay-notifications"));
 }
 
+export interface JobRole {
+  id: string;
+  title: string;
+  per_day_fee: number;
+  work_days: number[];
+  employee_count: number;
+}
+
 export interface Employee {
   id: string;
   name: string;
@@ -94,11 +96,16 @@ export interface Employee {
   per_day_fee: number;
   work_days: number[];
   created_at: string;
+  deleted_at?: string;
+  inactive_reason?: string;
+  inactive_notes?: string;
+  status?: "active" | "inactive" | "on_leave";
   clock_status?: "in" | "out";
   time_in?: string | null;
   time_out?: string | null;
   breaks?: BreakSpan[];
   photo?: string;
+  invite_sent?: boolean | null;
 }
 
 export interface BreakSpan {
@@ -111,7 +118,9 @@ export interface TimePunch {
   time_in: string | null;
   time_out: string | null;
   on_break: boolean;
+  on_leave?: boolean;
   breaks: BreakSpan[];
+  earnings?: number | null;
 }
 
 export interface TimeLog extends TimePunch {
@@ -134,14 +143,27 @@ export interface PayrollRow {
   ot_hours: number;
   holiday_day_rate: number;
   regular_days: number;
+  regular_hours: number;
+  worked_hours: number;
   ot_days: number;
   holiday_days: number;
   days_worked: number;
   regular_pay: number;
   ot_pay: number;
+  extra_ot_hours: number;
+  extra_ot_pay: number;
   holiday_pay: number;
   total_salary: number;
   paid: boolean;
+}
+
+export interface PayrollDay {
+  work_date: string;
+  kind: string;
+  time_in: string | null;
+  time_out: string | null;
+  breaks: BreakSpan[];
+  earnings: number | null;
 }
 
 export interface PayrollDetail extends PayrollRow {
@@ -149,6 +171,7 @@ export interface PayrollDetail extends PayrollRow {
   ot_dates: string[];
   holiday_dates: string[];
   work_days: number[];
+  days?: PayrollDay[];
   department?: string;
   email?: string;
 }
@@ -180,7 +203,19 @@ export class ApiError extends Error {
   }
 }
 
+const SLOW_NETWORK = "The internet connection is slow. Please try again.";
+
+function isSlowNetwork(status: number, message: string, cause?: unknown) {
+  if (status === 0 || status === 408 || status === 502 || status === 503 || status === 504) return true;
+  if (status === 500 && /internal server error/i.test(message)) return true;
+  if (/timeout|timed out|failed to fetch|network|10060|econnreset|slow/i.test(message)) return true;
+  if (cause instanceof DOMException && (cause.name === "TimeoutError" || cause.name === "AbortError")) return true;
+  if (cause instanceof TypeError) return true;
+  return false;
+}
+
 const TOKEN_KEY = "fsudopay.token";
+const USER_KEY = "fsudopay.user";
 
 export const tokenStore = {
   get(): string | null {
@@ -200,13 +235,51 @@ export const tokenStore = {
   clear() {
     try {
       window.localStorage.removeItem(TOKEN_KEY);
+      window.localStorage.removeItem(USER_KEY);
     } catch {
       /* ignore */
     }
   },
 };
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export const userStore = {
+  get(): User | null {
+    try {
+      const raw = window.localStorage.getItem(USER_KEY);
+      if (!raw) return null;
+      const user = JSON.parse(raw) as User;
+      if (!user?.id || (user.role !== "admin" && user.role !== "employee")) return null;
+      return user;
+    } catch {
+      return null;
+    }
+  },
+  set(user: User) {
+    try {
+      const { photo: _photo, ...rest } = user;
+      window.localStorage.setItem(USER_KEY, JSON.stringify(rest));
+    } catch {
+      /* ignore */
+    }
+  },
+  clear() {
+    try {
+      window.localStorage.removeItem(USER_KEY);
+    } catch {
+      /* ignore */
+    }
+  },
+};
+
+const GET_TTL_MS = 90_000;
+const getCache = new Map<string, { at: number; value: unknown }>();
+const getInflight = new Map<string, Promise<unknown>>();
+
+function clearGetCache() {
+  getCache.clear();
+}
+
+async function send<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = tokenStore.get();
   let res: Response;
   try {
@@ -219,7 +292,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       },
     });
   } catch {
-    throw new ApiError(0, "Cannot reach the server. Is the backend running?");
+    throw new ApiError(0, SLOW_NETWORK);
   }
   if (!res.ok) {
     let message = res.statusText;
@@ -230,10 +303,42 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       /* non-JSON error body */
     }
+    if (res.status === 401 && /token/i.test(message)) {
+      message = "Your session expired. Sign in again, then try again.";
+    }
+    if (isSlowNetwork(res.status, message)) {
+      message = SLOW_NETWORK;
+    }
     throw new ApiError(res.status, message);
   }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = String(init.method || "GET").toUpperCase();
+  if (method === "GET" && !init.signal) {
+    init = { ...init, signal: AbortSignal.timeout(20000) };
+  }
+  if (method !== "GET") {
+    const value = await send<T>(path, init);
+    clearGetCache();
+    return value;
+  }
+  const hit = getCache.get(path);
+  if (hit && Date.now() - hit.at < GET_TTL_MS) return hit.value as T;
+  const pending = getInflight.get(path);
+  if (pending) return pending as Promise<T>;
+  const load = send<T>(path, init)
+    .then((value) => {
+      getCache.set(path, { at: Date.now(), value });
+      return value;
+    })
+    .finally(() => {
+      getInflight.delete(path);
+    });
+  getInflight.set(path, load);
+  return load;
 }
 
 export const api = {
@@ -241,19 +346,53 @@ export const api = {
     request<{ token: string; user: User }>("/auth/login", {
       method: "POST",
       body: JSON.stringify({ email, password }),
+      signal: AbortSignal.timeout(45000),
+    }),
+  forgotPassword: (email: string) =>
+    request<{ message: string; expires_in: number }>("/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  forgotPasswordVerify: (email: string, code: string) =>
+    request<{ ok: boolean }>("/auth/forgot-password/verify", {
+      method: "POST",
+      body: JSON.stringify({ email, code }),
+    }),
+  forgotPasswordReset: (email: string, code: string, newPassword: string) =>
+    request<null>("/auth/forgot-password/reset", {
+      method: "POST",
+      body: JSON.stringify({ email, code, new_password: newPassword }),
+    }),
+  resetPassword: (body: { new_password: string; access_token?: string; token?: string }) =>
+    request<null>("/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
   me: () => request<User>("/auth/me"),
-  updateProfile: (body: { name: string; email: string; location: string }) =>
+  updateProfile: (body: { name: string; email: string; location: string; phone?: string }) =>
     request<User>("/auth/profile", { method: "PATCH", body: JSON.stringify(body) }),
   setPhoto: (photo: string) =>
     request<User>("/auth/photo", { method: "PATCH", body: JSON.stringify({ photo }) }),
   changePassword: (currentPassword: string, newPassword: string) =>
-    request<null>("/auth/password", {
+    request<{ token: string; user: User }>("/auth/password", {
       method: "POST",
       body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
     }),
+  sendPasswordOtp: () =>
+    request<{ sent: boolean; email: string; expires_in: number }>("/auth/password/otp", { method: "POST" }),
+  verifyPasswordOtp: (code: string) =>
+    request<{ ok: boolean }>("/auth/password/otp/verify", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  resetPasswordWithOtp: (code: string, newPassword: string) =>
+    request<{ token: string; user: User }>("/auth/password/otp/reset", {
+      method: "POST",
+      body: JSON.stringify({ code, new_password: newPassword }),
+    }),
   months: () => request<string[]>("/months"),
   mySalary: (month?: string) => request<PayrollDetail>(`/me/salary${month ? `?month=${month}` : ""}`),
+  mySalaries: () => request<PayrollDetail[]>("/me/salaries", { signal: AbortSignal.timeout(25000) }),
   myTime: () => request<TimePunch>("/me/time"),
   timeHistory: (year: number) => request<TimeLog[]>(`/me/time/history?year=${year}`),
   teamAttendance: (day: string) => request<AttendanceRow[]>(`/attendance?date=${day}`),
@@ -270,15 +409,28 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ paid }),
     }),
-  employees: () => request<Employee[]>("/employees"),
-  leaves: () => request<LeaveRecord[]>("/leaves"),
-  addLeave: (body: { employee_id: string; type: string; start_date: string; end_date: string; note?: string }) =>
-    request<LeaveRecord>("/leaves", { method: "POST", body: JSON.stringify(body) }),
-  setLeaveStatus: (id: string, status: "approved" | "rejected", decisionNote = "") =>
-    request<LeaveRecord>(`/leaves/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ status, decision_note: decisionNote }),
+  setMonthTotal: (employeeId: string, month: string, totalSalary: number) =>
+    request<{ employee_id: string; month: string; total_salary: number }>(
+      `/payroll/${employeeId}/${month}/total`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ total_salary: totalSalary }),
+      },
+    ),
+  employees: (status: "active" | "inactive" | "on_leave" | boolean = "active") => {
+    const kind = status === true ? "inactive" : status === false ? "active" : status;
+    const query = kind === "active" ? "" : `?status=${kind}`;
+    return request<Employee[]>(`/employees${query}`);
+  },
+  jobRoles: () => request<JobRole[]>("/job-roles"),
+  addJobRole: (title: string, perDayFee: number, workDays?: number[]) =>
+    request<JobRole>("/job-roles", {
+      method: "POST",
+      body: JSON.stringify({ title, per_day_fee: perDayFee, work_days: workDays ?? [0, 1, 2, 3, 4] }),
     }),
+  updateJobRole: (id: string, body: { title?: string; per_day_fee?: number; work_days?: number[] }) =>
+    request<JobRole>(`/job-roles/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  removeJobRole: (id: string) => request<null>(`/job-roles/${id}`, { method: "DELETE" }),
   myRequests: () => request<EmployeeRequestRecord[]>("/me/requests"),
   addMyRequest: (body: {
     type: string;
@@ -316,7 +468,13 @@ export const api = {
     password: string;
     work_days: number[];
   }) => request<Employee>("/employees", { method: "POST", body: JSON.stringify(body) }),
-  removeEmployee: (id: string) => request<null>(`/employees/${id}`, { method: "DELETE" }),
+  setEmployeeInactive: (id: string, reason: string, notes = "") =>
+    request<null>(`/employees/${id}/inactive`, {
+      method: "POST",
+      body: JSON.stringify({ reason, notes }),
+    }),
+  setEmployeeActive: (id: string) =>
+    request<null>(`/employees/${id}/active`, { method: "POST" }),
   updateEmployee: (id: string, body: { per_day_fee?: number; work_days?: number[]; position?: string; department?: string }) =>
     request<Employee>(`/employees/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   settings: () => request<Settings>("/settings"),
@@ -330,3 +488,50 @@ export const api = {
     request<NotificationItem>(`/notifications/${id}/read`, { method: "PATCH" }),
   markAllNotificationsRead: () => request<{ updated: number }>("/notifications/read-all", { method: "POST" }),
 };
+
+function todayIso() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+function runWarmup(jobs: Array<() => Promise<unknown>>) {
+  let index = 0;
+  const next = () => {
+    const job = jobs[index];
+    index += 1;
+    if (!job) return;
+    job()
+      .catch(() => undefined)
+      .finally(() => window.setTimeout(next, 60));
+  };
+  window.setTimeout(next, 250);
+}
+
+export function warmupWorkspace(role: Role) {
+  if (role === "admin") {
+    runWarmup([
+      () => api.employees(),
+      () => api.settings(),
+      () => api.jobRoles().catch(() => []),
+      () =>
+        api.months().then((months) => {
+          if (months[0]) return api.payroll(months[0]);
+        }),
+      () => api.notifications(),
+      () => api.requests(),
+      () => api.hrOvertime(),
+      () => api.reports(),
+      () => api.myTime(),
+      () => api.teamAttendance(todayIso()),
+    ]);
+    return;
+  }
+  runWarmup([
+    () => api.months().then((months) => (months[0] ? api.mySalary(months[0]) : undefined)),
+    () => api.myTime(),
+    () => api.timeHistory(new Date().getFullYear()),
+    () => api.myRequests(),
+    () => api.myHrOvertime(),
+    () => api.mySalaries(),
+  ]);
+}

@@ -8,6 +8,16 @@ export function formatPeso(value: number): string {
   return peso.format(value);
 }
 
+export function formatWorkedHours(hours: number): string {
+  const totalMinutes = Math.max(0, Math.round(hours * 60));
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  if (h === 0 && m === 0) return "0m";
+  if (h === 0) return `${m}m`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}m`;
+}
+
 function workedSeconds(
   timeIn: string | null | undefined,
   timeOut: string | null | undefined,
@@ -87,6 +97,57 @@ export function formatClock(value: string | null | undefined): string {
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return "—";
   return parsed.toLocaleTimeString("en-PH", { hour: "numeric", minute: "2-digit" });
+}
+
+/** Expected start is 8:00 AM. Time in through 8:05 AM is on time. */
+export const WORK_START = { hour: 8, minute: 0 };
+export const LATE_GRACE_MINUTES = 5;
+/** Earliest allowed time in: 7:50 AM. */
+export const TIME_IN_OPENS = { hour: 7, minute: 50 };
+/** Auto time-out and last allowed punch: 10:00 PM. */
+export const TIME_OUT_CLOSES = { hour: 22, minute: 0 };
+
+export function isLateTimeIn(value: string | null | undefined): boolean {
+  if (!value) return false;
+  const punched = new Date(value);
+  if (Number.isNaN(punched.getTime())) return false;
+  const limit = new Date(punched);
+  limit.setHours(WORK_START.hour, WORK_START.minute + LATE_GRACE_MINUTES, 0, 0);
+  return punched.getTime() > limit.getTime();
+}
+
+export function timeInOpensAt(now: Date): Date {
+  const opens = new Date(now);
+  opens.setHours(TIME_IN_OPENS.hour, TIME_IN_OPENS.minute, 0, 0);
+  return opens;
+}
+
+export function timeOutClosesAt(now: Date): Date {
+  const closes = new Date(now);
+  closes.setHours(TIME_OUT_CLOSES.hour, TIME_OUT_CLOSES.minute, 0, 0);
+  return closes;
+}
+
+export function isTimeWindowClosed(now: Date): boolean {
+  return now.getTime() >= timeOutClosesAt(now).getTime();
+}
+
+export function isTimeInOpen(now: Date): boolean {
+  return now.getTime() >= timeInOpensAt(now).getTime() && !isTimeWindowClosed(now);
+}
+
+export function formatTimeInOpens(): string {
+  return new Date(2000, 0, 1, TIME_IN_OPENS.hour, TIME_IN_OPENS.minute).toLocaleTimeString("en-PH", {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+export function formatTimeOutCloses(): string {
+  return new Date(2000, 0, 1, TIME_OUT_CLOSES.hour, TIME_OUT_CLOSES.minute).toLocaleTimeString("en-PH", {
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 export function formatMonth(month: string): string {

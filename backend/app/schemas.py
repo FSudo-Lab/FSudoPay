@@ -1,6 +1,29 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+import re
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, Field
+
+NEW_PASSWORD_HINT = (
+    "Use at least 8 characters with 1 number, 1 special character, "
+    "1 capital letter, and 1 lowercase letter."
+)
+
+
+def strong_password(value: str) -> str:
+    if (
+        len(value) < 8
+        or not re.search(r"[A-Z]", value)
+        or not re.search(r"[a-z]", value)
+        or not re.search(r"\d", value)
+        or not re.search(r"[^A-Za-z0-9]", value)
+    ):
+        raise ValueError(NEW_PASSWORD_HINT)
+    return value
+
+
+StrongPassword = Annotated[str, Field(min_length=8, max_length=80), AfterValidator(strong_password)]
 
 
 class LoginRequest(BaseModel):
@@ -16,8 +39,11 @@ class UserOut(BaseModel):
     employee_id: str | None = None
     position: str = ""
     location: str = ""
+    phone: str = ""
     photo: str = ""
     joined_at: str = ""
+    must_change_password: bool = False
+    must_complete_profile: bool = False
 
 
 class LoginResponse(BaseModel):
@@ -46,6 +72,11 @@ class EmployeeOut(BaseModel):
     time_out: str | None = None
     breaks: list[BreakSpan] = Field(default_factory=list)
     photo: str = ""
+    invite_sent: bool | None = None
+    deleted_at: str = ""
+    inactive_reason: str = ""
+    inactive_notes: str = ""
+    status: str = "active"
 
 
 class PhotoUpdate(BaseModel):
@@ -54,13 +85,44 @@ class PhotoUpdate(BaseModel):
 
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=80)
-    new_password: str = Field(min_length=4, max_length=80)
+    new_password: StrongPassword
+
+
+class OtpCode(BaseModel):
+    code: str = Field(min_length=4, max_length=8)
+
+
+class OtpPasswordReset(BaseModel):
+    code: str = Field(min_length=4, max_length=8)
+    new_password: StrongPassword
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+
+
+class ForgotOtpVerify(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+    code: str = Field(min_length=4, max_length=8)
+
+
+class ForgotOtpReset(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+    code: str = Field(min_length=4, max_length=8)
+    new_password: StrongPassword
+
+
+class PasswordResetComplete(BaseModel):
+    new_password: StrongPassword
+    access_token: str | None = None
+    token: str | None = None
 
 
 class ProfileUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     email: str = Field(min_length=3, max_length=120)
     location: str = Field(default="", max_length=160)
+    phone: str | None = Field(default=None, max_length=40)
 
 
 class TimePunch(BaseModel):
@@ -68,7 +130,9 @@ class TimePunch(BaseModel):
     time_in: str | None = None
     time_out: str | None = None
     on_break: bool = False
+    on_leave: bool = False
     breaks: list[BreakSpan] = Field(default_factory=list)
+    earnings: float | None = None
 
 
 class TimeLog(TimePunch):
@@ -79,6 +143,26 @@ class AttendanceRow(TimeLog):
     employee_id: str
     name: str
     position: str = ""
+
+
+class JobRoleOut(BaseModel):
+    id: str
+    title: str
+    per_day_fee: float
+    work_days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4])
+    employee_count: int = 0
+
+
+class JobRoleCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+    per_day_fee: float = Field(gt=0, le=100000)
+    work_days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4])
+
+
+class JobRoleUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=80)
+    per_day_fee: float | None = Field(default=None, gt=0, le=100000)
+    work_days: list[int] | None = None
 
 
 class EmployeeCreate(BaseModel):
@@ -98,34 +182,17 @@ class EmployeeUpdate(BaseModel):
     department: str | None = Field(default=None, min_length=1, max_length=80)
 
 
+class EmployeeInactive(BaseModel):
+    reason: str = Field(min_length=1, max_length=80)
+    notes: str = Field(default="", max_length=500)
+
+
 class PaidUpdate(BaseModel):
     paid: bool
 
 
-class LeaveOut(BaseModel):
-    id: str
-    employee_id: str
-    name: str
-    type: str
-    start_date: str
-    end_date: str
-    note: str = ""
-    status: str
-    decision_note: str = ""
-    created_at: str
-
-
-class LeaveCreate(BaseModel):
-    employee_id: str = Field(min_length=1)
-    type: str = Field(min_length=1, max_length=20)
-    start_date: str
-    end_date: str
-    note: str = Field(default="", max_length=200)
-
-
-class LeaveStatusUpdate(BaseModel):
-    status: str
-    decision_note: str = Field(default="", max_length=200)
+class TotalUpdate(BaseModel):
+    total_salary: float = Field(gt=0, le=10_000_000)
 
 
 class RequestHours(BaseModel):
@@ -228,14 +295,27 @@ class PayrollRow(BaseModel):
     ot_hours: int
     holiday_day_rate: float
     regular_days: int
+    regular_hours: float = 0
+    worked_hours: float = 0
     ot_days: int
     holiday_days: int
     days_worked: int
     regular_pay: float
     ot_pay: float
+    extra_ot_hours: float = 0
+    extra_ot_pay: float = 0
     holiday_pay: float
     total_salary: float
     paid: bool
+
+
+class PayrollDay(BaseModel):
+    work_date: str
+    kind: str
+    time_in: str | None = None
+    time_out: str | None = None
+    breaks: list[BreakSpan] = Field(default_factory=list)
+    earnings: float | None = None
 
 
 class PayrollDetail(PayrollRow):
@@ -243,6 +323,7 @@ class PayrollDetail(PayrollRow):
     ot_dates: list[str]
     holiday_dates: list[str]
     work_days: list[int]
+    days: list[PayrollDay] = Field(default_factory=list)
 
 
 class PayrollEmployeeDetail(PayrollDetail):

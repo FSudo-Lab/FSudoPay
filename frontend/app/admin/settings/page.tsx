@@ -47,7 +47,7 @@ export default function SettingsPage() {
   return (
     <>
       <PageBanner art="settings" title="Settings" subtitle="Company name, overtime pay, and holidays." />
-      {loading ? <LoadingState /> : <div className="space-y-6">
+      {loading ? <LoadingState layout="list" label="Loading settings" /> : <div className="space-y-6">
         {error && <ErrorNote message={error} />}
         {notice && (
           <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">

@@ -74,9 +74,77 @@ body {
   }
 }
 
+.shimmer,
+.shimmer-accent {
+  position: relative;
+  overflow: hidden;
+}
+
+.shimmer {
+  background-color: #e8e4ef;
+}
+
+.shimmer-accent {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+.shimmer::after,
+.shimmer-accent::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  animation: shimmer-move 1.2s ease-in-out infinite;
+}
+
+.shimmer::after {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.9) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+}
+
+.shimmer-accent::after {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.45) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+}
+
+@keyframes shimmer-move {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes auth-slide-in {
+  from {
+    transform: translate3d(100%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.auth-enter-right {
+  position: relative;
+  z-index: 90;
+  min-height: 100dvh;
+  background: var(--color-paper);
+  animation: auth-slide-in 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .blob-one,
-  .blob-two {
+  .blob-two,
+  .shimmer,
+  .shimmer-accent,
+  .auth-enter-right {
     animation: none;
   }
 }

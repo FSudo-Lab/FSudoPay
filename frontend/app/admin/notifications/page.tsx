@@ -81,7 +81,7 @@ export default function NotificationsPage() {
         </div>
       )}
       {loading ? (
-        <LoadingState />
+        <LoadingState layout="list" label="Loading notifications" />
       ) : rows.length === 0 ? (
         <Card>
           <p className="text-sm text-muted">No notifications yet.</p>

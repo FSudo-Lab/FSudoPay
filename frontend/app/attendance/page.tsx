@@ -3,10 +3,20 @@
 import { ChevronDown, ChevronRight, Clock, Coffee, Loader2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, ErrorNote, PageBanner } from "@/components/ui";
+import { Button, Card, ErrorNote, LateBadge, LoadingState, PageBanner } from "@/components/ui";
 import { api, ApiError, type TimeLog, type TimePunch } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
-import { formatClock, formatWorked, formatWorkedLength } from "@/lib/format";
+import {
+  formatClock,
+  formatPeso,
+  formatTimeInOpens,
+  formatTimeOutCloses,
+  formatWorked,
+  formatWorkedLength,
+  isLateTimeIn,
+  isTimeInOpen,
+  isTimeWindowClosed,
+} from "@/lib/format";
 
 function useClock() {
   const [now, setNow] = useState(() => new Date());
@@ -46,6 +56,7 @@ function dateLabel(value: string): string {
 }
 
 function statusLabel(punch: TimePunch | null): string {
+  if (punch?.on_leave && !punch.time_in) return "On leave";
   if (!punch?.time_in) return "Not timed in";
   if (punch.time_out) return "Timed out";
   if (punch.on_break) return "On break";
@@ -96,8 +107,23 @@ export default function AttendancePage() {
   const records = useMemo(() => withToday(history, punch, today), [history, punch, today]);
   const selected = records.find((row) => row.work_date === day) ?? null;
   const years = Array.from({ length: 5 }, (_, index) => new Date().getFullYear() - index);
+  const tooEarly = !isTimeInOpen(now);
+  const windowClosed = isTimeWindowClosed(now);
 
   async function clock(action: "in" | "break" | "back" | "out") {
+    if (action === "in" && punch?.on_leave) {
+      setPunchError("You are on leave today, so you cannot time in.");
+      return;
+    }
+    if (action === "in" && tooEarly) {
+      setPunchError(`Time in opens at ${formatTimeInOpens()}.`);
+      return;
+    }
+    if (windowClosed) {
+      setPunchError(`Time out is automatic at ${formatTimeOutCloses()}.`);
+      setConfirmOut(false);
+      return;
+    }
     setPunching(action);
     setPunchError(null);
     try {
@@ -138,12 +164,15 @@ export default function AttendancePage() {
     if (nextYear !== year) setYear(nextYear);
   }
 
-  if (!ready || loading) return <FullPageLoading />;
+  if (!ready) return <FullPageLoading />;
 
   return (
     <AppShell>
       <PageBanner art="schedule" title="Attendance" subtitle="Time in, take a break, and look back at your days." />
-
+      {loading ? (
+        <LoadingState layout="table" label="Loading attendance" />
+      ) : (
+      <>
       <div className="mb-6 flex flex-wrap items-baseline gap-3">
         <span className="text-lg font-medium text-muted">
           {now.toLocaleDateString("en-PH", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
@@ -178,11 +207,13 @@ export default function AttendancePage() {
                 </span>
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
-                    punch?.time_in && !punch.time_out && !punch.on_break
-                      ? "bg-emerald-50 text-emerald-700"
-                      : punch?.on_break
-                        ? "bg-violet/10 text-violet"
-                        : "bg-paper text-muted"
+                    punch?.on_leave && !punch.time_in
+                      ? "bg-violet/10 text-violet"
+                      : punch?.time_in && !punch.time_out && !punch.on_break
+                        ? "bg-emerald-50 text-emerald-700"
+                        : punch?.on_break
+                          ? "bg-violet/10 text-violet"
+                          : "bg-paper text-muted"
                   }`}
                 >
                   <span className="size-1.5 rounded-full bg-current" />
@@ -195,24 +226,46 @@ export default function AttendancePage() {
                   <span className="ml-2 tabular-nums">{formatWorked(punch.time_in, punch.time_out, punch.breaks, now)}</span>
                 ) : null}
               </p>
-              <p className="mt-2 flex items-center gap-2 text-sm text-muted">
+              <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted">
                 <Clock className="size-3.5 shrink-0" />
-                Time in {formatClock(punch?.time_in)} · Time out {formatClock(punch?.time_out)}
+                Time in {formatClock(punch?.time_in)}
+                {isLateTimeIn(punch?.time_in) ? <LateBadge /> : null}
+                <span>· Time out {formatClock(punch?.time_out)}</span>
               </p>
+              {punch?.time_out && punch.earnings != null ? (
+                <p className="mt-2 text-sm font-semibold text-heading">Earnings {formatPeso(punch.earnings)}</p>
+              ) : null}
               {punch?.breaks?.map((item, index) => (
                 <p key={`${item.start}-${index}`} className="mt-1 flex items-center gap-2 text-sm text-muted">
                   <Clock className="size-3.5 shrink-0" />
                   Break {formatClock(item.start)} · {item.end ? `Back at ${formatClock(item.end)}` : "now"}
                 </p>
               ))}
-              {punchError && <p className="mt-2 text-sm text-magenta">{punchError}</p>}
+              {punch?.on_leave && !punch.time_in ? (
+                <p className="mt-2 text-sm text-muted">You are on leave today, so you cannot time in.</p>
+              ) : null}
+              {!punch?.time_in && tooEarly && !windowClosed && !punch?.on_leave ? (
+                <p className="mt-2 text-sm text-muted">Time in opens at {formatTimeInOpens()}.</p>
+              ) : null}
+              {windowClosed ? (
+                <p className="mt-2 text-sm text-muted">
+                  Time out is automatic at {formatTimeOutCloses()} for everyone still timed in.
+                </p>
+              ) : null}
+              {punchError && <p className="mt-2 text-sm text-red-600">{punchError}</p>}
             </div>
           </div>
           <div className="ml-auto flex w-full flex-col gap-3 sm:w-64">
             <Button
               className="w-full justify-between px-5 py-3 text-base"
               onClick={() => (punch?.time_in ? setConfirmOut(true) : clock("in"))}
-              disabled={punching !== null || !punch || Boolean(punch.time_out)}
+              disabled={
+                punching !== null ||
+                !punch ||
+                Boolean(punch.time_out) ||
+                windowClosed ||
+                (!punch.time_in && (tooEarly || Boolean(punch.on_leave)))
+              }
             >
               {punching === "in" ? <Loader2 className="size-5 animate-spin" /> : <Clock className="size-5" />}
               <span className="flex-1 text-center">{punch?.time_in ? "Time out" : "Time in"}</span>
@@ -222,7 +275,7 @@ export default function AttendancePage() {
               variant="outline"
               className={`w-full justify-between px-5 py-3 text-base${punching === "break" || punching === "back" ? " !opacity-100" : ""}`}
               onClick={() => clock(punch?.on_break ? "back" : "break")}
-              disabled={punching !== null || !punch?.time_in || Boolean(punch.time_out)}
+              disabled={punching !== null || !punch?.time_in || Boolean(punch.time_out) || windowClosed}
             >
               {punching === "break" || punching === "back" ? (
                 <Loader2 className="size-5 animate-spin" />
@@ -238,7 +291,7 @@ export default function AttendancePage() {
 
       {confirmOut && (
         <div
-          className="fixed inset-0 z-50 grid place-items-center bg-navy/40 px-6"
+          className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6"
           onClick={() => punching === null && setConfirmOut(false)}
         >
           <div
@@ -254,7 +307,7 @@ export default function AttendancePage() {
             <p className="mt-2 text-sm text-muted">
               You worked {formatWorkedLength(punch?.time_in, punch?.time_out, punch?.breaks, now)} today. This ends your day, and you can&apos;t time in again today.
             </p>
-            {punchError && <p className="mt-2 text-sm text-magenta">{punchError}</p>}
+            {punchError && <p className="mt-2 text-sm text-red-600">{punchError}</p>}
             <div className="mt-6 flex justify-end gap-2">
               <Button variant="outline" disabled={punching !== null} onClick={() => setConfirmOut(false)}>
                 Cancel
@@ -312,9 +365,11 @@ export default function AttendancePage() {
 
         {selected && (
           <div className="mt-4 rounded-xl bg-violet/5 px-4 py-3 text-sm text-muted">
-            <p>
-              Time in {formatClock(selected.time_in)} · Time out {formatClock(selected.time_out)} · Worked{" "}
-              {formatWorked(selected.time_in, selected.time_out, selected.breaks, now)}
+            <p className="flex flex-wrap items-center gap-2">
+              Time in {formatClock(selected.time_in)}
+              {isLateTimeIn(selected.time_in) ? <LateBadge /> : null}
+              <span>· Time out {formatClock(selected.time_out)} · Worked {formatWorked(selected.time_in, selected.time_out, selected.breaks, now)}</span>
+              {selected.time_out && selected.earnings != null ? <span>· Earnings {formatPeso(selected.earnings)}</span> : null}
             </p>
             {selected.breaks.length > 0 && (
               <p className="mt-1">
@@ -338,6 +393,7 @@ export default function AttendancePage() {
                   <th className="pb-3 font-semibold">Time out</th>
                   <th className="pb-3 font-semibold">Breaks</th>
                   <th className="pb-3 text-right font-semibold">Worked</th>
+                  <th className="pb-3 text-right font-semibold">Earnings</th>
                 </tr>
               </thead>
               <tbody>
@@ -348,11 +404,19 @@ export default function AttendancePage() {
                     onClick={() => setDay(row.work_date)}
                   >
                     <td className="py-3 font-medium text-heading">{shortDate(row.work_date)}</td>
-                    <td className="py-3 tabular-nums text-muted">{formatClock(row.time_in)}</td>
+                    <td className="py-3">
+                      <span className="inline-flex items-center gap-2 tabular-nums text-muted">
+                        {formatClock(row.time_in)}
+                        {isLateTimeIn(row.time_in) ? <LateBadge /> : null}
+                      </span>
+                    </td>
                     <td className="py-3 tabular-nums text-muted">{formatClock(row.time_out)}</td>
                     <td className="py-3 text-muted">{row.breaks.length}</td>
                     <td className="py-3 text-right font-semibold tabular-nums text-heading">
                       {formatWorked(row.time_in, row.time_out, row.breaks, now)}
+                    </td>
+                    <td className="py-3 text-right font-semibold tabular-nums text-heading">
+                      {row.time_out && row.earnings != null ? formatPeso(row.earnings) : "—"}
                     </td>
                   </tr>
                 ))}
@@ -361,6 +425,8 @@ export default function AttendancePage() {
           </div>
         )}
       </Card>
+      </>
+      )}
     </AppShell>
   );
 }

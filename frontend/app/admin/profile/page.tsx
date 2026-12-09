@@ -3,7 +3,7 @@
 import { Building2, Mail, MapPin, Shield, User } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ChangePassword, PhotoAvatar } from "@/components/profile-account";
-import { Button, Card, PageBanner } from "@/components/ui";
+import { Button, Card, LoadingState, PageBanner } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { useAuth, useRequireRole } from "@/lib/auth";
 
@@ -45,7 +45,7 @@ export default function ProfilePage() {
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  if (!ready || !user) return null;
+  if (!ready || !user) return <LoadingState layout="list" label="Loading profile" />;
 
   const position = jobTitle(user.position ?? "");
   const joined = joinedLabel(user.joined_at);
@@ -107,7 +107,7 @@ export default function ProfilePage() {
                   Full name
                   <input className={fieldClass} value={name} onChange={(event) => setName(event.target.value)} required />
                 </label>
-                {formError && <p className="text-sm text-magenta">{formError}</p>}
+                {formError && <p className="text-sm text-red-600">{formError}</p>}
                 <div className="flex gap-3 pt-1">
                   <Button type="submit" disabled={saving}>
                     {saving ? "Saving…" : "Save"}

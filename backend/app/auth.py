@@ -19,6 +19,7 @@ import time
 from fastapi import Depends, Header, HTTPException, status
 
 from . import store
+from .cloud_store import CloudUnavailable, _transient
 
 TOKEN_TTL_SECONDS = 60 * 60 * 8  # 8 hours
 
@@ -63,11 +64,19 @@ def current_user(authorization: str | None = Header(default=None)) -> dict:
     token = authorization[7:].strip()
     cloud = store._cloud()
     if cloud is not None:
-        user = cloud.user_from_access_token(token)
+        try:
+            user = cloud.user_from_access_token(token)
+        except Exception as exc:
+            if isinstance(exc, CloudUnavailable) or _transient(exc):
+                raise HTTPException(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    "The internet connection is slow. Please try again.",
+                ) from exc
+            raise
     else:
         user_id = verify_token(token)
         user = store.find_user_by_id(user_id) if user_id else None
-    if user is None:
+    if user is None or not store.account_may_sign_in(user):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token")
     return user
 
@@ -87,6 +96,9 @@ def public_user(user: dict) -> dict:
         "employee_id": user["employee_id"],
         "position": str(user.get("position") or "").strip(),
         "location": str(user.get("location") or "").strip(),
+        "phone": str(user.get("phone") or "").strip(),
         "photo": str(user.get("photo") or ""),
         "joined_at": store.joined_at(user.get("employee_id")) or str(user.get("created_at") or ""),
+        "must_change_password": bool(user.get("must_change_password")),
+        "must_complete_profile": bool(user.get("must_complete_profile")),
     }

@@ -14,6 +14,30 @@ from datetime import date, datetime
 
 from supabase import Client, create_client
 
+_TRANSIENT = {
+    "ReadError",
+    "ConnectError",
+    "ConnectTimeout",
+    "ReadTimeout",
+    "TimeoutException",
+    "RemoteProtocolError",
+    "WriteError",
+    "PoolTimeout",
+}
+
+
+SLOW_NETWORK = "The internet connection is slow. Please try again."
+
+
+class CloudUnavailable(Exception):
+    """Supabase did not answer. Windows often surfaces this as WinError 10060."""
+
+
+def _transient(exc: BaseException) -> bool:
+    name = type(exc).__name__
+    text = str(exc)
+    return name in _TRANSIENT or "10060" in text or "10035" in text or "timed out" in text.lower()
+
 
 def _clean_breaks(raw) -> list[dict]:
     if isinstance(raw, str):
@@ -36,13 +60,20 @@ def _punch_fields(row: dict | None) -> dict:
     time_out = str(row["time_out"]) if row and row.get("time_out") else None
     breaks = _clean_breaks((row or {}).get("breaks"))
     on_break = bool(time_in and not time_out and breaks and breaks[-1]["end"] is None)
-    return {
+    fields = {
         "clock_status": "in" if time_in and not time_out else "out",
         "time_in": time_in,
         "time_out": time_out,
         "on_break": on_break,
         "breaks": breaks,
+        "earnings": None,
     }
+    if row and row.get("per_day_fee") not in (None, ""):
+        try:
+            fields["per_day_fee"] = float(row["per_day_fee"])
+        except (TypeError, ValueError):
+            pass
+    return fields
 
 
 class CloudStore:
@@ -83,17 +114,16 @@ class CloudStore:
             event.set()
 
     def _run(self, build):
-        """Run a Supabase write, and try once more if Windows drops the reply."""
+        """Run a Supabase call, and retry if Windows or Cloudflare drops the TCP handshake."""
         last = None
-        for _ in range(2):
+        for _ in range(3):
             try:
                 return build().execute()
             except Exception as exc:
                 last = exc
-                transient = type(exc).__name__ in {"ReadError", "ConnectError", "RemoteProtocolError", "WriteError"}
-                if not transient and "10035" not in str(exc):
+                if not _transient(exc):
                     raise
-        raise last
+        raise CloudUnavailable(SLOW_NETWORK) from last
 
     def _forget(self, prefix: str) -> None:
         with self._lock:
@@ -105,11 +135,20 @@ class CloudStore:
             result = self.auth_client.auth.sign_in_with_password(
                 {"email": email.strip().lower(), "password": password}
             )
-        except Exception:
+        except Exception as exc:
+            if _transient(exc):
+                raise CloudUnavailable(SLOW_NETWORK) from exc
             return None
         if result.session is None or result.user is None:
             return None
-        user = self._account(result.user.id, result.user.email or email, result.user.user_metadata or {})
+        try:
+            user = self._account(result.user.id, result.user.email or email, result.user.user_metadata or {})
+        except Exception as exc:
+            if _transient(exc):
+                raise CloudUnavailable(SLOW_NETWORK) from exc
+            raise
+        if not self._account_may_sign_in(user):
+            return None
         user["token"] = result.session.access_token
         return user
 
@@ -138,31 +177,34 @@ class CloudStore:
         auth_user = result.user
         if auth_user is None:
             return None
-        return self._account(auth_user.id, auth_user.email or "", auth_user.user_metadata or {})
+        user = self._account(auth_user.id, auth_user.email or "", auth_user.user_metadata or {})
+        if not self._account_may_sign_in(user):
+            return None
+        return user
 
     def _profile(self, user_id: str) -> dict:
+        def load(columns: str):
+            return (
+                self._run(
+                    lambda: self.secret.table("profiles").select(columns).eq("id", user_id).limit(1)
+                ).data
+                or []
+            )
+
         try:
-            rows = (
-                self.secret.table("profiles")
-                .select("name, role, employee_id, position, location, photo, created_at")
-                .eq("id", user_id)
-                .limit(1)
-                .execute()
-                .data
-                or []
-            )
+            rows = load("name, role, employee_id, position, location, phone, photo, created_at")
         except Exception as exc:
-            if "photo" not in str(exc):
+            if "phone" in str(exc):
+                try:
+                    rows = load("name, role, employee_id, position, location, photo, created_at")
+                except Exception as photo_exc:
+                    if "photo" not in str(photo_exc):
+                        raise
+                    rows = load("name, role, employee_id, position, location, created_at")
+            elif "photo" in str(exc):
+                rows = load("name, role, employee_id, position, location, created_at")
+            else:
                 raise
-            rows = (
-                self.secret.table("profiles")
-                .select("name, role, employee_id, position, location, created_at")
-                .eq("id", user_id)
-                .limit(1)
-                .execute()
-                .data
-                or []
-            )
         return rows[0] if rows else {}
 
     def _account(self, user_id: str, email: str, metadata: dict) -> dict:
@@ -175,9 +217,25 @@ class CloudStore:
             "employee_id": row.get("employee_id") or metadata.get("employee_id") or None,
             "position": row.get("position") or metadata.get("position") or "",
             "location": row.get("location") or "",
+            "phone": row.get("phone") or "",
             "photo": row.get("photo") or "",
             "created_at": str(row.get("created_at") or ""),
+            "must_change_password": bool(metadata.get("must_change_password")),
+            "must_complete_profile": bool(metadata.get("must_complete_profile")),
         }
+
+    def _set_metadata(self, user: dict, **flags) -> None:
+        metadata = {
+            "name": user.get("name"),
+            "role": user.get("role"),
+            "position": user.get("position"),
+            "employee_id": user.get("employee_id"),
+            "must_change_password": bool(user.get("must_change_password")),
+            "must_complete_profile": bool(user.get("must_complete_profile")),
+        }
+        metadata.update(flags)
+        self.secret.auth.admin.update_user_by_id(user["id"], {"user_metadata": metadata})
+        self._forget("user:")
 
     def set_photo(self, user: dict, photo: str) -> dict:
         try:
@@ -200,7 +258,7 @@ class CloudStore:
         )
         return str(rows[0].get("created_at") or "") if rows else ""
 
-    def update_profile(self, user: dict, *, name: str, email: str, location: str) -> dict | str | None:
+    def update_profile(self, user: dict, *, name: str, email: str, location: str, phone: str | None = None) -> dict | str | None:
         email = email.strip().lower()
         name = name.strip()
         location = location.strip()
@@ -210,7 +268,16 @@ class CloudStore:
             if any((row.email or "").lower() == email and row.id != user["id"] for row in users):
                 return "That email is already used"
             self.secret.auth.admin.update_user_by_id(user["id"], {"email": email, "email_confirm": True})
-        self.secret.table("profiles").update({"name": name, "location": location}).eq("id", user["id"]).execute()
+        fields = {"name": name, "location": location}
+        if phone is not None:
+            fields["phone"] = phone.strip()
+        try:
+            self.secret.table("profiles").update(fields).eq("id", user["id"]).execute()
+        except Exception as exc:
+            if "phone" not in str(exc):
+                raise
+            fields.pop("phone", None)
+            self.secret.table("profiles").update(fields).eq("id", user["id"]).execute()
         if user.get("employee_id"):
             self.secret.table("employees").update({"name": name}).eq("id", user["employee_id"]).execute()
         self._forget("user:")
@@ -219,13 +286,74 @@ class CloudStore:
         updated["name"] = name
         updated["email"] = email
         updated["location"] = location
+        if phone is not None:
+            updated["phone"] = phone.strip()
+        if updated.get("location") and updated.get("phone"):
+            updated["must_complete_profile"] = False
+            self._set_metadata(updated, must_complete_profile=False)
         return updated
 
     def change_password(self, user: dict, current_password: str, new_password: str) -> str | None:
         if self.sign_in(user["email"], current_password) is None:
             return "Current password is incorrect"
-        self.secret.auth.admin.update_user_by_id(user["id"], {"password": new_password})
+        return self.set_password(user, new_password)
+
+    def set_password(self, user: dict, new_password: str) -> str | None:
+        try:
+            self.secret.auth.admin.update_user_by_id(user["id"], {"password": new_password})
+        except Exception:
+            return "Could not update the password."
+        user["must_change_password"] = False
+        self._set_metadata(user, must_change_password=False)
         return None
+
+    def auth_email_exists(self, email: str) -> bool:
+        return self.find_auth_account(email) is not None
+
+    def find_auth_account(self, email: str) -> dict | None:
+        email = email.strip().lower()
+        listed = self.secret.auth.admin.list_users()
+        users = listed if isinstance(listed, list) else getattr(listed, "users", []) or []
+        for row in users:
+            if (row.email or "").lower() != email:
+                continue
+            meta = getattr(row, "user_metadata", None) or {}
+            if not isinstance(meta, dict):
+                meta = {}
+            return self._account(row.id, row.email or email, meta)
+        return None
+
+    def send_password_reset(self, email: str, redirect_to: str) -> bool:
+        try:
+            self.auth_client.auth.reset_password_for_email(email, options={"redirect_to": redirect_to})
+        except TypeError:
+            try:
+                self.auth_client.auth.reset_password_for_email(email, {"redirect_to": redirect_to})
+            except Exception:
+                return False
+        except Exception:
+            return False
+        return True
+
+    def reset_with_access_token(self, access_token: str, new_password: str) -> str | None:
+        try:
+            result = self.secret.auth.get_user(access_token)
+        except Exception:
+            return "This reset link expired. Request a new one."
+        auth_user = getattr(result, "user", None) or result
+        user_id = getattr(auth_user, "id", None)
+        if not user_id:
+            return "This reset link is invalid. Request a new one."
+        try:
+            self.secret.auth.admin.update_user_by_id(user_id, {"password": new_password})
+        except Exception:
+            return "Could not update the password."
+        meta = getattr(auth_user, "user_metadata", None) or {}
+        if not isinstance(meta, dict):
+            meta = {}
+        email = str(getattr(auth_user, "email", "") or "")
+        account = self._account(user_id, email, meta)
+        return self.set_password(account, new_password)
 
     def _accounts_by_employee(self) -> dict[str, dict]:
         return {key: dict(value) for key, value in self._once("emails", 60, self._load_accounts).items()}
@@ -271,16 +399,280 @@ class CloudStore:
             "per_day_fee": float(row["per_day_fee"]),
             "work_days": [int(day) for day in row.get("work_days") or []],
             "created_at": str(created),
+            "deleted_at": str(row.get("deleted_at") or ""),
+            "inactive_reason": str(row.get("inactive_reason") or ""),
+            "inactive_notes": str(row.get("inactive_notes") or ""),
         }
 
-    def list_employees(self) -> list[dict]:
+    def _account_may_sign_in(self, user: dict | None) -> bool:
+        if not user:
+            return False
+        employee_id = user.get("employee_id")
+        if not employee_id or user.get("role") != "employee":
+            return True
+        employee = self.get_employee(str(employee_id))
+        return employee is not None and not str(employee.get("deleted_at") or "").strip()
+
+    def _employee_role_counts(self) -> dict[str, int]:
+        try:
+            rows = self.secret.table("employees").select("position, deleted_at").execute().data or []
+        except Exception as exc:
+            if "deleted_at" not in str(exc):
+                raise
+            rows = self.secret.table("employees").select("position").execute().data or []
+        counts: dict[str, int] = {}
+        for row in rows:
+            if str(row.get("deleted_at") or "").strip():
+                continue
+            key = str(row.get("position") or "").strip().casefold()
+            if key:
+                counts[key] = counts.get(key, 0) + 1
+        return counts
+
+    def _job_work_days(self, row: dict | None) -> list[int]:
+        raw = (row or {}).get("work_days")
+        if not isinstance(raw, list):
+            return [0, 1, 2, 3, 4]
+        cleaned = sorted({int(day) for day in raw if str(day).lstrip("-").isdigit() and 0 <= int(day) <= 6})
+        return cleaned or [0, 1, 2, 3, 4]
+
+    def _job_out(self, row: dict, used: int = 0, fees: dict[str, float] | None = None) -> dict:
+        title = str(row.get("title") or "").strip()
+        fee = row.get("per_day_fee")
+        try:
+            per_day = float(fee) if fee not in (None, "") else (fees or {}).get(title.casefold(), 1000.0)
+        except (TypeError, ValueError):
+            per_day = (fees or {}).get(title.casefold(), 1000.0)
+        return {
+            "id": str(row["id"]),
+            "title": title,
+            "per_day_fee": per_day,
+            "work_days": self._job_work_days(row),
+            "employee_count": used,
+        }
+
+    def list_job_roles(self) -> list[dict]:
+        try:
+            try:
+                rows = self.secret.table("job_roles").select("id, title, per_day_fee, work_days").order("title").execute().data or []
+            except Exception as missing:
+                text = str(missing)
+                if "work_days" in text:
+                    try:
+                        rows = self.secret.table("job_roles").select("id, title, per_day_fee").order("title").execute().data or []
+                    except Exception as missing_fee:
+                        if "per_day_fee" not in str(missing_fee):
+                            raise
+                        rows = self.secret.table("job_roles").select("id, title").order("title").execute().data or []
+                elif "per_day_fee" in text:
+                    rows = self.secret.table("job_roles").select("id, title").order("title").execute().data or []
+                else:
+                    raise
+        except Exception as exc:
+            if "job_roles" in str(exc) and "does not exist" in str(exc):
+                from .store import RolesNotReady
+
+                raise RolesNotReady("Job roles are not ready yet. Update the database first.") from exc
+            raise
+        usage = self._employee_role_counts()
+        fees: dict[str, float] = {}
+        try:
+            people = self.secret.table("employees").select("position, per_day_fee").execute().data or []
+        except Exception:
+            people = []
+        for person in people:
+            key = str(person.get("position") or "").strip().casefold()
+            if key and key not in fees:
+                try:
+                    fee = float(person.get("per_day_fee") or 0)
+                except (TypeError, ValueError):
+                    fee = 0
+                if fee > 0:
+                    fees[key] = fee
+        listed = [
+            self._job_out(row, usage.get(str(row.get("title") or "").strip().casefold(), 0), fees)
+            for row in rows
+            if str(row.get("title") or "").strip()
+        ]
+        seen = {row["title"].casefold() for row in listed}
+        for title, count in usage.items():
+            if title in seen:
+                continue
+            match = next(
+                (
+                    str(row.get("position") or "").strip()
+                    for row in self.secret.table("employees").select("position").execute().data or []
+                    if str(row.get("position") or "").strip().casefold() == title
+                ),
+                title,
+            )
+            listed.append(
+                {
+                    "id": f"open-{title}",
+                    "title": match,
+                    "per_day_fee": fees.get(title, 1000.0),
+                    "work_days": [0, 1, 2, 3, 4],
+                    "employee_count": count,
+                }
+            )
+        listed.sort(key=lambda row: row["title"].lower())
+        return listed
+
+    def add_job_role(self, title: str, per_day_fee: float = 1000.0, work_days: list[int] | None = None) -> dict | str:
+        title = title.strip()
+        if not title:
+            return "Enter a job title."
+        if per_day_fee <= 0:
+            return "Per day fee must be greater than 0."
+        days = work_days if work_days else [0, 1, 2, 3, 4]
+        try:
+            existing = self.secret.table("job_roles").select("id, title").execute().data or []
+        except Exception as exc:
+            if "job_roles" in str(exc) and "does not exist" in str(exc):
+                from .store import RolesNotReady
+
+                raise RolesNotReady("Job roles are not ready yet. Update the database first.") from exc
+            raise
+        if any(str(row.get("title") or "").strip().casefold() == title.casefold() for row in existing):
+            return "That job already exists."
+        numbers = [
+            int(str(row["id"])[3:])
+            for row in existing
+            if str(row.get("id", "")).startswith("jr-") and str(row["id"])[3:].isdigit()
+        ]
+        role = {
+            "id": f"jr-{(max(numbers) if numbers else 0) + 1}",
+            "title": title,
+            "per_day_fee": float(per_day_fee),
+            "work_days": days,
+        }
+        try:
+            self.secret.table("job_roles").insert(role).execute()
+        except Exception as exc:
+            text = str(exc)
+            if "work_days" in text:
+                role.pop("work_days", None)
+                self.secret.table("job_roles").insert(role).execute()
+            elif "per_day_fee" in text:
+                from .store import RolesNotReady
+
+                raise RolesNotReady("Job role fees are not ready yet. Update the database first.") from exc
+            else:
+                raise
+        return {
+            "id": role["id"],
+            "title": title,
+            "per_day_fee": float(per_day_fee),
+            "work_days": days,
+            "employee_count": 0,
+        }
+
+    def update_job_role(
+        self,
+        role_id: str,
+        per_day_fee: float | None = None,
+        title: str | None = None,
+        work_days: list[int] | None = None,
+    ) -> dict | str:
+        if per_day_fee is not None and per_day_fee <= 0:
+            return "Per day fee must be greater than 0."
+        try:
+            try:
+                rows = (
+                    self.secret.table("job_roles")
+                    .select("id, title, per_day_fee, work_days")
+                    .eq("id", role_id)
+                    .limit(1)
+                    .execute()
+                    .data
+                    or []
+                )
+            except Exception as missing:
+                if "work_days" not in str(missing) and "per_day_fee" not in str(missing):
+                    raise
+                rows = self.secret.table("job_roles").select("id, title, per_day_fee").eq("id", role_id).limit(1).execute().data or []
+        except Exception as exc:
+            if "job_roles" in str(exc) and "does not exist" in str(exc):
+                from .store import RolesNotReady
+
+                raise RolesNotReady("Job roles are not ready yet. Update the database first.") from exc
+            if "per_day_fee" in str(exc):
+                from .store import RolesNotReady
+
+                raise RolesNotReady("Job role fees are not ready yet. Update the database first.") from exc
+            raise
+        if not rows:
+            return "Job not found"
+        current = rows[0]
+        old_title = str(current.get("title") or "").strip()
+        next_title = title.strip() if title else old_title
+        if title and next_title.casefold() != old_title.casefold():
+            existing = self.secret.table("job_roles").select("id, title").execute().data or []
+            if any(
+                str(row.get("title") or "").strip().casefold() == next_title.casefold() and str(row["id"]) != role_id
+                for row in existing
+            ):
+                return "That job already exists."
+        changes: dict = {}
+        if title is not None:
+            changes["title"] = next_title
+        if per_day_fee is not None:
+            changes["per_day_fee"] = float(per_day_fee)
+        if work_days is not None:
+            changes["work_days"] = work_days
+        if changes:
+            try:
+                self.secret.table("job_roles").update(changes).eq("id", role_id).execute()
+            except Exception as exc:
+                if "work_days" in str(exc) and "work_days" in changes:
+                    from .store import RolesNotReady
+
+                    raise RolesNotReady("Job work days are not ready yet. Update the database first.") from exc
+                raise
+        if title and next_title.casefold() != old_title.casefold():
+            people = self.secret.table("employees").select("id, position").execute().data or []
+            for person in people:
+                if str(person.get("position") or "").strip().casefold() == old_title.casefold():
+                    self.secret.table("employees").update({"position": next_title}).eq("id", person["id"]).execute()
+        merged = {**current, **changes, "title": next_title}
+        return self._job_out(merged, self._employee_role_counts().get(next_title.casefold(), 0))
+
+    def remove_job_role(self, role_id: str) -> str | None:
+        try:
+            rows = self.secret.table("job_roles").select("id, title").eq("id", role_id).limit(1).execute().data or []
+        except Exception as exc:
+            if "job_roles" in str(exc) and "does not exist" in str(exc):
+                from .store import RolesNotReady
+
+                raise RolesNotReady("Job roles are not ready yet. Update the database first.") from exc
+            raise
+        if not rows:
+            return "Job not found"
+        title = str(rows[0].get("title") or "").strip()
+        if self._employee_role_counts().get(title.casefold(), 0):
+            return "This job is assigned to an employee. Reassign them first."
+        self.secret.table("job_roles").delete().eq("id", role_id).execute()
+        return None
+
+    def ensure_job_role(self, title: str, per_day_fee: float | None = None) -> None:
+        title = title.strip()
+        if not title:
+            return
+        try:
+            self.add_job_role(title, float(per_day_fee) if per_day_fee and per_day_fee > 0 else 1000.0)
+        except Exception:
+            return
+
+    def list_employees(self, *, include_deleted: bool = False) -> list[dict]:
         rows = self.secret.table("employees").select("*").order("id").execute().data or []
         accounts = self._accounts_by_employee()
         punches = self._today_punches()
         listed = []
         for row in rows:
+            if not include_deleted and str(row.get("deleted_at") or "").strip():
+                continue
             employee = self._employee(row, accounts.get(row["id"]))
-            employee.update(_punch_fields(punches.get(row["id"])))
+            employee.update(self._with_earnings(row["id"], date.today().isoformat(), _punch_fields(punches.get(row["id"]))))
             listed.append(employee)
         return listed
 
@@ -311,8 +703,42 @@ class CloudStore:
                 row["breaks"] = []
             return rows
 
+    def _persist_auto_out(self, table: str, id_field: str, row: dict, work_date: str) -> None:
+        from .clock import close_open_punch
+
+        if not close_open_punch(row, work_date):
+            return
+        changes = {"time_out": row["time_out"], "breaks": row.get("breaks") or []}
+        ident = row.get(id_field)
+        self._run(
+            lambda: self.secret.table(table).update(changes).eq(id_field, ident).eq("work_date", work_date)
+        )
+        self._forget("month:")
+
+    def _auto_close_today(self) -> None:
+        today = date.today().isoformat()
+        try:
+            for row in self._attendance_rows():
+                self._persist_auto_out("attendance", "employee_id", row, today)
+        except Exception:
+            pass
+        try:
+            staff = (
+                self.secret.table("staff_attendance")
+                .select("user_id,time_in,time_out,breaks")
+                .eq("work_date", today)
+                .execute()
+                .data
+                or []
+            )
+            for row in staff:
+                self._persist_auto_out("staff_attendance", "user_id", row, today)
+        except Exception:
+            pass
+
     def _today_punches(self) -> dict[str, dict]:
         try:
+            self._auto_close_today()
             rows = self._attendance_rows()
         except Exception:
             return {}
@@ -321,6 +747,28 @@ class CloudStore:
     def _attendance_today(self, employee_id: str) -> dict | None:
         rows = self._attendance_rows(employee_id)
         return rows[0] if rows else None
+
+    def _with_earnings(self, employee_id: str, work_date: str, fields: dict) -> dict:
+        from .clock import day_earnings
+
+        fields["earnings"] = None
+        if not fields.get("time_out"):
+            return fields
+        employee = self.get_employee(employee_id)
+        if not employee:
+            return fields
+        day = date.fromisoformat(str(work_date)[:10])
+        from .clock import punch_day_fee
+
+        fields["earnings"] = day_earnings(
+            fields,
+            day,
+            per_day_fee=punch_day_fee(fields, float(employee["per_day_fee"])),
+            ot_hourly_rate=self.get_ot_hourly_rate(),
+            rest_day=day.weekday() not in set(employee.get("work_days") or []),
+            holiday=day in self.holiday_dates(),
+        )
+        return fields
 
     def time_history(self, employee_id: str, year: int) -> list[dict] | None:
         if self.get_employee(employee_id) is None:
@@ -349,7 +797,13 @@ class CloudStore:
             rows = read("work_date,time_in,time_out")
             for row in rows:
                 row["breaks"] = []
-        return [{"work_date": str(row.get("work_date") or "")[:10], **_punch_fields(row)} for row in rows]
+        return [
+            {
+                "work_date": str(row.get("work_date") or "")[:10],
+                **self._with_earnings(employee_id, str(row.get("work_date") or "")[:10], _punch_fields(row)),
+            }
+            for row in rows
+        ]
 
     def _staff_rows(self, user_id: str, work_date: str | None = None, year: int | None = None) -> list[dict]:
         query = self.secret.table("staff_attendance").select("work_date,time_in,time_out,breaks").eq("user_id", user_id)
@@ -366,6 +820,7 @@ class CloudStore:
     def staff_today(self, user_id: str) -> dict | None:
         if not self._staff_is_admin(user_id):
             return None
+        self._auto_close_today()
         rows = self._staff_rows(user_id, work_date=date.today().isoformat())
         return _punch_fields(rows[0] if rows else None)
 
@@ -398,6 +853,7 @@ class CloudStore:
     def staff_time_out(self, user_id: str) -> dict | None | bool:
         if not self._staff_is_admin(user_id):
             return None
+        self._auto_close_today()
         today = date.today().isoformat()
         current = self._staff_rows(user_id, work_date=today)
         if not current or not current[0].get("time_in"):
@@ -455,6 +911,8 @@ class CloudStore:
         return self.staff_today(user_id)
 
     def team_attendance(self, work_date: str) -> list[dict]:
+        if work_date == date.today().isoformat():
+            self._auto_close_today()
         people = self.secret.table("employees").select("id,name,position").order("name").execute().data or []
         try:
             rows = (
@@ -485,7 +943,7 @@ class CloudStore:
                 "name": person["name"],
                 "position": person.get("position") or "",
                 "work_date": work_date,
-                **_punch_fields(by_id.get(person["id"])),
+                **self._with_earnings(person["id"], work_date, _punch_fields(by_id.get(person["id"]))),
             }
             for person in people
         ]
@@ -494,10 +952,11 @@ class CloudStore:
         if self.get_employee(employee_id) is None:
             return None
         try:
+            self._auto_close_today()
             row = self._attendance_today(employee_id)
         except Exception:
             row = None
-        return _punch_fields(row)
+        return self._with_earnings(employee_id, date.today().isoformat(), _punch_fields(row))
 
     def time_in(self, employee_id: str) -> dict | None:
         if self.get_employee(employee_id) is None:
@@ -506,11 +965,11 @@ class CloudStore:
         now = datetime.now().astimezone().isoformat(timespec="seconds")
         current = self._attendance_today(employee_id)
         if current is None:
-            self._run(
-                lambda: self.secret.table("attendance").insert(
-                    {"employee_id": employee_id, "work_date": today, "time_in": now}
-                )
-            )
+            payload = {"employee_id": employee_id, "work_date": today, "time_in": now}
+            employee = self.get_employee(employee_id)
+            if employee:
+                payload["per_day_fee"] = float(employee["per_day_fee"])
+            self._run(lambda: self.secret.table("attendance").insert(payload))
         elif not current.get("time_in"):
             self._run(
                 lambda: self.secret.table("attendance").update({"time_in": now}).eq("employee_id", employee_id).eq(
@@ -523,6 +982,7 @@ class CloudStore:
     def time_out(self, employee_id: str) -> dict | None | bool:
         if self.get_employee(employee_id) is None:
             return None
+        self._auto_close_today()
         current = self._attendance_today(employee_id)
         if current is None or not current.get("time_in"):
             return False
@@ -533,6 +993,10 @@ class CloudStore:
             if breaks and not breaks[-1]["end"]:
                 breaks[-1]["end"] = now
                 changes["breaks"] = breaks
+            if current.get("per_day_fee") in (None, ""):
+                employee = self.get_employee(employee_id)
+                if employee:
+                    changes["per_day_fee"] = float(employee["per_day_fee"])
             self._run(
                 lambda: self.secret.table("attendance").update(changes).eq("employee_id", employee_id).eq(
                     "work_date", date.today().isoformat()
@@ -609,6 +1073,7 @@ class CloudStore:
             "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         }
         self.secret.table("employees").insert(employee).execute()
+        self.ensure_job_role(employee["position"], employee["per_day_fee"])
         try:
             self.secret.auth.admin.create_user(
                 {
@@ -620,6 +1085,8 @@ class CloudStore:
                         "role": "employee",
                         "position": employee["position"],
                         "employee_id": employee_id,
+                        "must_change_password": True,
+                        "must_complete_profile": True,
                     },
                 }
             )
@@ -632,22 +1099,80 @@ class CloudStore:
         employee["email"] = email
         return employee
 
-    def remove_employee(self, employee_id: str) -> bool:
-        rows = self.secret.table("employees").select("id, name").eq("id", employee_id).limit(1).execute().data or []
-        if not rows:
+    def remove_employee(self, employee_id: str, *, reason: str, notes: str = "") -> bool:
+        try:
+            rows = (
+                self.secret.table("employees")
+                .select("id, name, deleted_at")
+                .eq("id", employee_id)
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+        except Exception as exc:
+            if "deleted_at" in str(exc) and "does not exist" in str(exc):
+                from .store import EmployeeDeleteNotReady
+
+                raise EmployeeDeleteNotReady("Employee removal is not ready yet. Update the database first.") from exc
+            raise
+        if not rows or str(rows[0].get("deleted_at") or "").strip():
             return False
-        profiles = (
-            self.secret.table("profiles").select("id").eq("employee_id", employee_id).execute().data or []
-        )
-        for profile in profiles:
-            try:
-                self.secret.auth.admin.delete_user(profile["id"])
-            except Exception:
-                pass
-        self.secret.table("employees").delete().eq("id", employee_id).execute()
+        payload = {
+            "deleted_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "inactive_reason": reason,
+            "inactive_notes": notes,
+        }
+        try:
+            self.secret.table("employees").update(payload).eq("id", employee_id).execute()
+        except Exception as exc:
+            text = str(exc)
+            if "deleted_at" in text and "does not exist" in text:
+                from .store import EmployeeDeleteNotReady
+
+                raise EmployeeDeleteNotReady("Employee removal is not ready yet. Update the database first.") from exc
+            if "inactive_reason" in text or "inactive_notes" in text:
+                self.secret.table("employees").update({"deleted_at": payload["deleted_at"]}).eq("id", employee_id).execute()
+            else:
+                raise
         self._forget("emails")
+        self._forget("user:")
         self._forget("month:")
-        self._notify("Employee removed", f"{rows[0]['name']} was removed from the employee list.", "employee")
+        self._notify("Employee set as inactive", f"{rows[0]['name']} was set as inactive ({reason}).", "employee")
+        return True
+
+    def restore_employee(self, employee_id: str) -> bool:
+        try:
+            rows = (
+                self.secret.table("employees")
+                .select("id, name, deleted_at")
+                .eq("id", employee_id)
+                .limit(1)
+                .execute()
+                .data
+                or []
+            )
+        except Exception as exc:
+            if "deleted_at" in str(exc) and "does not exist" in str(exc):
+                from .store import EmployeeDeleteNotReady
+
+                raise EmployeeDeleteNotReady("Employee status is not ready yet. Update the database first.") from exc
+            raise
+        if not rows or not str(rows[0].get("deleted_at") or "").strip():
+            return False
+        payload = {"deleted_at": None, "inactive_reason": "", "inactive_notes": ""}
+        try:
+            self.secret.table("employees").update(payload).eq("id", employee_id).execute()
+        except Exception as exc:
+            text = str(exc)
+            if "inactive_reason" in text or "inactive_notes" in text:
+                self.secret.table("employees").update({"deleted_at": None}).eq("id", employee_id).execute()
+            else:
+                raise
+        self._forget("emails")
+        self._forget("user:")
+        self._forget("month:")
+        self._notify("Employee set as active", f"{rows[0]['name']} was set as active again.", "employee")
         return True
 
     def update_employee(
@@ -660,15 +1185,20 @@ class CloudStore:
         department: str | None = None,
     ) -> dict | None:
         current = self.get_employee(employee_id)
-        if current is None:
+        if current is None or str(current.get("deleted_at") or "").strip():
             return None
+        previous_title = str(current.get("position") or "")
+        previous_fee = float(current.get("per_day_fee") or 0)
         changes: dict = {}
         if per_day_fee is not None:
+            if round(float(per_day_fee), 2) != round(previous_fee, 2):
+                self._freeze_punch_rates(employee_id, previous_fee)
             changes["per_day_fee"] = per_day_fee
         if work_days is not None:
             changes["work_days"] = sorted(set(work_days))
         if position is not None:
             changes["position"] = position.strip()
+            self.ensure_job_role(changes["position"], changes.get("per_day_fee", current.get("per_day_fee")))
         if department is not None:
             changes["department"] = department.strip()
         if changes:
@@ -676,28 +1206,102 @@ class CloudStore:
             if position is not None:
                 self.secret.table("profiles").update({"position": position.strip()}).eq("employee_id", employee_id).execute()
             self._forget("month:")
-        return self.get_employee(employee_id)
+        updated = self.get_employee(employee_id)
+        if updated:
+            self._notify_employment_edit(
+                updated["name"],
+                previous_title,
+                str(updated.get("position") or ""),
+                previous_fee,
+                float(updated.get("per_day_fee") or 0),
+            )
+        return updated
+
+    def employee_history(self, employee_id: str) -> dict:
+        """All worked days and pay flags for one employee, in two reads."""
+        try:
+            attendance = (
+                self.secret.table("attendance")
+                .select("work_date, time_in, time_out")
+                .eq("employee_id", employee_id)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            attendance = []
+        try:
+            payments = (
+                self.secret.table("payments")
+                .select("month, paid, total_override")
+                .eq("employee_id", employee_id)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            payments = (
+                self.secret.table("payments")
+                .select("month, paid")
+                .eq("employee_id", employee_id)
+                .execute()
+                .data
+                or []
+            )
+        settings = self.get_settings()
+        from .clock import punch_complete
+
+        days = sorted(
+            date.fromisoformat(str(row["work_date"])[:10])
+            for row in attendance
+            if punch_complete(row)
+        )
+        return {
+            "days": days,
+            "paid": {str(row["month"]): bool(row["paid"]) for row in payments},
+            "holidays": {date.fromisoformat(day) for day in settings["holidays"]},
+            "hourly": float(settings["ot_hourly_rate"]),
+            "holiday_rate": 2.0,
+            "totals": {
+                str(row["month"]): float(row["total_override"])
+                for row in payments
+                if row.get("total_override") is not None
+            },
+        }
 
     def get_days_worked(self, employee_id: str, month: str) -> list[date]:
+        from .clock import punch_complete
+
         start, end = _month_bounds(month)
-        rows = (
-            self.secret.table("attendance")
-            .select("work_date")
-            .eq("employee_id", employee_id)
-            .gte("work_date", start)
-            .lt("work_date", end)
-            .execute()
-            .data
-            or []
+        try:
+            rows = (
+                self.secret.table("attendance")
+                .select("work_date, time_in, time_out")
+                .eq("employee_id", employee_id)
+                .gte("work_date", start)
+                .lt("work_date", end)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            return []
+        return sorted(
+            date.fromisoformat(str(row["work_date"])[:10]) for row in rows if punch_complete(row)
         )
-        return sorted(date.fromisoformat(row["work_date"]) for row in rows)
 
     def available_months(self) -> list[str]:
         return list(self._once("months", 30, self._load_months))
 
     def _load_months(self) -> list[str]:
-        rows = self.secret.table("attendance").select("work_date").execute().data or []
-        months = {str(row["work_date"])[:7] for row in rows}
+        from .clock import punch_complete
+
+        try:
+            rows = self.secret.table("attendance").select("work_date, time_in, time_out").execute().data or []
+            months = {str(row["work_date"])[:7] for row in rows if punch_complete(row)}
+        except Exception:
+            rows = self.secret.table("attendance").select("work_date").execute().data or []
+            months = {str(row["work_date"])[:7] for row in rows}
         return sorted(months, reverse=True)
 
     def month_context(self, month: str) -> dict:
@@ -708,25 +1312,70 @@ class CloudStore:
             "holidays": set(raw["holidays"]),
             "hourly": raw["hourly"],
             "holiday_rate": raw["holiday_rate"],
+            "punches": {
+                employee_id: dict(rows) for employee_id, rows in (raw.get("punches") or {}).items()
+            },
+            "totals": dict(raw.get("totals") or {}),
         }
 
     def _load_month(self, month: str) -> dict:
         start, end = _month_bounds(month)
-        attendance = (
-            self.secret.table("attendance")
-            .select("employee_id, work_date")
-            .gte("work_date", start)
-            .lt("work_date", end)
-            .execute()
-            .data
-            or []
-        )
-        payments = (
-            self.secret.table("payments").select("employee_id, paid").eq("month", month).execute().data or []
-        )
+        try:
+            attendance = (
+                self.secret.table("attendance")
+                .select("employee_id, work_date, time_in, time_out, breaks, per_day_fee")
+                .gte("work_date", start)
+                .lt("work_date", end)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            try:
+                attendance = (
+                    self.secret.table("attendance")
+                    .select("employee_id, work_date, time_in, time_out, breaks")
+                    .gte("work_date", start)
+                    .lt("work_date", end)
+                    .execute()
+                    .data
+                    or []
+                )
+            except Exception:
+                attendance = (
+                    self.secret.table("attendance")
+                    .select("employee_id, work_date")
+                    .gte("work_date", start)
+                    .lt("work_date", end)
+                    .execute()
+                    .data
+                    or []
+                )
+        try:
+            payments = (
+                self.secret.table("payments")
+                .select("employee_id, paid, total_override")
+                .eq("month", month)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            payments = (
+                self.secret.table("payments").select("employee_id, paid").eq("month", month).execute().data or []
+            )
+        from .clock import punch_complete
+
         days: dict[str, list[date]] = {}
+        punches: dict[str, dict] = {}
         for row in attendance:
-            days.setdefault(row["employee_id"], []).append(date.fromisoformat(str(row["work_date"])[:10]))
+            work_date = date.fromisoformat(str(row["work_date"])[:10])
+            if row.get("time_in") or row.get("time_out"):
+                self._persist_auto_out("attendance", "employee_id", row, work_date.isoformat())
+            if not punch_complete(row):
+                continue
+            days.setdefault(row["employee_id"], []).append(work_date)
+            punches.setdefault(row["employee_id"], {})[work_date] = row
         for dates in days.values():
             dates.sort()
         settings = self.get_settings()
@@ -736,7 +1385,32 @@ class CloudStore:
             "holidays": {date.fromisoformat(day) for day in settings["holidays"]},
             "hourly": float(settings["ot_hourly_rate"]),
             "holiday_rate": 2.0,
+            "punches": punches,
+            "totals": {
+                row["employee_id"]: float(row["total_override"])
+                for row in payments
+                if row.get("total_override") is not None
+            },
         }
+
+    def unpaid_payroll_months(self, employee_id: str) -> list[str]:
+        current = f"{date.today().year:04d}-{date.today().month:02d}"
+        history = self.employee_history(employee_id)
+        paid_flags = history.get("paid") or {}
+        months = set(self.available_months())
+        months.add(current)
+        worked_months = {
+            day.isoformat()[:7] if isinstance(day, date) else str(day)[:7]
+            for day in history.get("days") or []
+        }
+        unpaid: list[str] = []
+        for month in sorted(months):
+            if month not in worked_months and month != current:
+                continue
+            if paid_flags.get(month) or self.is_paid(employee_id, month):
+                continue
+            unpaid.append(month)
+        return unpaid
 
     def is_paid(self, employee_id: str, month: str) -> bool:
         rows = (
@@ -757,6 +1431,38 @@ class CloudStore:
             on_conflict="employee_id,month",
         ).execute()
         self._forget(f"month:{month}")
+        if paid:
+            person = self.get_employee(employee_id)
+            name = person["name"] if person else employee_id
+            self._notify("Salary marked as paid", f"{name}'s salary for {month} was marked as paid.", "payroll")
+
+    def set_month_total(self, employee_id: str, month: str, total_salary: float) -> dict | None:
+        current = self.get_employee(employee_id)
+        if current is None:
+            return None
+        amount = round(float(total_salary), 2)
+        existing = (
+            self.secret.table("payments")
+            .select("paid")
+            .eq("employee_id", employee_id)
+            .eq("month", month)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        paid = bool(existing[0]["paid"]) if existing else False
+        self.secret.table("payments").upsert(
+            {"employee_id": employee_id, "month": month, "paid": paid, "total_override": amount},
+            on_conflict="employee_id,month",
+        ).execute()
+        self._forget(f"month:{month}")
+        self._notify(
+            "Salary updated",
+            f"{current['name']}'s total salary for {month} was changed to ₱{amount:,.2f}.",
+            "payroll",
+        )
+        return {"employee_id": employee_id, "month": month, "total_salary": amount}
 
     def get_ot_hourly_rate(self) -> float:
         return float(self.get_settings()["ot_hourly_rate"])
@@ -844,56 +1550,6 @@ class CloudStore:
         if pending:
             self.secret.table("notifications").update({"read": True}).eq("read", False).execute()
         return len(pending)
-
-    def list_leaves(self) -> list[dict]:
-        rows = self.secret.table("leaves").select("*").order("created_at", desc=True).execute().data or []
-        names = {row["id"]: row["name"] for row in (self.secret.table("employees").select("id, name").execute().data or [])}
-        return [self._leave(row, names.get(row["employee_id"], "")) for row in rows]
-
-    def add_leave(self, *, employee_id: str, leave_type: str, start_date: str, end_date: str, note: str) -> dict | None:
-        employee = self.get_employee(employee_id)
-        if employee is None:
-            return None
-        rows = self.secret.table("leaves").select("id").execute().data or []
-        numbers = [int(row["id"][2:]) for row in rows if str(row["id"]).startswith("l-") and str(row["id"])[2:].isdigit()]
-        item = {
-            "id": f"l-{(max(numbers) if numbers else 0) + 1}",
-            "employee_id": employee_id,
-            "type": leave_type,
-            "start_date": start_date,
-            "end_date": end_date,
-            "note": note.strip(),
-            "status": "pending",
-            "decision_note": "",
-            "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-        }
-        self.secret.table("leaves").insert(item).execute()
-        self._notify(
-            "Leave filed",
-            f"{employee['name']} has a {leave_type} leave from {start_date} to {end_date}.",
-            "employee",
-        )
-        item["name"] = employee["name"]
-        return item
-
-    def set_leave_status(self, leave_id: str, status: str, decision_note: str = "") -> dict | None:
-        rows = self.secret.table("leaves").select("*").eq("id", leave_id).limit(1).execute().data or []
-        if not rows:
-            return None
-        updated = (
-            self.secret.table("leaves")
-            .update({"status": status, "decision_note": decision_note.strip()})
-            .eq("id", leave_id)
-            .execute()
-            .data
-            or []
-        )
-        item = updated[0] if updated else rows[0]
-        employee = self.get_employee(item["employee_id"])
-        name = employee["name"] if employee else "Employee"
-        detail = f" {decision_note.strip()}" if decision_note.strip() else ""
-        self._notify("Leave updated", f"{name}'s {item['type']} leave was {status}.{detail}", "employee")
-        return self._leave(item, name)
 
     def list_employee_requests(self, employee_id: str | None = None) -> list[dict]:
         query = self.secret.table("employee_requests").select("*").order("created_at", desc=True)
@@ -1112,6 +1768,39 @@ class CloudStore:
             "decided_at": str(row.get("decided_at") or ""),
         }
 
+    def _freeze_punch_rates(self, employee_id: str, fee: float) -> None:
+        amount = round(float(fee), 2)
+        try:
+            rows = (
+                self.secret.table("attendance")
+                .select("work_date, per_day_fee, time_in")
+                .eq("employee_id", employee_id)
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            return
+        for row in rows:
+            if not row.get("time_in") or row.get("per_day_fee") not in (None, ""):
+                continue
+            try:
+                self.secret.table("attendance").update({"per_day_fee": amount}).eq("employee_id", employee_id).eq(
+                    "work_date", row["work_date"]
+                ).execute()
+            except Exception:
+                return
+
+    def _notify_employment_edit(self, name: str, old_title: str, new_title: str, old_fee: float, new_fee: float) -> None:
+        parts = []
+        if old_title.strip() != new_title.strip():
+            parts.append(f"position from {old_title.strip() or '—'} to {new_title.strip() or '—'}")
+        if round(old_fee, 2) != round(new_fee, 2):
+            parts.append(f"daily fee from ₱{old_fee:,.2f} to ₱{new_fee:,.2f}")
+        if not parts:
+            return
+        self._notify("Employee updated", f"{name}'s {', and '.join(parts)}.", "employee")
+
     def _notify(self, title: str, message: str, kind: str) -> None:
         rows = self.secret.table("notifications").select("id").execute().data or []
         numbers = [int(row["id"][2:]) for row in rows if str(row["id"]).startswith("n-") and str(row["id"])[2:].isdigit()]
@@ -1135,21 +1824,6 @@ class CloudStore:
             "created_at": str(row.get("created_at") or ""),
             "read": bool(row.get("read", False)),
         }
-
-    def _leave(self, row: dict, name: str) -> dict:
-        return {
-            "id": row["id"],
-            "employee_id": row["employee_id"],
-            "name": name,
-            "type": row["type"],
-            "start_date": str(row["start_date"]),
-            "end_date": str(row["end_date"]),
-            "note": row.get("note") or "",
-            "status": row.get("status") or "pending",
-            "decision_note": row.get("decision_note") or "",
-            "created_at": str(row.get("created_at") or ""),
-        }
-
 
 def _token_ttl(token: str) -> float:
     try:

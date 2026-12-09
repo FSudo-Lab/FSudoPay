@@ -5,7 +5,7 @@ import { CalendarDays, Clock, CreditCard, Wallet } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
-import { Card, ErrorNote, PageBanner, StatCard, StatusBadge } from "@/components/ui";
+import { Card, ErrorNote, LoadingState, PageBanner, StatCard, StatusBadge } from "@/components/ui";
 import { api, ApiError, type PayrollDetail } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatPeso } from "@/lib/format";
@@ -86,6 +86,8 @@ export default function EmployeeDashboard() {
         </div>
       )}
 
+      {!data && !error && <LoadingState label="Loading dashboard" />}
+
       {data && (
         <div className="space-y-6">
           {/* Stat cards */}
@@ -107,7 +109,7 @@ export default function EmployeeDashboard() {
               icon={<Clock className="size-5" />}
               label="Overtime days"
               value={data.ot_days}
-              hint={`${data.ot_multiplier}× rate`}
+              hint={`${formatPeso(data.ot_hourly_rate)}/hr`}
             />
             <StatCard
               icon={<CreditCard className="size-5" />}

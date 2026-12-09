@@ -1,15 +1,16 @@
 "use client";
 
 import { ArrowUpRight, Loader2, Lock, Mail, ShieldCheck, UserRound, type LucideIcon } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useRouter } from "next/navigation";
 import { FullPageLoading } from "@/components/app-shell";
 import { Logo } from "@/components/logo";
 import { Button, ErrorNote } from "@/components/ui";
 import { ApiError } from "@/lib/api";
-import { homeFor, useAuth } from "@/lib/auth";
+import { goHome, useAuth } from "@/lib/auth";
 import { Field, inputClass, PasswordToggle } from "./fields";
 import styles from "./login.module.css";
+import { ForgotPasswordModal } from "./forgot-modal";
 import { PayslipShowcase } from "./payslip-showcase";
 
 // Demo accounts. These match backend/data/fsudopay.json and are public on purpose.
@@ -55,11 +56,17 @@ export default function LoginPage() {
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
   const [shaking, setShaking] = useState(false);
   const emailRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!loading && user) router.replace(homeFor(user.role));
+    router.prefetch("/dashboard");
+    router.prefetch("/admin/dashboard");
+  }, [router]);
+
+  useEffect(() => {
+    if (!loading && user) goHome(user.role, user, router.replace);
   }, [user, loading, router]);
 
   const activeDemo = (Object.keys(DEMOS) as (keyof typeof DEMOS)[]).find(
@@ -87,8 +94,7 @@ export default function LoginPage() {
 
     setSubmitting(true);
     try {
-      const u = await signIn(email, password);
-      router.replace(homeFor(u.role));
+      await signIn(email, password);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
       setSubmitting(false);
@@ -96,8 +102,8 @@ export default function LoginPage() {
     }
   }
 
-  // Already signed in, or still checking the saved session: avoid flashing the form.
-  if (loading || user) return <FullPageLoading />;
+  if (loading) return <FullPageLoading label="Checking session" />;
+  if (user && !submitting) return <FullPageLoading label="Opening dashboard" />;
 
   return (
     <div className="grid min-h-screen lg:h-dvh lg:grid-cols-2 lg:overflow-hidden">
@@ -207,6 +213,14 @@ export default function LoginPage() {
                     </p>
                   )}
 
+                  <button
+                    type="button"
+                    className="text-sm font-medium text-violet underline underline-offset-2 hover:text-navy"
+                    onClick={() => setForgotOpen(true)}
+                  >
+                    Forgot password
+                  </button>
+
                   {error && <ErrorNote message={error} />}
 
                   <Button type="submit" disabled={submitting} className="w-full py-3.5">
@@ -260,6 +274,7 @@ export default function LoginPage() {
           </div>
         </div>
       </section>
+      {forgotOpen && <ForgotPasswordModal email={email} onClose={() => setForgotOpen(false)} />}
     </div>
   );
 }

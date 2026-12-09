@@ -3,10 +3,15 @@ from datetime import date, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import auth, store
+from ..services import mail
 from ..schemas import (
     EmployeeCreate,
+    EmployeeInactive,
     EmployeeOut,
     EmployeeUpdate,
+    JobRoleCreate,
+    JobRoleOut,
+    JobRoleUpdate,
     EmployeeRequestCreate,
     EmployeeRequestOut,
     EmployeeRequestStatusUpdate,
@@ -14,10 +19,7 @@ from ..schemas import (
     HrOvertimeCreate,
     HrOvertimeOut,
     HrOvertimeStatusUpdate,
-    LeaveCreate,
-    LeaveOut,
     AttendanceRow,
-    LeaveStatusUpdate,
     NotificationOut,
     SettingsOut,
     SettingsUpdate,
@@ -25,9 +27,8 @@ from ..schemas import (
     TimePunch,
 )
 
-LEAVE_TYPES = {"vacation", "sick", "emergency"}
-LEAVE_STATUSES = {"approved", "rejected"}
 REQUEST_TYPES = {"leave", "overtime", "half-day"}
+REQUEST_STATUSES = {"approved", "rejected"}
 
 router = APIRouter(tags=["employees"])
 
@@ -40,6 +41,13 @@ def _saved_punch(punch: dict | None | bool | str) -> dict:
     if isinstance(punch, str):
         raise HTTPException(409, punch)
     return punch
+
+
+def _with_leave(user: dict, punch: dict) -> dict:
+    employee_id = user.get("employee_id")
+    row = dict(punch)
+    row["on_leave"] = bool(employee_id) and str(employee_id) in store.on_leave_employee_ids()
+    return row
 
 
 def _track(user: dict, employee_call, staff_call):
@@ -81,12 +89,24 @@ def my_time(user: dict = Depends(auth.current_user)) -> dict:
     punch = _track(user, store.today_punch, store.staff_today)
     if punch is None:
         raise HTTPException(404, "Account not found")
-    return punch
+    return _with_leave(user, punch)
 
 
 @router.post("/me/time-in", response_model=TimePunch)
 def clock_in(user: dict = Depends(auth.current_user)) -> dict:
-    return _saved_punch(_track(user, store.time_in, store.staff_time_in))
+    punch = _track(user, store.today_punch, store.staff_today)
+    if punch is None:
+        raise HTTPException(404, "Account not found")
+    if punch.get("time_in"):
+        return _with_leave(user, punch)
+    employee_id = user.get("employee_id")
+    if employee_id and str(employee_id) in store.on_leave_employee_ids():
+        raise HTTPException(409, store.TIME_IN_ON_LEAVE_MESSAGE)
+    if store.time_in_too_early():
+        raise HTTPException(422, store.TIME_IN_OPENS_MESSAGE)
+    if store.time_window_closed():
+        raise HTTPException(422, store.TIME_WINDOW_CLOSED_MESSAGE)
+    return _with_leave(user, _saved_punch(_track(user, store.time_in, store.staff_time_in)))
 
 
 @router.post("/me/break", response_model=TimePunch)
@@ -101,12 +121,97 @@ def clock_back(user: dict = Depends(auth.current_user)) -> dict:
 
 @router.post("/me/time-out", response_model=TimePunch)
 def clock_out(user: dict = Depends(auth.current_user)) -> dict:
+    if store.time_window_closed():
+        punch = _track(user, store.today_punch, store.staff_today)
+        if punch is None:
+            raise HTTPException(404, "Account not found")
+        if not punch.get("time_in"):
+            raise HTTPException(409, "Time in first")
+        if punch.get("time_out"):
+            return punch
+        raise HTTPException(422, store.TIME_WINDOW_CLOSED_MESSAGE)
     return _saved_punch(_track(user, store.time_out, store.staff_time_out))
 
 
+@router.get("/job-roles", response_model=list[JobRoleOut])
+def list_job_roles(_: dict = Depends(auth.require_admin)) -> list[dict]:
+    try:
+        return store.list_job_roles()
+    except store.RolesNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@router.post("/job-roles", response_model=JobRoleOut, status_code=201)
+def create_job_role(body: JobRoleCreate, _: dict = Depends(auth.require_admin)) -> dict:
+    try:
+        created = store.add_job_role(body.title, body.per_day_fee, body.work_days)
+    except store.RolesNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if isinstance(created, str):
+        raise HTTPException(409 if "already" in created.lower() else 422, created)
+    return created
+
+
+@router.patch("/job-roles/{role_id}", response_model=JobRoleOut)
+def patch_job_role(role_id: str, body: JobRoleUpdate, _: dict = Depends(auth.require_admin)) -> dict:
+    if body.title is None and body.per_day_fee is None and body.work_days is None:
+        raise HTTPException(422, "Nothing to update")
+    try:
+        updated = store.update_job_role(role_id, title=body.title, per_day_fee=body.per_day_fee, work_days=body.work_days)
+    except store.RolesNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if updated == "Job not found":
+        raise HTTPException(404, updated)
+    if isinstance(updated, str):
+        raise HTTPException(422, updated)
+    return updated
+
+
+@router.delete("/job-roles/{role_id}", status_code=204)
+def delete_job_role(role_id: str, _: dict = Depends(auth.require_admin)) -> None:
+    try:
+        error = store.remove_job_role(role_id)
+    except store.RolesNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if error == "Job not found":
+        raise HTTPException(404, error)
+    if error:
+        raise HTTPException(409, error)
+
+
 @router.get("/employees", response_model=list[EmployeeOut])
-def list_employees(_: dict = Depends(auth.require_admin)) -> list[dict]:
-    return store.list_employees()
+def list_employees(
+    removed: bool = Query(default=False),
+    status: str | None = Query(default=None),
+    _: dict = Depends(auth.require_admin),
+) -> list[dict]:
+    kind = (status or "").strip().lower()
+    if removed and not kind:
+        kind = "inactive"
+    if not kind:
+        kind = "active"
+    if kind not in {"active", "inactive", "on_leave"}:
+        raise HTTPException(422, "status must be active, inactive, or on_leave")
+    on_leave = store.on_leave_employee_ids()
+    if kind == "inactive":
+        people = store.list_employees(include_deleted=True)
+        return [
+            store.with_employment_status(employee, on_leave)
+            for employee in people
+            if str(employee.get("deleted_at") or "").strip()
+        ]
+    people = store.list_employees()
+    if kind == "on_leave":
+        return [
+            store.with_employment_status(employee, on_leave)
+            for employee in people
+            if employee["id"] in on_leave
+        ]
+    return [
+        store.with_employment_status(employee, on_leave)
+        for employee in people
+        if employee["id"] not in on_leave
+    ]
 
 
 @router.post("/employees", response_model=EmployeeOut, status_code=201)
@@ -128,13 +233,72 @@ def create_employee(body: EmployeeCreate, _: dict = Depends(auth.require_admin))
     )
     if created is None:
         raise HTTPException(409, "That email is already used")
+    created["invite_sent"] = mail.send_welcome(
+        name=created["name"],
+        email=email,
+        position=created["position"],
+        per_day_fee=float(created["per_day_fee"]),
+        password=body.password,
+        work_days=list(created.get("work_days") or body.work_days),
+        company_name=str(store.get_settings().get("company_name") or "FSudoLab"),
+    )
     return created
 
 
-@router.delete("/employees/{employee_id}", status_code=204)
-def delete_employee(employee_id: str, _: dict = Depends(auth.require_admin)) -> None:
-    if not store.remove_employee(employee_id):
+@router.post("/employees/{employee_id}/inactive", status_code=204)
+def set_employee_inactive(
+    employee_id: str,
+    body: EmployeeInactive,
+    _: dict = Depends(auth.require_admin),
+) -> None:
+    reason = body.reason.strip()
+    notes = body.notes.strip()
+    if reason not in store.INACTIVE_REASONS:
+        raise HTTPException(422, "Choose a separation reason.")
+    if reason == "Other" and not notes:
+        raise HTTPException(422, "Add notes for Other.")
+    current = store.get_employee(employee_id)
+    if current is None or str(current.get("deleted_at") or "").strip():
         raise HTTPException(404, "Employee not found")
+    if store.unpaid_payroll_months(employee_id):
+        raise HTTPException(409, store.UNPAID_REMOVE_MESSAGE)
+    try:
+        removed = store.remove_employee(employee_id, reason=reason, notes=notes)
+    except store.EmployeeDeleteNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if not removed:
+        raise HTTPException(404, "Employee not found")
+    listed = next((row for row in store.list_employees(include_deleted=True) if row["id"] == employee_id), None)
+    email = str((listed or current).get("email") or "").strip()
+    if email:
+        mail.send_inactive(
+            name=str((listed or current).get("name") or ""),
+            email=email,
+            reason=reason,
+            notes=notes,
+            company_name=str(store.get_settings().get("company_name") or "FSudoLab"),
+        )
+
+
+@router.post("/employees/{employee_id}/active", status_code=204)
+def set_employee_active(employee_id: str, _: dict = Depends(auth.require_admin)) -> None:
+    current = store.get_employee(employee_id)
+    if current is None or not str(current.get("deleted_at") or "").strip():
+        raise HTTPException(404, "Employee not found")
+    try:
+        restored = store.restore_employee(employee_id)
+    except store.EmployeeDeleteNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if not restored:
+        raise HTTPException(404, "Employee not found")
+    listed = next((row for row in store.list_employees(include_deleted=True) if row["id"] == employee_id), None)
+    email = str((listed or current).get("email") or "").strip()
+    if email:
+        mail.send_active(
+            name=str((listed or current).get("name") or ""),
+            email=email,
+            company_name=str(store.get_settings().get("company_name") or "FSudoLab"),
+        )
 
 
 @router.patch("/employees/{employee_id}", response_model=EmployeeOut)
@@ -146,6 +310,9 @@ def update_employee(
     if body.work_days is not None:
         if not body.work_days or any(d < 0 or d > 6 for d in body.work_days):
             raise HTTPException(422, "work_days must contain values from 0 (Mon) to 6 (Sun)")
+    current = store.get_employee(employee_id)
+    if current is None or str(current.get("deleted_at") or "").strip():
+        raise HTTPException(404, "Employee not found")
     updated = store.update_employee(
         employee_id,
         per_day_fee=body.per_day_fee,
@@ -155,7 +322,29 @@ def update_employee(
     )
     if updated is None:
         raise HTTPException(404, "Employee not found")
+    _email_job_changes(current, updated)
     return updated
+
+
+def _email_job_changes(before: dict, after: dict) -> None:
+    old_title = str(before.get("position") or "").strip() or "—"
+    new_title = str(after.get("position") or "").strip() or "—"
+    old_fee = float(before.get("per_day_fee") or 0)
+    new_fee = float(after.get("per_day_fee") or 0)
+    if old_title == new_title and round(old_fee, 2) == round(new_fee, 2):
+        return
+    email = str(after.get("email") or "").strip()
+    if not email:
+        return
+    mail.send_job_change(
+        name=str(after.get("name") or ""),
+        email=email,
+        old_position=old_title,
+        old_fee=f"₱{old_fee:,.2f}",
+        new_position=new_title,
+        new_fee=f"₱{new_fee:,.2f}",
+        company_name=str(store.get_settings().get("company_name") or "FSudoLab"),
+    )
 
 
 def _clock(value: str) -> str:
@@ -207,40 +396,6 @@ def _leave_dates(start: str, end: str) -> tuple[date, date]:
     if end_date < start_date:
         raise HTTPException(422, "The end date cannot be before the start date")
     return start_date, end_date
-
-
-@router.get("/leaves", response_model=list[LeaveOut])
-def list_leaves(_: dict = Depends(auth.require_admin)) -> list[dict]:
-    return store.list_leaves()
-
-
-@router.post("/leaves", response_model=LeaveOut, status_code=201)
-def create_leave(body: LeaveCreate, _: dict = Depends(auth.require_admin)) -> dict:
-    if body.type not in LEAVE_TYPES:
-        raise HTTPException(422, "Leave type must be vacation, sick, or emergency")
-    start_date, end_date = _leave_dates(body.start_date, body.end_date)
-    created = store.add_leave(
-        employee_id=body.employee_id,
-        leave_type=body.type,
-        start_date=start_date.isoformat(),
-        end_date=end_date.isoformat(),
-        note=body.note,
-    )
-    if created is None:
-        raise HTTPException(404, "Employee not found")
-    return created
-
-
-@router.patch("/leaves/{leave_id}", response_model=LeaveOut)
-def update_leave(leave_id: str, body: LeaveStatusUpdate, _: dict = Depends(auth.require_admin)) -> dict:
-    if body.status not in LEAVE_STATUSES:
-        raise HTTPException(422, "Status must be approved or rejected")
-    if body.status == "rejected" and not body.decision_note.strip():
-        raise HTTPException(422, "A reason is required when rejecting a leave")
-    updated = store.set_leave_status(leave_id, body.status, body.decision_note)
-    if updated is None:
-        raise HTTPException(404, "Leave not found")
-    return updated
 
 
 def _ready(call):
@@ -298,7 +453,7 @@ def list_requests(_: dict = Depends(auth.require_admin)) -> list[dict]:
 
 @router.patch("/requests/{request_id}", response_model=EmployeeRequestOut)
 def update_request(request_id: str, body: EmployeeRequestStatusUpdate, _: dict = Depends(auth.require_admin)) -> dict:
-    if body.status not in LEAVE_STATUSES:
+    if body.status not in REQUEST_STATUSES:
         raise HTTPException(422, "Status must be approved or rejected")
     if body.status == "rejected" and not body.decision_note.strip():
         raise HTTPException(422, "A reason is required when rejecting a request")

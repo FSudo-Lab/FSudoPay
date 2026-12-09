@@ -12,11 +12,11 @@ _tmp_db = Path(tempfile.mkdtemp(prefix="fsudopay-test-")) / "fsudopay.json"
 shutil.copy(_backend / "data" / "fsudopay.json", _tmp_db)
 os.environ["FSUDOPAY_DATA"] = str(_tmp_db)
 
-from datetime import date  # noqa: E402
+from datetime import date, datetime  # noqa: E402
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import store  # noqa: E402
+from app import clock, store  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services import payroll  # noqa: E402
 
@@ -27,6 +27,20 @@ def login(email: str, password: str = "demo1234") -> dict:
     res = client.post("/auth/login", json={"email": email, "password": password})
     assert res.status_code == 200, res.text
     return {"Authorization": f"Bearer {res.json()['token']}"}
+
+
+def pay_current_month(admin: dict, employee_id: str) -> None:
+    month = payroll.default_month()
+    res = client.patch(f"/payroll/{employee_id}/{month}/paid", json={"paid": True}, headers=admin)
+    assert res.status_code == 200, res.text
+
+
+def set_inactive(admin: dict, employee_id: str, reason: str = "Resigned", notes: str = ""):
+    return client.post(
+        f"/employees/{employee_id}/inactive",
+        json={"reason": reason, "notes": notes},
+        headers=admin,
+    )
 
 
 def test_health():
@@ -52,6 +66,33 @@ def test_login_rejects_bad_password():
     assert res.status_code == 401
 
 
+def test_login_reports_when_database_is_unreachable():
+    from unittest.mock import patch
+
+    from app.cloud_store import CloudUnavailable
+
+    class FakeCloud:
+        def sign_in(self, email, password):
+            raise CloudUnavailable("The internet connection is slow. Please try again.")
+
+    with patch.object(store, "_cloud", return_value=FakeCloud()):
+        res = client.post("/auth/login", json={"email": "admin@fsudopay.demo", "password": "demo1234"})
+    assert res.status_code == 503
+    assert "slow" in res.json()["detail"].lower()
+
+
+def test_slow_network_on_hr_pages_says_try_again():
+    from unittest.mock import patch
+
+    from app.cloud_store import CloudUnavailable, SLOW_NETWORK
+
+    headers = login("admin@fsudopay.demo")
+    with patch("app.store.list_notifications", side_effect=CloudUnavailable(SLOW_NETWORK)):
+        res = client.get("/notifications", headers=headers)
+    assert res.status_code == 503
+    assert "try again" in res.json()["detail"].lower()
+
+
 def test_protected_routes_need_token():
     assert client.get("/payroll").status_code == 401
     assert client.get("/me/salary").status_code == 401
@@ -69,6 +110,7 @@ def test_employee_cannot_use_admin_routes():
     assert client.get("/employees", headers=headers).status_code == 403
     res = client.patch("/payroll/e-1/2026-01/paid", json={"paid": True}, headers=headers)
     assert res.status_code == 403
+    assert client.patch("/payroll/e-1/2026-01/total", json={"total_salary": 100}, headers=headers).status_code == 403
 
 
 def test_admin_cannot_view_own_salary_without_employee_record():
@@ -89,13 +131,157 @@ def test_salary_math_regular_and_ot():
     month = payroll.default_month()
     emp = store.get_employee("e-1")
     row = payroll.compute_month(emp, month)
-    fee, hourly = emp["per_day_fee"], store.get_ot_hourly_rate()
-    assert row["regular_pay"] == round(row["regular_days"] * fee, 2)
-    assert row["ot_pay"] == round(row["ot_days"] * hourly * row["ot_hours"], 2)
+    assert row["total_salary"] == round(row["regular_pay"] + row["ot_pay"] + row["holiday_pay"], 2)
     assert row["regular_days"] + row["ot_days"] == row["days_worked"]
     # Every OT date must fall outside the work week (default Saturday/Sunday)
     for d in row["ot_dates"]:
         assert date.fromisoformat(d).weekday() in (5, 6)
+
+
+def test_salary_requires_time_in_and_time_out():
+    emp = store.get_employee("e-1")
+    monday = date(2026, 1, 5)
+    incomplete = {
+        "time_in": "2026-01-05T08:00:00+08:00",
+        "time_out": None,
+        "breaks": [],
+    }
+    unpaid = payroll.compute_month(
+        emp,
+        "2026-01",
+        {
+            "days": {emp["id"]: [monday]},
+            "holidays": set(),
+            "hourly": 200.0,
+            "holiday_rate": 2.0,
+            "paid": {},
+            "punches": {emp["id"]: {monday: incomplete}},
+        },
+    )
+    assert unpaid["days_worked"] == 0
+    assert unpaid["regular_pay"] == 0
+    assert unpaid["total_salary"] == 0
+
+    ghost = payroll.compute_month(
+        emp,
+        "2026-01",
+        {
+            "days": {emp["id"]: [monday]},
+            "holidays": set(),
+            "hourly": 200.0,
+            "holiday_rate": 2.0,
+            "paid": {},
+            "punches": {},
+        },
+    )
+    assert ghost["days_worked"] == 0
+    assert ghost["total_salary"] == 0
+
+    complete = {**incomplete, "time_out": "2026-01-05T17:00:00+08:00"}
+    paid = payroll.compute_month(
+        emp,
+        "2026-01",
+        {
+            "days": {emp["id"]: [monday]},
+            "holidays": set(),
+            "hourly": 200.0,
+            "holiday_rate": 2.0,
+            "paid": {},
+            "punches": {emp["id"]: {monday: complete}},
+        },
+    )
+    assert paid["days_worked"] == 1
+    assert paid["regular_hours"] == 8
+    assert paid["worked_hours"] == 8
+    assert paid["regular_pay"] == round(emp["per_day_fee"], 2)
+    assert paid["days"][0]["time_in"] == complete["time_in"]
+    assert paid["days"][0]["time_out"] == complete["time_out"]
+    assert paid["days"][0]["earnings"] == paid["total_salary"]
+
+    short_day = {
+        "time_in": "2026-01-05T09:00:00+08:00",
+        "time_out": "2026-01-05T17:00:00+08:00",
+        "breaks": [],
+    }
+    seven = payroll.compute_month(
+        emp,
+        "2026-01",
+        {
+            "days": {emp["id"]: [monday]},
+            "holidays": set(),
+            "hourly": 200.0,
+            "holiday_rate": 2.0,
+            "paid": {},
+            "punches": {emp["id"]: {monday: short_day}},
+        },
+    )
+    assert seven["regular_pay"] == round(emp["per_day_fee"] * 7 / 8, 2)
+
+    one_hour = {
+        "time_in": "2026-01-05T08:00:00+08:00",
+        "time_out": "2026-01-05T09:00:00+08:00",
+        "breaks": [],
+    }
+    hour = payroll.compute_month(
+        emp,
+        "2026-01",
+        {
+            "days": {emp["id"]: [monday]},
+            "holidays": set(),
+            "hourly": 200.0,
+            "holiday_rate": 2.0,
+            "paid": {},
+            "punches": {emp["id"]: {monday: one_hour}},
+        },
+    )
+    assert hour["regular_pay"] == round(emp["per_day_fee"] / 8, 2)
+
+    minute = {
+        "time_in": "2026-01-05T09:46:00+08:00",
+        "time_out": "2026-01-05T09:47:00+08:00",
+        "breaks": [],
+    }
+    tiny = payroll.compute_month(
+        emp,
+        "2026-01",
+        {
+            "days": {emp["id"]: [monday]},
+            "holidays": set(),
+            "hourly": 200.0,
+            "holiday_rate": 2.0,
+            "paid": {},
+            "punches": {emp["id"]: {monday: minute}},
+        },
+    )
+    assert tiny["regular_pay"] < emp["per_day_fee"]
+    assert tiny["regular_pay"] == round(emp["per_day_fee"] * 0.02 / 8, 2)
+
+
+def test_weekday_extra_ot_uses_hourly_rate():
+    emp = store.get_employee("e-1")
+    monday = date(2026, 1, 5)
+    assert monday.weekday() == 0
+    punch = {
+        "time_in": "2026-01-05T08:00:00+08:00",
+        "time_out": "2026-01-05T19:00:00+08:00",
+        "breaks": [],
+    }
+    row = payroll.compute_month(
+        emp,
+        "2026-01",
+        {
+            "days": {emp["id"]: [monday]},
+            "holidays": set(),
+            "hourly": 200.0,
+            "holiday_rate": 2.0,
+            "paid": {},
+            "punches": {emp["id"]: {monday: punch}},
+        },
+    )
+    assert row["extra_ot_hours"] == 2.0
+    assert row["extra_ot_pay"] == 400.0
+    assert row["ot_pay"] == 400.0
+    assert row["regular_pay"] == round(emp["per_day_fee"], 2)
 
 
 def test_customizing_work_week_moves_days_between_regular_and_ot():
@@ -125,7 +311,105 @@ def test_mark_paid_and_summary_totals():
     summary = client.get(f"/payroll?month={month}", headers=admin).json()
     assert summary["total_payroll"] == round(summary["total_paid"] + summary["total_unpaid"], 2)
     assert next(r for r in summary["rows"] if r["employee_id"] == "e-4")["paid"] is True
-    client.patch(f"/payroll/e-4/{month}/paid", json={"paid": False}, headers=admin)
+    locked = client.patch(f"/payroll/e-4/{month}/paid", json={"paid": False}, headers=admin)
+    assert locked.status_code == 409, locked.text
+
+
+def test_welcome_email_includes_hire_details():
+    from app.services.mail import welcome_html
+
+    html = welcome_html(
+        name="Paul Vergara",
+        email="vergarapaul343@gmail.com",
+        position="Frontend Developer",
+        password="tempPass1",
+        work_days=[0, 1, 2, 3, 4],
+        company_name="FSudoLab",
+        login_url="http://localhost:3000/login",
+    )
+    assert "Paul Vergara" in html
+    assert "Frontend Developer" in html
+    assert "Payroll by FSudoLab" not in html
+    assert "Per day" not in html
+    assert "₱1,200.00" not in html
+    assert "FSudo" in html and "Pay" in html
+    assert "cid:fsudopay-mark.png" in html
+    assert "data:image" not in html
+    assert "tempPass1" in html
+    assert "change your password as soon as you log in" in html
+    assert "http://localhost:3000/login" in html
+
+
+def test_status_and_paid_emails_include_details():
+    from app.services.mail import paid_html
+
+    html = paid_html(
+        name="Andrea Cruz",
+        company_name="FSudoLab",
+        month_label="December 2026",
+        total_salary="₱12,000.00",
+        days_worked="12",
+        work_time="80h",
+        logo_src="cid:fsudopay-mark.png",
+    )
+    assert "Andrea Cruz" in html
+    assert "December 2026" in html
+    assert "₱12,000.00" in html
+    assert "12" in html
+    assert "80h" in html
+    assert "If you have not received this payment yet, contact HR." in html
+    assert "cid:fsudopay-mark.png" in html
+
+
+def test_add_employee_sends_welcome_email():
+    from unittest.mock import patch
+
+    admin = login("admin@fsudopay.demo")
+    with patch("app.routers.employees.mail.send_welcome", return_value=True) as send:
+        created = client.post(
+            "/employees",
+            json={
+                "name": "Mail Hire",
+                "position": "QA Engineer",
+                "per_day_fee": 950,
+                "email": "mail.hire@gmail.com",
+                "password": "tempPass1",
+                "work_days": [0, 1, 2, 3, 4],
+            },
+            headers=admin,
+        )
+    assert created.status_code == 201, created.text
+    assert created.json()["invite_sent"] is True
+    send.assert_called_once()
+    sent = send.call_args.kwargs
+    assert sent["email"] == "mail.hire@gmail.com"
+    assert sent["name"] == "Mail Hire"
+    assert sent["position"] == "QA Engineer"
+    assert sent["per_day_fee"] == 950
+    assert sent["password"] == "tempPass1"
+    pay_current_month(admin, created.json()["id"])
+    employee_id = created.json()["id"]
+    with patch("app.routers.employees.mail.send_inactive", return_value=True) as inactive:
+        assert set_inactive(admin, employee_id).status_code == 204
+    inactive.assert_called_once()
+    assert inactive.call_args.kwargs["email"] == "mail.hire@gmail.com"
+    assert inactive.call_args.kwargs["reason"] == "Resigned"
+    with patch("app.routers.employees.mail.send_active", return_value=True) as active:
+        restored = client.post(f"/employees/{employee_id}/active", headers=admin)
+    assert restored.status_code == 204, restored.text
+    active.assert_called_once()
+    assert active.call_args.kwargs["email"] == "mail.hire@gmail.com"
+    with patch("app.routers.payroll.mail.send_paid", return_value=True) as paid:
+        pay_current_month(admin, employee_id)
+    paid.assert_called_once()
+    sent = paid.call_args.kwargs
+    assert sent["email"] == "mail.hire@gmail.com"
+    assert sent["month"] == payroll.default_month()
+    assert "total_salary" in sent
+    assert "days_worked" in sent
+    assert "worked_hours" in sent
+    pay_current_month(admin, employee_id)
+    set_inactive(admin, employee_id)
 
 
 def test_add_and_remove_employee():
@@ -167,10 +451,95 @@ def test_add_and_remove_employee():
     assert rejected.status_code == 422
     names = [row["name"] for row in client.get("/employees", headers=admin).json()]
     assert "New Hire" in names
-    assert client.delete(f"/employees/{employee_id}", headers=admin).status_code == 204
+    hired = client.post(
+        "/auth/login",
+        json={"email": "new.hire@gmail.com", "password": "demo1234"},
+    )
+    assert hired.status_code == 200
+    hired_token = {"Authorization": f"Bearer {hired.json()['token']}"}
+    missing_reason = set_inactive(admin, employee_id, reason="Not a reason")
+    assert missing_reason.status_code == 422
+    other = set_inactive(admin, employee_id, reason="Other", notes="")
+    assert other.status_code == 422
+    blocked = set_inactive(admin, employee_id)
+    assert blocked.status_code == 409, blocked.text
+    assert "payroll" in blocked.json()["detail"].lower()
+    pay_current_month(admin, employee_id)
+    assert set_inactive(admin, employee_id).status_code == 204
     names = [row["name"] for row in client.get("/employees", headers=admin).json()]
     assert "New Hire" not in names
-    assert client.delete("/employees/missing", headers=admin).status_code == 404
+    removed_names = [row["name"] for row in client.get("/employees?removed=true", headers=admin).json()]
+    assert "New Hire" in removed_names
+    stored = store.get_employee(employee_id)
+    assert stored is not None
+    assert stored["deleted_at"]
+    assert client.post(
+        "/auth/login",
+        json={"email": "new.hire@gmail.com", "password": "demo1234"},
+    ).status_code == 401
+    assert client.get("/auth/me", headers=hired_token).status_code == 401
+    assert client.patch(
+        f"/employees/{employee_id}",
+        json={"per_day_fee": 900},
+        headers=admin,
+    ).status_code == 404
+    assert client.get(f"/payroll/{employee_id}", headers=admin).status_code == 200
+    assert set_inactive(admin, employee_id).status_code == 404
+    assert set_inactive(admin, "missing").status_code == 404
+    notes = client.get("/notifications", headers=admin).json()
+    assert any("set as inactive" in row["message"].lower() for row in notes)
+    active = client.post(f"/employees/{employee_id}/active", headers=admin)
+    assert active.status_code == 204, active.text
+    stored = store.get_employee(employee_id)
+    assert stored is not None
+    assert not stored["deleted_at"]
+    names = [row["name"] for row in client.get("/employees", headers=admin).json()]
+    assert "New Hire" in names
+    assert client.post(
+        "/auth/login",
+        json={"email": "new.hire@gmail.com", "password": "demo1234"},
+    ).status_code == 200
+    notes = client.get("/notifications", headers=admin).json()
+    assert any("set as active" in row["message"].lower() for row in notes)
+    assert client.post(f"/employees/{employee_id}/active", headers=admin).status_code == 404
+    pay_current_month(admin, employee_id)
+    assert set_inactive(admin, employee_id).status_code == 204
+
+
+def test_job_roles_add_and_block_in_use():
+    admin = login("admin@fsudopay.demo")
+    employee = login("employee@fsudopay.demo")
+    assert client.get("/job-roles", headers=employee).status_code == 403
+    roles = client.get("/job-roles", headers=admin)
+    assert roles.status_code == 200, roles.text
+    backend = next(row for row in roles.json() if row["title"] == "Backend Developer")
+    assert backend["employee_count"] >= 1
+    blocked = client.delete(f"/job-roles/{backend['id']}", headers=admin)
+    assert blocked.status_code == 409
+    created = client.post(
+        "/job-roles",
+        json={"title": "Night Shift Cook", "per_day_fee": 880, "work_days": [0, 2, 4]},
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["employee_count"] == 0
+    assert created.json()["per_day_fee"] == 880
+    assert created.json()["work_days"] == [0, 2, 4]
+    changed = client.patch(
+        f"/job-roles/{created.json()['id']}",
+        json={"title": "Night Cook", "per_day_fee": 920, "work_days": [1, 3, 5]},
+        headers=admin,
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["title"] == "Night Cook"
+    assert changed.json()["per_day_fee"] == 920
+    assert changed.json()["work_days"] == [1, 3, 5]
+    renamed = next(row for row in client.get("/job-roles", headers=admin).json() if row["id"] == created.json()["id"])
+    assert renamed["title"] == "Night Cook"
+    again = client.post("/job-roles", json={"title": "night cook", "per_day_fee": 880}, headers=admin)
+    assert again.status_code == 409
+    removed = client.delete(f"/job-roles/{created.json()['id']}", headers=admin)
+    assert removed.status_code == 204
 
 
 def test_notifications_and_company_settings():
@@ -214,62 +583,31 @@ def test_payroll_detail_and_reports():
     body = detail.json()
     assert body["name"] == "Miguel Santos"
     assert body["days_worked"] == len(body["regular_dates"]) + len(body["ot_dates"]) + len(body["holiday_dates"])
+    assert len(body["days"]) == body["days_worked"]
+    for day in body["days"]:
+        assert day["work_date"]
+        assert day["time_in"]
+        assert day["time_out"]
+        assert "earnings" in day
     assert client.get("/payroll/missing?month=2026-11", headers=admin).status_code == 404
     reports = client.get("/reports", headers=admin)
     assert reports.status_code == 200
     assert reports.json()[0]["title"] == "November 2026 payroll"
 
 
-def test_leave_management():
-    employee = login("employee@fsudopay.demo")
-    assert client.get("/leaves", headers=employee).status_code == 403
+def test_legacy_leaves_route_gone():
     admin = login("admin@fsudopay.demo")
-    listed = client.get("/leaves", headers=admin)
-    assert listed.status_code == 200, listed.text
-    assert any(row["employee_id"] == "e-4" for row in listed.json())
-    created = client.post(
-        "/leaves",
-        json={
-            "employee_id": "e-4",
-            "type": "sick",
-            "start_date": "2026-12-01",
-            "end_date": "2026-12-02",
-            "note": "Checkup",
-        },
-        headers=admin,
-    )
-    assert created.status_code == 201, created.text
-    assert created.json()["name"] == "Camille Navarro"
-    assert created.json()["status"] == "pending"
-    approved = client.patch(f"/leaves/{created.json()['id']}", json={"status": "approved"}, headers=admin)
-    assert approved.status_code == 200, approved.text
-    assert approved.json()["status"] == "approved"
-    again = client.post(
-        "/leaves",
-        json={"employee_id": "e-5", "type": "vacation", "start_date": "2026-12-20", "end_date": "2026-12-21"},
-        headers=admin,
-    )
-    assert client.patch(f"/leaves/{again.json()['id']}", json={"status": "rejected"}, headers=admin).status_code == 422
-    rejected = client.patch(
-        f"/leaves/{again.json()['id']}",
-        json={"status": "rejected", "decision_note": "Schedule conflict"},
-        headers=admin,
-    )
-    assert rejected.status_code == 200, rejected.text
-    assert rejected.json()["decision_note"] == "Schedule conflict"
-    assert client.post(
-        "/leaves",
-        json={"employee_id": "e-4", "type": "sick", "start_date": "2026-12-05", "end_date": "2026-12-01"},
-        headers=admin,
-    ).status_code == 422
-    assert client.post(
-        "/leaves",
-        json={"employee_id": "missing", "type": "vacation", "start_date": "2026-12-01", "end_date": "2026-12-02"},
-        headers=admin,
-    ).status_code == 404
+    assert client.get("/leaves", headers=admin).status_code == 404
 
 
-def test_employee_time_in_and_out():
+def test_employee_time_in_and_out(monkeypatch):
+    monkeypatch.setattr(store, "time_in_too_early", lambda now=None: False)
+    monkeypatch.setattr(store, "time_window_closed", lambda now=None: False)
+    monkeypatch.setattr(
+        clock,
+        "now_manila",
+        lambda now=None: datetime.now(clock.MANILA).replace(hour=12, minute=0, second=0, microsecond=0),
+    )
     admin = login("admin@fsudopay.demo")
     created = client.post(
         "/employees",
@@ -298,6 +636,7 @@ def test_employee_time_in_and_out():
     assert clocked.json()["clock_status"] == "in"
     assert clocked.json()["time_in"]
     assert clocked.json()["time_out"] is None
+    assert clocked.json()["earnings"] is None
     again = client.post("/me/time-in", headers=headers)
     assert again.json()["time_in"] == clocked.json()["time_in"]
     assert client.post("/me/break", headers=headers).status_code == 200
@@ -320,6 +659,8 @@ def test_employee_time_in_and_out():
     assert finished.status_code == 200, finished.text
     assert finished.json()["clock_status"] == "out"
     assert finished.json()["time_out"]
+    assert finished.json()["earnings"] is not None
+    assert finished.json()["earnings"] < created.json()["per_day_fee"]
     listed = client.get("/employees", headers=admin).json()
     row = next(item for item in listed if item["id"] == employee_id)
     assert row["clock_status"] == "out"
@@ -328,6 +669,7 @@ def test_employee_time_in_and_out():
     assert history.status_code == 200, history.text
     assert history.json()[0]["work_date"] == date.today().isoformat()
     assert history.json()[0]["time_out"] == finished.json()["time_out"]
+    assert history.json()[0]["earnings"] == finished.json()["earnings"]
     hr_history = client.get(f"/me/time/history?year={date.today().year}", headers=admin)
     assert hr_history.status_code == 200, hr_history.text
     assert hr_history.json()[0]["work_date"] == date.today().isoformat()
@@ -337,6 +679,89 @@ def test_employee_time_in_and_out():
     assert timed["time_in"] == clocked.json()["time_in"]
     assert client.get(f"/attendance?date={date.today().isoformat()}", headers=headers).status_code == 403
     assert client.get("/me/time/history?year=1999", headers=headers).status_code == 422
+
+
+def test_time_in_blocked_while_on_leave(monkeypatch):
+    monkeypatch.setattr(store, "time_in_too_early", lambda now=None: False)
+    monkeypatch.setattr(store, "time_window_closed", lambda now=None: False)
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Leave Punch",
+            "position": "QA Engineer",
+            "per_day_fee": 900,
+            "email": "leave.punch@gmail.com",
+            "password": "demo1234",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    headers = login("leave.punch@gmail.com")
+    today = date.today().isoformat()
+    filed = client.post(
+        "/me/requests",
+        json={"type": "leave", "start_date": today, "end_date": today, "reason": "Clinic"},
+        headers=headers,
+    )
+    assert filed.status_code == 201, filed.text
+    assert client.patch(f"/requests/{filed.json()['id']}", json={"status": "approved"}, headers=admin).status_code == 200
+    blocked = client.post("/me/time-in", headers=headers)
+    assert blocked.status_code == 409, blocked.text
+    assert "on leave" in blocked.json()["detail"].lower()
+    today_punch = client.get("/me/time", headers=headers)
+    assert today_punch.status_code == 200, today_punch.text
+    assert today_punch.json()["on_leave"] is True
+    assert today_punch.json()["time_in"] is None
+
+
+def test_time_in_blocked_before_open(monkeypatch):
+    monkeypatch.setattr(store, "time_in_too_early", lambda now=None: True)
+    headers = login("employee@fsudopay.demo")
+    blocked = client.post("/me/time-in", headers=headers)
+    assert blocked.status_code == 422, blocked.text
+    assert "7:50" in blocked.json()["detail"]
+
+
+def test_time_in_blocked_after_ten(monkeypatch):
+    monkeypatch.setattr(store, "time_in_too_early", lambda now=None: False)
+    monkeypatch.setattr(store, "time_window_closed", lambda now=None: True)
+    headers = login("employee@fsudopay.demo")
+    blocked = client.post("/me/time-in", headers=headers)
+    assert blocked.status_code == 422, blocked.text
+    assert "10:00" in blocked.json()["detail"]
+
+
+def test_auto_timeout_at_ten_for_employee_and_hr(monkeypatch):
+    monkeypatch.setattr(store, "time_in_too_early", lambda now=None: False)
+    monkeypatch.setattr(store, "time_window_closed", lambda now=None: False)
+    monkeypatch.setattr(
+        clock,
+        "now_manila",
+        lambda now=None: datetime.now(clock.MANILA).replace(hour=12, minute=0, second=0, microsecond=0),
+    )
+    employee = login("employee@fsudopay.demo")
+    admin = login("admin@fsudopay.demo")
+    assert client.post("/me/time-in", headers=employee).status_code == 200
+    assert client.post("/me/time-in", headers=admin).status_code == 200
+    monkeypatch.setattr(
+        clock,
+        "now_manila",
+        lambda now=None: datetime.now(clock.MANILA).replace(hour=22, minute=5, second=0, microsecond=0),
+    )
+    monkeypatch.setattr(store, "time_window_closed", lambda now=None: True)
+    for headers in (employee, admin):
+        punch = client.get("/me/time", headers=headers)
+        assert punch.status_code == 200, punch.text
+        assert punch.json()["time_out"]
+        assert "T22:00:00" in punch.json()["time_out"]
+        later = client.post("/me/time-out", headers=headers)
+        assert later.status_code == 200, later.text
+        assert later.json()["time_out"] == punch.json()["time_out"]
+        again = client.post("/me/time-in", headers=headers)
+        assert again.status_code == 200, again.text
+        assert again.json()["time_out"] == punch.json()["time_out"]
 
 
 def test_profile_photo_and_password():
@@ -369,18 +794,117 @@ def test_profile_photo_and_password():
     assert row["photo"] == "data:image/jpeg;base64,aaa"
     wrong = client.post(
         "/auth/password",
-        json={"current_password": "wrong", "new_password": "newpass1"},
+        json={"current_password": "wrong", "new_password": "Newpass1!"},
         headers=headers,
     )
     assert wrong.status_code == 401
     changed = client.post(
         "/auth/password",
-        json={"current_password": "demo1234", "new_password": "newpass1"},
+        json={"current_password": "demo1234", "new_password": "Newpass1!"},
         headers=headers,
     )
-    assert changed.status_code == 204, changed.text
+    assert changed.status_code == 200, changed.text
+    fresh_token = changed.json()["token"]
+    assert fresh_token
+    assert client.get("/auth/me", headers={"Authorization": f"Bearer {fresh_token}"}).status_code == 200
     assert client.post("/auth/login", json={"email": "photo.user@gmail.com", "password": "demo1234"}).status_code == 401
-    assert client.post("/auth/login", json={"email": "photo.user@gmail.com", "password": "newpass1"}).status_code == 200
+    assert client.post("/auth/login", json={"email": "photo.user@gmail.com", "password": "Newpass1!"}).status_code == 200
+
+
+def test_new_password_must_be_strong():
+    headers = login("employee@fsudopay.demo")
+    weak = client.post(
+        "/auth/password",
+        json={"current_password": "demo1234", "new_password": "Paul"},
+        headers=headers,
+    )
+    assert weak.status_code == 422
+
+
+def test_password_reset_with_otp():
+    from unittest.mock import patch
+
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Otp User",
+            "position": "QA Engineer",
+            "per_day_fee": 800,
+            "email": "otp.user@gmail.com",
+            "password": "demo1234",
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    headers = login("otp.user@gmail.com")
+    with patch("app.store.secrets.randbelow", return_value=123456):
+        sent = client.post("/auth/password/otp", headers=headers)
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["sent"] is True
+    bad = client.post("/auth/password/otp/verify", json={"code": "000000"}, headers=headers)
+    assert bad.status_code == 400
+    ok = client.post("/auth/password/otp/verify", json={"code": "123456"}, headers=headers)
+    assert ok.status_code == 200, ok.text
+    reset = client.post(
+        "/auth/password/otp/reset",
+        json={"code": "123456", "new_password": "Freshpass1!"},
+        headers=headers,
+    )
+    assert reset.status_code == 200, reset.text
+    fresh_token = reset.json()["token"]
+    assert client.get("/auth/me", headers={"Authorization": f"Bearer {fresh_token}"}).status_code == 200
+    assert client.post("/auth/login", json={"email": "otp.user@gmail.com", "password": "demo1234"}).status_code == 401
+    fresh = client.post("/auth/login", json={"email": "otp.user@gmail.com", "password": "Freshpass1!"})
+    assert fresh.status_code == 200
+    assert fresh.json()["user"]["must_change_password"] is False
+    assert fresh.json()["user"]["must_complete_profile"] is True
+
+
+def test_new_employee_must_finish_setup():
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Setup User",
+            "position": "QA Engineer",
+            "per_day_fee": 800,
+            "email": "setup.user@gmail.com",
+            "password": "demo1234",
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    signed = client.post("/auth/login", json={"email": "setup.user@gmail.com", "password": "demo1234"})
+    assert signed.status_code == 200
+    user = signed.json()["user"]
+    assert user["must_change_password"] is True
+    assert user["must_complete_profile"] is True
+    headers = {"Authorization": f"Bearer {signed.json()['token']}"}
+    blocked = client.patch(
+        "/auth/profile",
+        json={"name": "Setup User", "email": "setup.user@gmail.com", "location": ""},
+        headers=headers,
+    )
+    assert blocked.status_code == 422
+    client.post("/auth/password", json={"current_password": "demo1234", "new_password": "Newpass1!"}, headers=headers)
+    filled = client.patch(
+        "/auth/profile",
+        json={
+            "name": "Setup User",
+            "email": "setup.user@gmail.com",
+            "location": "Quezon City",
+            "phone": "09171234567",
+        },
+        headers=headers,
+    )
+    assert filled.status_code == 200, filled.text
+    assert filled.json()["must_change_password"] is False
+    assert filled.json()["must_complete_profile"] is False
+    assert filled.json()["phone"] == "09171234567"
+    demo = client.post("/auth/login", json={"email": "employee@fsudopay.demo", "password": "demo1234"})
+    assert demo.json()["user"]["must_change_password"] is False
+    assert demo.json()["user"]["must_complete_profile"] is False
 
 
 def test_employee_edits_name_email_and_address():
@@ -423,7 +947,7 @@ def test_employee_edits_name_email_and_address():
     assert restored.status_code == 200, restored.text
     kept = client.patch(
         "/auth/profile",
-        json={"name": "Edited Name", "email": "edit.me@gmail.com", "location": "Quezon City"},
+        json={"name": "Edited Name", "email": "edit.me@gmail.com", "location": "Quezon City", "phone": "09170000000"},
         headers=headers,
     )
     assert kept.status_code == 200, kept.text
@@ -437,7 +961,7 @@ def test_employee_edits_name_email_and_address():
     assert row["location"] == "Quezon City"
     other = client.patch(
         "/auth/profile",
-        json={"name": "Edited Name", "email": "not-gmail@yahoo.com", "location": "Quezon City"},
+        json={"name": "Edited Name", "email": "not-gmail@yahoo.com", "location": "Quezon City", "phone": "09170000000"},
         headers=headers,
     )
     assert other.status_code == 422
@@ -457,18 +981,130 @@ def test_employee_edits_name_email_and_address():
     assert used.status_code == 201, used.text
     taken = client.patch(
         "/auth/profile",
-        json={"name": "Edited Name", "email": "already.used@gmail.com", "location": "Quezon City"},
+        json={"name": "Edited Name", "email": "already.used@gmail.com", "location": "Quezon City", "phone": "09170000000"},
         headers=headers,
     )
     assert taken.status_code == 409
     changed = client.patch(
         "/auth/profile",
-        json={"name": "Edited Name", "email": "edited.me@gmail.com", "location": "Quezon City"},
+        json={"name": "Edited Name", "email": "edited.me@gmail.com", "location": "Quezon City", "phone": "09170000000"},
         headers=headers,
     )
     assert changed.status_code == 200, changed.text
     assert client.post("/auth/login", json={"email": "edit.me@gmail.com", "password": "demo1234"}).status_code == 401
     assert client.post("/auth/login", json={"email": "edited.me@gmail.com", "password": "demo1234"}).status_code == 200
+
+
+def test_job_change_email_lists_from_and_to():
+    from app.services.mail import job_change_html
+
+    html = job_change_html(
+        name="Andrea Cruz",
+        company_name="FSudoLab",
+        old_position="Backend Developer",
+        old_fee="₱800.00",
+        new_position="Frontend Developer",
+        new_fee="₱1,200.00",
+    )
+    assert "Andrea Cruz" in html
+    assert "Old employment" in html
+    assert "Current employment" in html
+    assert "Backend Developer" in html
+    assert "Frontend Developer" in html
+    assert "₱800.00" in html
+    assert "₱1,200.00" in html
+    assert "→" not in html
+
+
+def test_updating_job_emails_the_employee():
+    from unittest.mock import patch
+
+    admin = login("admin@fsudopay.demo")
+    with patch("app.routers.employees.mail.send_job_change", return_value=True) as send:
+        changed = client.patch(
+            "/employees/e-1",
+            json={"position": "Backend Developer", "per_day_fee": 800},
+            headers=admin,
+        )
+    assert changed.status_code == 200, changed.text
+    send.assert_called_once()
+    sent = send.call_args.kwargs
+    assert sent["email"] == "employee@fsudopay.demo"
+    assert sent["old_position"] == "Frontend Developer"
+    assert sent["new_position"] == "Backend Developer"
+    assert sent["old_fee"] == "₱1,200.00"
+    assert sent["new_fee"] == "₱800.00"
+    notes = client.get("/notifications", headers=admin).json()
+    assert notes[0]["title"] == "Employee updated"
+    assert "Backend Developer" in notes[0]["message"]
+    client.patch("/employees/e-1", json={"position": "Frontend Developer", "per_day_fee": 1200}, headers=admin)
+    with patch("app.routers.employees.mail.send_job_change", return_value=True) as send_week:
+        week = client.patch("/employees/e-1", json={"work_days": [0, 1, 2, 3, 4]}, headers=admin)
+    assert week.status_code == 200, week.text
+    send_week.assert_not_called()
+
+
+def test_updating_daily_rate_notifies_hr():
+    admin = login("admin@fsudopay.demo")
+    changed = client.patch("/employees/e-1", json={"per_day_fee": 1250}, headers=admin)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["per_day_fee"] == 1250
+    notes = client.get("/notifications", headers=admin).json()
+    assert notes[0]["title"] == "Employee updated"
+    assert "1,250.00" in notes[0]["message"]
+    client.patch("/employees/e-1", json={"per_day_fee": 1200}, headers=admin)
+
+
+def test_past_payroll_keeps_the_old_daily_rate():
+    emp = store.get_employee("e-1")
+    monday = date(2026, 1, 5)
+    punch = {
+        "time_in": "2026-01-05T08:00:00+08:00",
+        "time_out": "2026-01-05T17:00:00+08:00",
+        "breaks": [],
+        "per_day_fee": 1200,
+    }
+    cheaper = {**emp, "per_day_fee": 800}
+    row = payroll.compute_month(
+        cheaper,
+        "2026-01",
+        {
+            "days": {emp["id"]: [monday]},
+            "holidays": set(),
+            "hourly": 200.0,
+            "holiday_rate": 2.0,
+            "paid": {},
+            "punches": {emp["id"]: {monday: punch}},
+        },
+    )
+    assert row["regular_pay"] == 1200
+    assert row["per_day_fee"] == 800
+
+
+def test_hr_can_override_month_total():
+    admin = login("admin@fsudopay.demo")
+    month = payroll.default_month()
+    before = client.get(f"/payroll/e-1?month={month}", headers=admin)
+    assert before.status_code == 200, before.text
+    original = before.json()["total_salary"]
+    changed = client.patch(f"/payroll/e-1/{month}/total", json={"total_salary": 12345.67}, headers=admin)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["total_salary"] == 12345.67
+    after = client.get(f"/payroll/e-1?month={month}", headers=admin)
+    assert after.status_code == 200, after.text
+    assert after.json()["total_salary"] == 12345.67
+    notes = client.get("/notifications", headers=admin)
+    assert notes.status_code == 200, notes.text
+    newest = notes.json()[0]
+    assert newest["title"] == "Salary updated"
+    assert "12,345.67" in newest["message"] or "12345.67" in newest["message"]
+    if original > 0:
+        restore = client.patch(f"/payroll/e-1/{month}/total", json={"total_salary": original}, headers=admin)
+        assert restore.status_code == 200, restore.text
+    else:
+        with store._lock:
+            store._state.get("salary_overrides", {}).pop(("e-1", month), None)
+            store._save()
 
 
 def test_validation():
@@ -553,6 +1189,44 @@ def test_employee_request_is_saved_for_hr():
     assert all(row["id"] != overtime.json()["id"] for row in remaining)
 
 
+def test_approved_leave_sets_on_leave_status_for_those_days():
+    admin = login("admin@fsudopay.demo")
+    hired = client.post(
+        "/employees",
+        json={
+            "name": "Leave Status",
+            "position": "QA Engineer",
+            "per_day_fee": 900,
+            "email": "leave.status@gmail.com",
+            "password": "demo1234",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert hired.status_code == 201, hired.text
+    employee_id = hired.json()["id"]
+    employee = login("leave.status@gmail.com")
+    today = date.today().isoformat()
+    created = client.post(
+        "/me/requests",
+        json={"type": "leave", "start_date": today, "end_date": today, "reason": "Clinic"},
+        headers=employee,
+    )
+    assert created.status_code == 201, created.text
+    active = client.get("/employees", headers=admin).json()
+    person = next(row for row in active if row["id"] == employee_id)
+    assert person["status"] == "active"
+    on_leave = client.get("/employees?status=on_leave", headers=admin).json()
+    assert all(row["id"] != employee_id for row in on_leave)
+    approved = client.patch(f"/requests/{created.json()['id']}", json={"status": "approved"}, headers=admin)
+    assert approved.status_code == 200, approved.text
+    active = client.get("/employees", headers=admin).json()
+    assert all(row["id"] != employee_id for row in active)
+    on_leave = client.get("/employees?status=on_leave", headers=admin).json()
+    person = next(row for row in on_leave if row["id"] == employee_id)
+    assert person["status"] == "on_leave"
+
+
 def test_hr_overtime_reaches_the_employee():
     employee = login("employee@fsudopay.demo")
     admin = login("admin@fsudopay.demo")
@@ -629,3 +1303,81 @@ def test_hr_overtime_reaches_the_employee():
     listed_again = client.get("/overtime-requests", headers=admin).json()
     assert any(row["id"] == mine_id and row["status"] == "accepted" for row in listed_again)
     assert any(row["id"] == second_id and row["status"] == "rejected" for row in listed_again)
+
+
+def test_forgot_password_is_generic_whether_or_not_the_email_exists():
+    missing = client.post("/auth/forgot-password", json={"email": "nobody-random@gmail.com"})
+    existing = client.post("/auth/forgot-password", json={"email": "employee@fsudopay.demo"})
+    assert missing.status_code == 200, missing.text
+    assert existing.status_code == 200, existing.text
+    assert missing.json()["message"] == existing.json()["message"]
+    assert "account exists" in missing.json()["message"].lower()
+
+
+def test_new_employee_forgot_password_still_must_complete_profile():
+    from unittest.mock import patch
+
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Forgot First",
+            "position": "QA Engineer",
+            "per_day_fee": 800,
+            "email": "forgot.first@gmail.com",
+            "password": "temp-pass",
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    issued: dict[str, str] = {}
+    original = store.issue_password_otp
+
+    def capture(user_id: str) -> str:
+        issued["code"] = original(user_id)
+        return issued["code"]
+
+    with patch("app.store.issue_password_otp", side_effect=capture), patch(
+        "app.services.mail.send_otp", return_value=True
+    ):
+        assert client.post("/auth/forgot-password", json={"email": "forgot.first@gmail.com"}).status_code == 200
+    code = issued["code"]
+    assert client.post("/auth/forgot-password/verify", json={"email": "forgot.first@gmail.com", "code": code}).status_code == 200
+    reset = client.post(
+        "/auth/forgot-password/reset",
+        json={"email": "forgot.first@gmail.com", "code": code, "new_password": "AfterForgot1!"},
+    )
+    assert reset.status_code == 204, reset.text
+    signed = client.post("/auth/login", json={"email": "forgot.first@gmail.com", "password": "AfterForgot1!"})
+    assert signed.status_code == 200, signed.text
+    assert signed.json()["user"]["must_change_password"] is False
+    assert signed.json()["user"]["must_complete_profile"] is True
+
+
+def test_forgot_password_json_reset_replaces_the_old_password():
+    from unittest.mock import patch
+
+    email = "employee@fsudopay.demo"
+    issued: dict[str, str] = {}
+    original = store.issue_password_otp
+
+    def capture(user_id: str) -> str:
+        issued["code"] = original(user_id)
+        return issued["code"]
+
+    with patch("app.store.issue_password_otp", side_effect=capture), patch(
+        "app.services.mail.send_otp", return_value=True
+    ):
+        sent = client.post("/auth/forgot-password", json={"email": email})
+    assert sent.status_code == 200, sent.text
+    code = issued["code"]
+    verify = client.post("/auth/forgot-password/verify", json={"email": email, "code": code})
+    assert verify.status_code == 200, verify.text
+    reset = client.post(
+        "/auth/forgot-password/reset",
+        json={"email": email, "code": code, "new_password": "Newpass1!"},
+    )
+    assert reset.status_code == 204, reset.text
+    assert client.post("/auth/login", json={"email": email, "password": "demo1234"}).status_code == 401
+    assert client.post("/auth/login", json={"email": email, "password": "Newpass1!"}).status_code == 200
+    store.set_password(store.find_user_by_email(email), "demo1234")

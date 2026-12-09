@@ -63,7 +63,7 @@ export function LoadingState({
   layout = "page",
 }: {
   label?: string;
-  layout?: "page" | "table" | "list" | "block";
+  layout?: "page" | "table" | "list" | "block" | "stats-table";
 }) {
   if (layout === "block") {
     return (
@@ -83,6 +83,37 @@ export function LoadingState({
           <SkeletonRows lines={6} withAvatar />
         </div>
       </Card>
+    );
+  }
+  if (layout === "stats-table") {
+    return (
+      <div className="space-y-6" role="status" aria-label={label}>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-2xl bg-linear-to-br from-navy to-violet p-5">
+            <Shimmer accent className="h-3 w-20" />
+            <Shimmer accent className="mt-3 h-7 w-28" />
+            <Shimmer accent className="mt-2 h-3 w-24" />
+          </div>
+          {Array.from({ length: 3 }, (_, index) => (
+            <div key={index} className="rounded-2xl border border-line bg-white p-5">
+              <Shimmer className="h-3 w-24" />
+              <Shimmer className="mt-3 h-7 w-20" />
+            </div>
+          ))}
+        </div>
+        <Card className="overflow-hidden p-0">
+          <div className="flex flex-col gap-3 px-6 pt-5 sm:flex-row sm:items-center sm:justify-between">
+            <Shimmer className="h-5 w-28" />
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <Shimmer className="h-10 w-full rounded-xl sm:w-56" />
+              <Shimmer className="h-10 w-full rounded-xl sm:w-52" />
+            </div>
+          </div>
+          <div className="mt-4 px-6 pb-6">
+            <SkeletonRows lines={7} />
+          </div>
+        </Card>
+      </div>
     );
   }
   if (layout === "table") {

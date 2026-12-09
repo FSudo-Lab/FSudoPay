@@ -2,7 +2,7 @@
 
 import { Briefcase, CalendarDays, ChevronDown, Clock, Eye, EyeOff, LogIn, LogOut, Mail, MapPin, Pencil, Phone, Search, Shield, Trash2, UserCheck, UserPlus, UserRound, Wallet, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, SuccessCheck } from "@/components/ui";
 import { api, ApiError, notifyNotificationsChanged, type Employee, type JobRole, type PayrollDetail, type PayrollSummary } from "@/lib/api";
@@ -15,6 +15,7 @@ const controlClass =
 const fieldClass = `mt-1.5 ${controlClass}`;
 
 const INACTIVE_REASONS = ["Resigned", "Terminated", "End of Contract", "Retired", "Deceased", "Other"];
+const PEEK_DELAY_MS = 400;
 
 const STATUS_BADGE = {
   active: { wrap: "bg-emerald-50 text-emerald-700", dot: "bg-emerald-500", label: "Active" },
@@ -103,6 +104,10 @@ export default function ManageEmployees() {
   const [roleDone, setRoleDone] = useState<{ title: string; action: "added" | "updated" | "removed" } | null>(null);
   const [pendingRemoveRole, setPendingRemoveRole] = useState<JobRole | null>(null);
   const [profileId, setProfileId] = useState<string | null>(null);
+  const [peek, setPeek] = useState<{ id: string; left: number; top: number } | null>(null);
+  const showPeekTimer = useRef<number | null>(null);
+  const hidePeekTimer = useRef<number | null>(null);
+  const mouseRef = useRef({ x: 0, y: 0 });
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -149,6 +154,82 @@ export default function ManageEmployees() {
       removed ||
       pendingRemove,
   );
+
+  useEffect(() => {
+    if (!overlayOpen) return;
+    clearPeekTimers();
+    setPeek(null);
+  }, [overlayOpen]);
+
+  useEffect(() => {
+    return () => clearPeekTimers();
+  }, []);
+
+  function clearPeekTimers() {
+    if (showPeekTimer.current) {
+      window.clearTimeout(showPeekTimer.current);
+      showPeekTimer.current = null;
+    }
+    if (hidePeekTimer.current) {
+      window.clearTimeout(hidePeekTimer.current);
+      hidePeekTimer.current = null;
+    }
+  }
+
+  function placePeek(id: string) {
+    const width = 288;
+    const height = 280;
+    const pad = 12;
+    const gap = 14;
+    const { x, y } = mouseRef.current;
+    let left = x - width / 2;
+    let top = y - height - gap;
+    left = Math.min(Math.max(pad, left), window.innerWidth - width - pad);
+    if (top < pad) top = y + gap;
+    top = Math.min(Math.max(pad, top), window.innerHeight - height - pad);
+    setPeek({ id, left, top });
+  }
+
+  function trackMouse(event: MouseEvent<HTMLTableRowElement>) {
+    mouseRef.current = { x: event.clientX, y: event.clientY };
+  }
+
+  function schedulePeek(employee: Employee, event: MouseEvent<HTMLTableRowElement>) {
+    if (overlayOpen) return;
+    trackMouse(event);
+    if (hidePeekTimer.current) {
+      window.clearTimeout(hidePeekTimer.current);
+      hidePeekTimer.current = null;
+    }
+    if (peek?.id === employee.id) {
+      placePeek(employee.id);
+      return;
+    }
+    if (showPeekTimer.current) window.clearTimeout(showPeekTimer.current);
+    showPeekTimer.current = window.setTimeout(() => {
+      placePeek(employee.id);
+      showPeekTimer.current = null;
+    }, PEEK_DELAY_MS);
+  }
+
+  function scheduleHidePeek() {
+    if (showPeekTimer.current) {
+      window.clearTimeout(showPeekTimer.current);
+      showPeekTimer.current = null;
+    }
+    if (hidePeekTimer.current) window.clearTimeout(hidePeekTimer.current);
+    hidePeekTimer.current = window.setTimeout(() => {
+      setPeek(null);
+      hidePeekTimer.current = null;
+    }, 180);
+  }
+
+  function keepPeek() {
+    if (hidePeekTimer.current) {
+      window.clearTimeout(hidePeekTimer.current);
+      hidePeekTimer.current = null;
+    }
+  }
 
   useEffect(() => {
     if (!overlayOpen) return;
@@ -238,6 +319,7 @@ export default function ManageEmployees() {
   }, [employees, query, jobFilter]);
 
   const profile = employees.find((employee) => employee.id === profileId) ?? null;
+  const peekEmployee = peek ? employees.find((employee) => employee.id === peek.id) ?? null : null;
 
   async function addEmployee(event: FormEvent) {
     event.preventDefault();
@@ -589,10 +671,19 @@ export default function ManageEmployees() {
                       key={employee.id}
                       className="cursor-pointer border-b border-line/70 last:border-0 hover:bg-violet/5"
                       tabIndex={0}
-                      onClick={() => setProfileId(employee.id)}
+                      onClick={() => {
+                        clearPeekTimers();
+                        setPeek(null);
+                        setProfileId(employee.id);
+                      }}
+                      onMouseEnter={(event) => schedulePeek(employee, event)}
+                      onMouseMove={trackMouse}
+                      onMouseLeave={scheduleHidePeek}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
+                          clearPeekTimers();
+                          setPeek(null);
                           setProfileId(employee.id);
                         }
                       }}
@@ -621,6 +712,27 @@ export default function ManageEmployees() {
         </Card>
         </>}
       </div>
+
+      {peekEmployee && peek && (
+        <div
+          className="pointer-events-none fixed z-40"
+          style={{ left: peek.left, top: peek.top }}
+        >
+          <div
+            className="pointer-events-auto w-72 overflow-hidden rounded-2xl border border-line bg-white shadow-xl"
+            onMouseEnter={keepPeek}
+            onMouseLeave={scheduleHidePeek}
+            onClick={(event) => {
+              event.stopPropagation();
+              clearPeekTimers();
+              setPeek(null);
+              setProfileId(peekEmployee.id);
+            }}
+          >
+            <EmployeePeek employee={peekEmployee} />
+          </div>
+        </div>
+      )}
 
       {profile && (
         <div
@@ -1650,7 +1762,7 @@ function ProfilePanel({
               )}
             </InfoCard>
             <InfoCard icon={<Shield className="size-4" />} title="Account information">
-              <FactRow label="Account role" value="Employee" />
+              <FactRow label="Account role" value={accountRoleLabel(employee)} />
               <FactRow
                 label="Account status"
                 value={badge.label}
@@ -1861,6 +1973,32 @@ function MonthFacts({ month, empty, rows }: { month: string; empty: string; rows
   );
 }
 
+function EmployeePeek({ employee }: { employee: Employee }) {
+  const status = employmentStatus(employee, Boolean(employee.deleted_at));
+  const badge = STATUS_BADGE[status];
+  const email = employee.email?.trim() || "No login yet";
+  return (
+    <>
+      <div className="h-14 bg-linear-to-r from-violet/25 via-lilac/40 to-white" />
+      <div className="px-4 pb-4">
+        <div className="-mt-8 flex justify-center">
+          <span className="inline-block rounded-full bg-white p-1 shadow-sm ring-1 ring-violet/15">
+            <Avatar name={employee.name} createdAt={employee.created_at} photo={employee.photo} medium />
+          </span>
+        </div>
+        <p className="mt-2 text-center text-base font-bold text-heading">{employee.name}</p>
+        <p className="text-center text-xs text-muted">{employee.id}</p>
+        <p className="mt-0.5 text-center text-sm text-muted">{employee.position}</p>
+        <p className={`mx-auto mt-2 flex w-fit items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${badge.wrap}`}>
+          <span className={`size-1.5 rounded-full ${badge.dot}`} aria-hidden />
+          {badge.label}
+        </p>
+        <p className="mt-3 truncate text-center text-sm font-medium text-heading">{email}</p>
+      </div>
+    </>
+  );
+}
+
 function formatJoined(iso: string) {
   const parsed = new Date(iso);
   if (!iso || Number.isNaN(parsed.getTime())) return "Not provided";
@@ -1902,6 +2040,11 @@ function InfoCard({
       <dl className="px-4 py-1">{children}</dl>
     </section>
   );
+}
+
+function accountRoleLabel(employee: Employee): string {
+  if (employee.role === "admin" || employee.position.trim().toLowerCase() === "human resources") return "Admin";
+  return "Employee";
 }
 
 function shown(value: string | undefined | null) {

@@ -1,8 +1,9 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AuthSplash } from "@/components/auth-splash";
+import { Button } from "@/components/ui";
 import { api, ApiError, tokenStore, userStore, type Role, type User } from "./api";
 import { clearProfilePhotos } from "./profile-photo";
 import { clearSessionRequests } from "./session-requests";
@@ -41,6 +42,42 @@ function rememberUser(next: User | null) {
 }
 
 const HOLD_ID = "auth-hold";
+const SESSION_NOTICE_KEY = "fsudopay.session-notice";
+const ROLE_CHECK_MS = 3000;
+
+type SessionNotice = "role" | "browser";
+
+export const ROLE_CHANGED_MESSAGE = "Your account role changed. Sign in again to continue.";
+export const BROWSER_SESSION_MESSAGE =
+  "This browser can only keep one FSudoPay account signed in. Sign in again to continue.";
+
+export function sessionNoticeMessage(kind: SessionNotice): string {
+  return kind === "browser" ? BROWSER_SESSION_MESSAGE : ROLE_CHANGED_MESSAGE;
+}
+
+export function consumeSessionNotice(): SessionNotice | null {
+  try {
+    const kind = sessionStorage.getItem(SESSION_NOTICE_KEY);
+    sessionStorage.removeItem(SESSION_NOTICE_KEY);
+    return kind === "role" || kind === "browser" ? kind : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberSessionNotice(kind: SessionNotice) {
+  try {
+    sessionStorage.setItem(SESSION_NOTICE_KEY, kind);
+  } catch {
+    /* session storage unavailable: the dialog still explains the sign-out */
+  }
+}
+
+function sessionNoticeFor(current: User, fresh: User): SessionNotice | null {
+  if (current.id !== fresh.id) return "browser";
+  if (current.role !== fresh.role) return "role";
+  return null;
+}
 
 function freezeCurrentView() {
   if (typeof document === "undefined") return;
@@ -72,6 +109,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [gate, setGate] = useState<string | null>(null);
   const [enterFromRight, setEnterFromRight] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState<SessionNotice | null>(null);
+  const roleLock = useRef(false);
+  const roleSignedOut = useRef(false);
+  const userRef = useRef<User | null>(null);
+  userRef.current = user;
 
   useEffect(() => {
     let active = true;
@@ -87,9 +129,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false);
     }
     api
-      .me()
+      .me(true)
       .then((u) => {
         if (!active) return;
+        const notice = cached ? sessionNoticeFor(cached, u) : null;
+        if (notice) {
+          if (!roleLock.current) {
+            roleLock.current = true;
+            setSessionNotice(notice);
+          }
+          return;
+        }
         rememberUser(u);
         setUser(u);
       })
@@ -124,9 +174,48 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [enterFromRight, pathname]);
 
+  useEffect(() => {
+    if (loading || !user || sessionNotice) return;
+    let stop = false;
+
+    async function checkRole() {
+      if (stop || roleLock.current || !tokenStore.get()) return;
+      const current = userRef.current;
+      if (!current) return;
+      try {
+        const fresh = await api.me(true);
+        if (stop || roleLock.current || !userRef.current) return;
+        const notice = sessionNoticeFor(userRef.current, fresh);
+        if (!notice) return;
+        roleLock.current = true;
+        setSessionNotice(notice);
+      } catch {
+        /* a slow check waits for the next pass; sign-out stays on a real role change */
+      }
+    }
+
+    const timer = window.setInterval(() => void checkRole(), ROLE_CHECK_MS);
+    function onFocus() {
+      void checkRole();
+    }
+    function onVisible() {
+      if (document.visibilityState === "visible") void checkRole();
+    }
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [loading, user, sessionNotice]);
+
   const signIn = useCallback(async (email: string, password: string) => {
     try {
       const res = await api.login(email, password);
+      roleLock.current = false;
+      roleSignedOut.current = false;
       tokenStore.set(res.token);
       rememberUser(res.user);
       freezeCurrentView();
@@ -154,6 +243,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setLoading(false);
     if (pathname !== "/login") router.replace("/login");
   }, [pathname, router]);
+
+  useEffect(() => {
+    if (!sessionNotice || roleSignedOut.current) return;
+    roleSignedOut.current = true;
+    rememberSessionNotice(sessionNotice);
+    signOut();
+  }, [sessionNotice, signOut]);
 
   const updateUser = useCallback((next: User) => {
     rememberUser(next);
@@ -184,6 +280,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         {children}
       </div>
       {gate ? <AuthSplash label={gate} /> : loading && !user ? <AuthSplash label="Loading" /> : null}
+      {sessionNotice ? (
+        <div className="fixed inset-0 z-[110] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm">
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="session-notice-title"
+            aria-describedby="session-notice-body"
+            className="w-full max-w-sm rounded-3xl border border-line bg-white px-8 py-10 text-center shadow-xl"
+          >
+            <h2 id="session-notice-title" className="text-lg font-semibold text-heading">
+              {sessionNotice === "browser" ? "One account on this browser" : "Sign in again"}
+            </h2>
+            <p id="session-notice-body" className="mt-2 text-sm text-muted">
+              {sessionNoticeMessage(sessionNotice)}
+            </p>
+            <Button
+              className="mt-6"
+              onClick={() => {
+                const kind = sessionNotice;
+                setSessionNotice(null);
+                if (roleSignedOut.current) return;
+                roleSignedOut.current = true;
+                rememberSessionNotice(kind);
+                signOut();
+              }}
+            >
+              Sign in again
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </AuthContext.Provider>
   );
 }

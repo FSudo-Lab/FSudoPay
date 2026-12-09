@@ -7,7 +7,7 @@ import { FullPageLoading } from "@/components/app-shell";
 import { Logo } from "@/components/logo";
 import { Button, ErrorNote } from "@/components/ui";
 import { errorMessage } from "@/lib/errors";
-import { goHome, useAuth } from "@/lib/auth";
+import { consumeSessionNotice, goHome, sessionNoticeMessage, useAuth } from "@/lib/auth";
 import { Field, inputClass, PasswordToggle } from "./fields";
 import styles from "./login.module.css";
 import { ForgotPasswordModal } from "./forgot-modal";
@@ -58,7 +58,13 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [shaking, setShaking] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const kind = consumeSessionNotice();
+    setSessionNotice(kind ? sessionNoticeMessage(kind) : null);
+  }, []);
 
   useEffect(() => {
     router.prefetch("/dashboard");
@@ -160,6 +166,11 @@ export default function LoginPage() {
                 <p className="mt-2 text-balance text-sm text-muted">
                   The demo account is already filled in. Just press Sign in.
                 </p>
+                {sessionNotice && (
+                  <p role="status" className="mt-4 rounded-xl border border-violet/20 bg-violet/5 px-4 py-3 text-sm text-heading">
+                    {sessionNotice}
+                  </p>
+                )}
 
                 <form onSubmit={onSubmit} className="mt-8 space-y-5" noValidate>
                   <Field id="email" label="Email" icon={Mail} error={fieldErrors.email}>

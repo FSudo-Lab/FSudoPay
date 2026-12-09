@@ -149,7 +149,7 @@ export default function AdminPayroll() {
         </div>
       )}
 
-      {loading ? <LoadingState label="Loading payroll" /> : error && !summary ? (
+      {loading ? <LoadingState layout="stats-table" label="Loading payroll" /> : error && !summary ? (
         <Card>
           <LoadError message={error} onRetry={() => setReloadKey((n) => n + 1)} />
         </Card>

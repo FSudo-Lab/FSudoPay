@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from "react";
 
 export type PageArt =
   | "profile"
@@ -158,8 +158,8 @@ export function LoadingState({
   );
 }
 
-export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <div className={`rounded-2xl border border-line bg-white p-6 shadow-sm ${className}`}>{children}</div>;
+export function Card({ children, className = "", ...props }: HTMLAttributes<HTMLDivElement>) {
+  return <div {...props} className={`rounded-2xl border border-line bg-white p-6 shadow-sm ${className}`}>{children}</div>;
 }
 
 export function StatCard({
@@ -392,6 +392,17 @@ export function ErrorNote({ message }: { message: string }) {
     <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
       {message}
     </p>
+  );
+}
+
+export function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="px-6 py-10 text-center">
+      <p className="text-sm text-heading">{message}</p>
+      <Button type="button" variant="outline" className="mt-4" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
   );
 }
 

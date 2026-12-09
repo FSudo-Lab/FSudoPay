@@ -5,8 +5,9 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "re
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { OnboardingCoach } from "@/components/onboarding-coach";
 import { ChangePassword, PhotoAvatar } from "@/components/profile-account";
-import { Button, Card, ErrorNote, LoadingState, PageBanner, StatCard } from "@/components/ui";
-import { api, ApiError, type PayrollDetail } from "@/lib/api";
+import { Button, Card, LoadError, LoadingState, PageBanner, StatCard } from "@/components/ui";
+import { api, type PayrollDetail } from "@/lib/api";
+import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useAuth, needsOnboarding, useRequireRole } from "@/lib/auth";
 import { formatPeso } from "@/lib/format";
 
@@ -52,6 +53,7 @@ export default function ProfilePage() {
   const [yearData, setYearData] = useState<PayrollDetail[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -68,14 +70,19 @@ export default function ProfilePage() {
       .then((months) => {
         const year = new Date().getFullYear();
         const ym = months.filter((m) => m.startsWith(`${year}-`));
-        if (ym.length === 0) { setLoading(false); return; }
+        if (ym.length === 0) {
+          setError(null);
+          setLoading(false);
+          return;
+        }
         return Promise.all(ym.map((m) => api.mySalary(m))).then((rows) => {
           setYearData(rows);
+          setError(null);
           setLoading(false);
         });
       })
-      .catch((e: ApiError) => { setError(e.message); setLoading(false); });
-  }, [ready]);
+      .catch((e: unknown) => { setError(loadErrorMessage(e, "your profile")); setLoading(false); });
+  }, [ready, reloadKey]);
 
   const records = useMemo(() => {
     const start = joinedMonth(user?.joined_at);
@@ -133,7 +140,7 @@ export default function ProfilePage() {
       );
       setEditing(false);
     } catch (e) {
-      setFormError(e instanceof ApiError ? e.message : "Could not save the profile.");
+      setFormError(errorMessage(e, "Could not save the profile."));
     } finally {
       setSaving(false);
     }
@@ -146,9 +153,9 @@ export default function ProfilePage() {
       <PageBanner art="profile" title="My Profile" subtitle="Manage your personal information and account settings." />
 
       {error && (
-        <div className="mb-6">
-          <ErrorNote message={error} />
-        </div>
+        <Card className="mb-6">
+          <LoadError message={error} onRetry={() => setReloadKey((n) => n + 1)} />
+        </Card>
       )}
 
       <div className="grid gap-6 lg:grid-cols-[280px_1fr]">

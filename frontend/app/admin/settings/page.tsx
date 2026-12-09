@@ -1,26 +1,33 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
-import { api, ApiError } from "@/lib/api";
+import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner } from "@/components/ui";
+import { api } from "@/lib/api";
+import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 
 export default function SettingsPage() {
   const { ready, user } = useRequireRole("admin");
   const [companyName, setCompanyName] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!ready) return;
+    setLoading(true);
     api
       .settings()
-      .then((settings) => setCompanyName(settings.company_name))
-      .catch((e: ApiError) => setError(e.message))
+      .then((settings) => {
+        setCompanyName(settings.company_name);
+        setLoadError(null);
+      })
+      .catch((e: unknown) => setLoadError(loadErrorMessage(e, "settings")))
       .finally(() => setLoading(false));
-  }, [ready]);
+  }, [ready, reloadKey]);
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -38,7 +45,7 @@ export default function SettingsPage() {
       setNotice("Settings saved.");
     } catch (e) {
       setNotice(null);
-      setError(e instanceof ApiError ? e.message : "Could not save settings.");
+      setError(errorMessage(e, "Could not save settings."));
     } finally {
       setSaving(false);
     }
@@ -47,7 +54,11 @@ export default function SettingsPage() {
   return (
     <>
       <PageBanner art="settings" title="Settings" subtitle="Company name, overtime pay, and holidays." />
-      {loading ? <LoadingState layout="list" label="Loading settings" /> : <div className="space-y-6">
+      {loading ? <LoadingState layout="list" label="Loading settings" /> : loadError ? (
+        <Card>
+          <LoadError message={loadError} onRetry={() => setReloadKey((n) => n + 1)} />
+        </Card>
+      ) : <div className="space-y-6">
         {error && <ErrorNote message={error} />}
         {notice && (
           <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">

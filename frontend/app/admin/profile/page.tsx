@@ -4,7 +4,8 @@ import { Building2, Mail, MapPin, Shield, User } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ChangePassword, PhotoAvatar } from "@/components/profile-account";
 import { Button, Card, LoadingState, PageBanner } from "@/components/ui";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import { useAuth, useRequireRole } from "@/lib/auth";
 
 function InfoRow({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
@@ -70,7 +71,7 @@ export default function ProfilePage() {
       );
       setEditing(false);
     } catch (e) {
-      setFormError(e instanceof ApiError ? e.message : "Could not save the profile.");
+      setFormError(errorMessage(e, "Could not save the profile."));
     } finally {
       setSaving(false);
     }

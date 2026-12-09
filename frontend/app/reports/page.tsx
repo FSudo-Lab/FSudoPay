@@ -4,8 +4,9 @@ import { Download } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
-import { Button, Card, ErrorNote, LoadingState, PageBanner, StatCard, StatusBadge } from "@/components/ui";
-import { api, ApiError, type PayrollDetail } from "@/lib/api";
+import { Button, Card, LoadError, LoadingState, PageBanner, StatCard, StatusBadge } from "@/components/ui";
+import { api, type PayrollDetail } from "@/lib/api";
+import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatMonthName, formatPeso } from "@/lib/format";
 
@@ -245,6 +246,7 @@ export default function ReportsPage() {
   const [fromMonth, setFromMonth] = useState<string>("");
   const [toMonth, setToMonth] = useState<string>("");
   const [breakdownMonth, setBreakdownMonth] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!ready) return;
@@ -265,15 +267,15 @@ export default function ReportsPage() {
         }
         setLoading(false);
       })
-      .catch((e: ApiError) => {
+      .catch((e: unknown) => {
         if (cancelled) return;
-        setError(e.message);
+        setError(loadErrorMessage(e, "reports"));
         setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [ready]);
+  }, [ready, reloadKey]);
 
   // month options for selects — oldest-first for natural from→to ordering
   const monthOptions = useMemo(() => [...months].reverse(), [months]);
@@ -473,9 +475,9 @@ export default function ReportsPage() {
         </PageBanner>
 
         {error && (
-          <div className="mb-6">
-            <ErrorNote message={error} />
-          </div>
+          <Card className="mb-6">
+            <LoadError message={error} onRetry={() => setReloadKey((n) => n + 1)} />
+          </Card>
         )}
 
         {/* Date range filter */}

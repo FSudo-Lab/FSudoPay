@@ -3,8 +3,9 @@
 import { ChevronDown, Loader2, Paperclip, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, ErrorNote, PageBanner } from "@/components/ui";
-import { api, ApiError, notifyNotificationsChanged, type EmployeeRequestRecord, type HrOvertimeRecord, type RequestHours } from "@/lib/api";
+import { Button, Card, ErrorNote, LoadError, PageBanner } from "@/components/ui";
+import { api, notifyNotificationsChanged, type EmployeeRequestRecord, type HrOvertimeRecord, type RequestHours } from "@/lib/api";
+import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 import { formatDateTime, formatTimeOfDay } from "@/lib/format";
 
@@ -107,6 +108,8 @@ export default function RequestsPage() {
   const { ready } = useRequireRole("employee");
   const [tab, setTab] = useState<"mine" | "from-hr">("mine");
   const [requests, setRequests] = useState<EmployeeRequest[]>([]);
+  const [requestsError, setRequestsError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [selectedMine, setSelectedMine] = useState<EmployeeRequest | null>(null);
   const [hrRequests, setHrRequests] = useState<HrOvertimeRecord[]>([]);
   const [hrError, setHrError] = useState<string | null>(null);
@@ -143,21 +146,27 @@ export default function RequestsPage() {
     if (!ready) return;
     api
       .myRequests()
-      .then((rows) => setRequests(rows.map(fromRecord)))
+      .then((rows) => {
+        setRequests(rows.map(fromRecord));
+        setRequestsError(null);
+      })
       .catch((error: unknown) => {
-        setFormError(error instanceof ApiError ? error.message : "Could not load your requests.");
+        setRequestsError(loadErrorMessage(error, "your requests"));
       });
-  }, [ready]);
+  }, [ready, reloadKey]);
 
   useEffect(() => {
     if (!ready) return;
     api
       .myHrOvertime()
-      .then((rows) => setHrRequests(rows))
+      .then((rows) => {
+        setHrRequests(rows);
+        setHrError(null);
+      })
       .catch((error: unknown) => {
-        setHrError(error instanceof ApiError ? error.message : "Could not load HR requests.");
+        setHrError(loadErrorMessage(error, "HR requests"));
       });
-  }, [ready]);
+  }, [ready, reloadKey]);
 
   function openHrDetails(row: HrOvertimeRecord) {
     setSelectedHr(row);
@@ -203,7 +212,7 @@ export default function RequestsPage() {
       const wait = 700 - (Date.now() - started);
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       setSavingHr(null);
-      setHrDecisionError(error instanceof ApiError ? error.message : "Could not update the request.");
+      setHrDecisionError(errorMessage(error, "Could not update the request."));
     }
   }
 
@@ -277,7 +286,7 @@ export default function RequestsPage() {
     } catch (error) {
       const wait = 700 - (Date.now() - started);
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-      setFormError(error instanceof ApiError ? error.message : "Could not save the request.");
+      setFormError(errorMessage(error, "Could not save the request."));
       setSaving(false);
     }
   }
@@ -289,7 +298,7 @@ export default function RequestsPage() {
       setRequests((current) => current.filter((row) => row.id !== id));
       setSelectedMine(null);
     } catch (error) {
-      setFormError(error instanceof ApiError ? error.message : "Could not cancel the request.");
+      setFormError(errorMessage(error, "Could not cancel the request."));
     }
   }
 
@@ -461,7 +470,9 @@ export default function RequestsPage() {
             <h2 className="px-6 pt-6 text-xl font-semibold text-heading">
               My Requests <span className="ml-1 text-base font-normal text-muted">({requests.length})</span>
             </h2>
-            {requests.length === 0 ? (
+            {requestsError ? (
+              <LoadError message={requestsError} onRetry={() => setReloadKey((n) => n + 1)} />
+            ) : requests.length === 0 ? (
               <p className="px-6 py-6 text-sm text-muted">No requests submitted yet.</p>
             ) : (
               <div className="mt-4 overflow-x-auto">
@@ -506,9 +517,7 @@ export default function RequestsPage() {
         <Card className="overflow-hidden p-0">
           <h2 className="px-6 pt-6 text-xl font-semibold text-heading">Requests from HR</h2>
           {hrError && (
-            <div className="px-6 pt-4">
-              <ErrorNote message={hrError} />
-            </div>
+            <LoadError message={hrError} onRetry={() => setReloadKey((n) => n + 1)} />
           )}
           {hrRequests.length === 0 && !hrError ? (
             <p className="px-6 py-6 text-sm text-muted">No overtime requests from HR yet.</p>

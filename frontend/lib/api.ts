@@ -203,17 +203,6 @@ export class ApiError extends Error {
   }
 }
 
-const SLOW_NETWORK = "The internet connection is slow. Please try again.";
-
-function isSlowNetwork(status: number, message: string, cause?: unknown) {
-  if (status === 0 || status === 408 || status === 502 || status === 503 || status === 504) return true;
-  if (status === 500 && /internal server error/i.test(message)) return true;
-  if (/timeout|timed out|failed to fetch|network|10060|econnreset|slow/i.test(message)) return true;
-  if (cause instanceof DOMException && (cause.name === "TimeoutError" || cause.name === "AbortError")) return true;
-  if (cause instanceof TypeError) return true;
-  return false;
-}
-
 const TOKEN_KEY = "fsudopay.token";
 const USER_KEY = "fsudopay.user";
 
@@ -292,22 +281,16 @@ async function send<T>(path: string, init: RequestInit = {}): Promise<T> {
       },
     });
   } catch {
-    throw new ApiError(0, SLOW_NETWORK);
+    throw new ApiError(0, "network");
   }
   if (!res.ok) {
-    let message = res.statusText;
+    let message = "";
     try {
       const data = await res.json();
       if (typeof data.detail === "string") message = data.detail;
       else if (Array.isArray(data.detail)) message = "Please check the values you entered.";
     } catch {
       /* non-JSON error body */
-    }
-    if (res.status === 401 && /token/i.test(message)) {
-      message = "Your session expired. Sign in again, then try again.";
-    }
-    if (isSlowNetwork(res.status, message)) {
-      message = SLOW_NETWORK;
     }
     throw new ApiError(res.status, message);
   }

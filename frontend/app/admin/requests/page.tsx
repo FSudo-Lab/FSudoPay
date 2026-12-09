@@ -2,8 +2,9 @@
 
 import { ChevronDown, Clock, Loader2, Search, Send, X } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
-import { api, ApiError, notifyNotificationsChanged, type Employee, type EmployeeRequestRecord, type HrOvertimeRecord } from "@/lib/api";
+import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner } from "@/components/ui";
+import { api, notifyNotificationsChanged, type Employee, type EmployeeRequestRecord, type HrOvertimeRecord } from "@/lib/api";
+import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 import { formatDateTime, formatTimeOfDay } from "@/lib/format";
 
@@ -33,6 +34,9 @@ export default function EmployeeRequests() {
   const [sentJob, setSentJob] = useState("all");
   const [sentStatus, setSentStatus] = useState("all");
   const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState<string | null>(null);
+  const [sentError, setSentError] = useState<string | null>(null);
+  const [listTick, setListTick] = useState(0);
   const [loading, setLoading] = useState(true);
   const [otOpen, setOtOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -51,22 +55,33 @@ export default function EmployeeRequests() {
 
   useEffect(() => {
     if (!ready) return;
+    let active = true;
+    setSentError(null);
     Promise.all([
       api.requests(),
       api.employees(),
-      api.hrOvertime().catch((e: ApiError) => {
-        setError(e.message);
+      api.hrOvertime().catch((e: unknown) => {
+        if (active) setSentError(loadErrorMessage(e, "overtime requests"));
         return [] as HrOvertimeRecord[];
       }),
     ])
       .then(([rows, people, overtime]) => {
+        if (!active) return;
         setRequests(rows);
         setEmployees(people);
         setSent(overtime);
+        setLoadFailed(null);
       })
-      .catch((e: ApiError) => setError(e.message))
-      .finally(() => setLoading(false));
-  }, [ready]);
+      .catch((e: unknown) => {
+        if (active) setLoadFailed(loadErrorMessage(e, "requests"));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [ready, listTick]);
 
   const jobs = useMemo(
     () => [...new Set(employees.map((employee) => employee.position))].sort((a, b) => a.localeCompare(b)),
@@ -147,7 +162,7 @@ export default function EmployeeRequests() {
       const wait = 700 - (Date.now() - started);
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       setSavingDecision(null);
-      setError(e instanceof ApiError ? e.message : "Could not update the request.");
+      setError(errorMessage(e, "Could not update the request."));
     }
   }
 
@@ -215,7 +230,7 @@ export default function EmployeeRequests() {
       const wait = 700 - (Date.now() - started);
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       setOtSending(false);
-      setOtPickError(e instanceof ApiError ? e.message : "Could not send the request.");
+      setOtPickError(errorMessage(e, "Could not send the request."));
     }
   }
 
@@ -258,7 +273,11 @@ export default function EmployeeRequests() {
       </div>
       <div className="space-y-6">
         {error && !selected && <ErrorNote message={error} />}
-        {loading ? <LoadingState layout="table" label="Loading requests" /> : <>
+        {loading ? <LoadingState layout="table" label="Loading requests" /> : loadFailed ? (
+          <Card>
+            <LoadError message={loadFailed} onRetry={() => setListTick((n) => n + 1)} />
+          </Card>
+        ) : <>
         {tab === "mine" && (
           <div className="space-y-6">
             <div className="flex flex-wrap items-center gap-3">
@@ -315,7 +334,9 @@ export default function EmployeeRequests() {
               <h2 className="px-6 pt-6 text-xl font-semibold text-heading">
                 My requests <span className="ml-1 text-base font-normal text-muted">({sent.length})</span>
               </h2>
-              {visibleSent.length === 0 ? (
+              {sentError ? (
+                <LoadError message={sentError} onRetry={() => setListTick((n) => n + 1)} />
+              ) : visibleSent.length === 0 ? (
                 <p className="px-6 py-6 text-sm text-muted">
                   {sent.length === 0 ? "No overtime requests sent yet." : "No requests match this search."}
                 </p>
@@ -516,7 +537,9 @@ export default function EmployeeRequests() {
                 <span>Position</span>
               </div>
               <div className="max-h-52 overflow-y-auto">
-                {overtimeChoices.length === 0 ? (
+                {loadFailed ? (
+                  <LoadError message={loadFailed} onRetry={() => setListTick((n) => n + 1)} />
+                ) : overtimeChoices.length === 0 ? (
                   <p className="px-4 py-6 text-sm text-muted">No employees match this search.</p>
                 ) : (
                   overtimeChoices.map((employee) => (

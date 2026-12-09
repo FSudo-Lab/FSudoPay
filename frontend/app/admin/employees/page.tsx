@@ -4,8 +4,9 @@ import { Briefcase, CalendarDays, ChevronDown, Clock, Eye, EyeOff, LogIn, LogOut
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
-import { Button, Card, ErrorNote, LoadingState, PageBanner, SuccessCheck } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, SuccessCheck } from "@/components/ui";
 import { api, ApiError, notifyNotificationsChanged, type Employee, type JobRole, type PayrollDetail, type PayrollSummary } from "@/lib/api";
+import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useAuth, useRequireRole } from "@/lib/auth";
 import { formatClock, formatMonth, formatPeso, formatWorkWeek, WEEKDAY_LETTER, WEEKDAY_SHORT } from "@/lib/format";
 
@@ -57,6 +58,8 @@ export default function ManageEmployees() {
   const [query, setQuery] = useState("");
   const [jobFilter, setJobFilter] = useState("all");
   const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [listTick, setListTick] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -187,16 +190,25 @@ export default function ManageEmployees() {
   }, [jobRoles, employees]);
   useEffect(() => {
     if (!ready) return;
+    let active = true;
     setLoading(true);
     Promise.all([api.employees(listFilter), api.jobRoles().catch(() => [] as JobRole[])])
       .then(([people, roles]) => {
+        if (!active) return;
         setEmployees(people);
         setJobRoles(roles);
-        setError(null);
+        setListError(null);
       })
-      .catch((e: ApiError) => setError(e.message))
-      .finally(() => setLoading(false));
-  }, [ready, listFilter]);
+      .catch((e: unknown) => {
+        if (active) setListError(loadErrorMessage(e, "employees"));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [ready, listFilter, listTick]);
 
   useEffect(() => {
     if (!ready) return;
@@ -209,7 +221,7 @@ export default function ManageEmployees() {
       .then((summary) => {
         if (summary) setPayroll(summary);
       })
-      .catch((e: ApiError) => setError(e.message));
+      .catch((e: unknown) => setError(loadErrorMessage(e, "payroll")));
   }, [ready]);
 
   const listed = useMemo(() => {
@@ -295,9 +307,7 @@ export default function ManageEmployees() {
           ? "Sign in again, then add the employee."
           : taken
             ? pendingAdd.email
-            : e instanceof ApiError
-              ? e.message
-              : "Could not add employee.",
+            : errorMessage(e, "Could not add employee."),
         session,
       });
       setPendingAdd(null);
@@ -333,19 +343,11 @@ export default function ManageEmployees() {
       const unpaid = e instanceof ApiError && e.status === 409;
       const session = e instanceof ApiError && e.status === 401;
       if (unpaid) {
-        setRemoveError(
-          e instanceof ApiError
-            ? e.message
-            : "Pay this employee on the Payroll page first.",
-        );
+        setRemoveError(errorMessage(e, "Pay this employee on the Payroll page first."));
       } else {
         setAddFail({
           title: session ? "Your session expired" : "Could not set employee inactive",
-          detail: session
-            ? "Sign in again, then try again."
-            : e instanceof ApiError
-              ? e.message
-              : "Could not set employee inactive.",
+          detail: session ? "Sign in again, then try again." : errorMessage(e, "Could not set employee inactive."),
           session,
         });
         setPendingRemove(null);
@@ -371,11 +373,7 @@ export default function ManageEmployees() {
       const session = e instanceof ApiError && e.status === 401;
       setAddFail({
         title: session ? "Your session expired" : "Could not set employee as active",
-        detail: session
-          ? "Sign in again, then try again."
-          : e instanceof ApiError
-            ? e.message
-            : "Could not set employee as active.",
+          detail: session ? "Sign in again, then try again." : errorMessage(e, "Could not set employee as active."),
         session,
       });
       setPendingRestore(null);
@@ -409,7 +407,7 @@ export default function ManageEmployees() {
       setRoleFee("");
       setRoleDone({ title: created.title, action: "added" });
     } catch (e) {
-      setRoleError(e instanceof ApiError ? e.message : "Could not add that job.");
+      setRoleError(errorMessage(e, "Could not add that job."));
     } finally {
       setRoleBusy(false);
     }
@@ -464,7 +462,7 @@ export default function ManageEmployees() {
       setRoleDone({ title: updated.title, action: "updated" });
     } catch (e) {
       setPendingSaveRole(null);
-      setEditError(e instanceof ApiError ? e.message : "Could not update that job.");
+      setEditError(errorMessage(e, "Could not update that job."));
     } finally {
       setRoleBusy(false);
     }
@@ -484,7 +482,7 @@ export default function ManageEmployees() {
       setPendingRemoveRole(null);
       setRoleDone({ title: role.title, action: "removed" });
     } catch (e) {
-      setEditError(e instanceof ApiError ? e.message : "Could not remove that job.");
+      setEditError(errorMessage(e, "Could not remove that job."));
     } finally {
       setRoleBusy(false);
     }
@@ -565,7 +563,9 @@ export default function ManageEmployees() {
             </div>
           </div>
 
-          {listed.length === 0 ? (
+          {listError ? (
+            <LoadError message={listError} onRetry={() => setListTick((n) => n + 1)} />
+          ) : listed.length === 0 ? (
             <p className="px-6 py-6 text-sm text-muted">
               {listFilter === "inactive"
                 ? "No inactive employees."
@@ -1464,7 +1464,7 @@ function ProfilePanel({
       setEditing(false);
       setSaved("job");
     } catch (e) {
-      onError(e instanceof ApiError ? e.message : "Could not update employee.");
+      onError(errorMessage(e, "Could not update employee."));
     } finally {
       setSaving(false);
     }
@@ -1490,7 +1490,7 @@ function ProfilePanel({
         setAttendanceByMonth((current) => ({ ...current, [attendanceMonth]: row }));
       }
     } catch (e) {
-      onError(e instanceof ApiError ? e.message : "Could not update the work week.");
+      onError(errorMessage(e, "Could not update the work week."));
     } finally {
       setSavingDays(false);
     }

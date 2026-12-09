@@ -5,8 +5,9 @@ import { CalendarDays, Clock, CreditCard, Wallet } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
-import { Card, ErrorNote, LoadingState, PageBanner, StatCard, StatusBadge } from "@/components/ui";
-import { api, ApiError, type PayrollDetail } from "@/lib/api";
+import { Card, LoadError, LoadingState, PageBanner, StatCard, StatusBadge } from "@/components/ui";
+import { api, type PayrollDetail } from "@/lib/api";
+import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatPeso } from "@/lib/format";
 
@@ -28,6 +29,7 @@ export default function EmployeeDashboard() {
   const [data, setData] = useState<PayrollDetail | null>(null);
   const [allData, setAllData] = useState<PayrollDetail[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!ready) return;
@@ -37,8 +39,8 @@ export default function EmployeeDashboard() {
         setMonths(m);
         setMonth(m[0] ?? "");
       })
-      .catch((e: ApiError) => setError(e.message));
-  }, [ready]);
+      .catch((e: unknown) => setError(loadErrorMessage(e, "your dashboard")));
+  }, [ready, reloadKey]);
 
   useEffect(() => {
     if (!ready || !month) return;
@@ -47,11 +49,11 @@ export default function EmployeeDashboard() {
     api
       .mySalary(month)
       .then((d) => active && setData(d))
-      .catch((e: ApiError) => active && setError(e.message));
+      .catch((e: unknown) => active && setError(loadErrorMessage(e, "your salary")));
     return () => {
       active = false;
     };
-  }, [ready, month]);
+  }, [ready, month, reloadKey]);
 
   // Load all months chronologically for the bar chart.
   useEffect(() => {
@@ -80,11 +82,11 @@ export default function EmployeeDashboard() {
         </span>
       </div>
 
-      {error && (
-        <div className="mb-6">
-          <ErrorNote message={error} />
-        </div>
-      )}
+      {error && !data ? (
+        <Card className="mb-6">
+          <LoadError message={error} onRetry={() => setReloadKey((n) => n + 1)} />
+        </Card>
+      ) : null}
 
       {!data && !error && <LoadingState label="Loading dashboard" />}
 

@@ -3,8 +3,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
-import { Card, ErrorNote, LoadingState, PageBanner, StatCard, StatusBadge } from "@/components/ui";
-import { api, ApiError, type PayrollDetail } from "@/lib/api";
+import { Card, LoadError, LoadingState, PageBanner, StatCard, StatusBadge } from "@/components/ui";
+import { api, type PayrollDetail } from "@/lib/api";
+import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatPeso, formatWorkedHours } from "@/lib/format";
 
@@ -15,6 +16,7 @@ export default function SalaryDetails() {
   const [data, setData] = useState<PayrollDetail | null>(null);
   const [yearData, setYearData] = useState<PayrollDetail[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!ready) return;
@@ -24,8 +26,8 @@ export default function SalaryDetails() {
         setMonths(m);
         setMonth(m[0] ?? "");
       })
-      .catch((e: ApiError) => setError(e.message));
-  }, [ready]);
+      .catch((e: unknown) => setError(loadErrorMessage(e, "salary")));
+  }, [ready, reloadKey]);
 
   useEffect(() => {
     if (!ready || !month) return;
@@ -34,11 +36,11 @@ export default function SalaryDetails() {
     api
       .mySalary(month)
       .then((d) => active && setData(d))
-      .catch((e: ApiError) => active && setError(e.message));
+      .catch((e: unknown) => active && setError(loadErrorMessage(e, "salary")));
     return () => {
       active = false;
     };
-  }, [ready, month]);
+  }, [ready, month, reloadKey]);
 
   // Load all months in the current year for the annual section.
   useEffect(() => {
@@ -74,11 +76,11 @@ export default function SalaryDetails() {
         {months.length > 0 && <MonthSelect months={months} value={month} onChange={setMonth} />}
       </PageBanner>
 
-      {error && (
-        <div className="mb-6">
-          <ErrorNote message={error} />
-        </div>
-      )}
+      {error && !data ? (
+        <Card className="mb-6">
+          <LoadError message={error} onRetry={() => setReloadKey((n) => n + 1)} />
+        </Card>
+      ) : null}
 
       {!data && !error && <LoadingState label="Loading salary" />}
 

@@ -5,8 +5,9 @@ import autoTable from "jspdf-autotable";
 import { ChevronDown, Download } from "lucide-react";
 import { useEffect, useState } from "react";
 import { YearMonthSelect } from "@/components/month-select";
-import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
-import { api, ApiError, type PayrollSummary } from "@/lib/api";
+import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner } from "@/components/ui";
+import { api, type PayrollSummary } from "@/lib/api";
+import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatMonthName, formatPeso } from "@/lib/format";
 
@@ -22,6 +23,7 @@ export default function ReportsPage() {
   const [jobSummary, setJobSummary] = useState<PayrollSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [listTick, setListTick] = useState(0);
 
   useEffect(() => {
     if (!ready) return;
@@ -31,13 +33,14 @@ export default function ReportsPage() {
         setMonths(rows);
         setMonth(rows[0] ?? "");
         setJobMonth(rows[0] ?? "");
+        setError(null);
         if (rows.length === 0) setLoading(false);
       })
-      .catch((e: ApiError) => {
-        setError(e.message);
+      .catch((e: unknown) => {
+        setError(loadErrorMessage(e, "reports"));
         setLoading(false);
       });
-  }, [ready]);
+  }, [ready, listTick]);
 
   useEffect(() => {
     if (!ready || !month) return;
@@ -47,7 +50,7 @@ export default function ReportsPage() {
         setSummary(row);
         setError(null);
       })
-      .catch((e: ApiError) => setError(e.message))
+      .catch((e: unknown) => setError(loadErrorMessage(e, "reports")))
       .finally(() => setLoading(false));
   }, [ready, month]);
 
@@ -56,14 +59,14 @@ export default function ReportsPage() {
     api
       .payroll(jobMonth)
       .then(setJobSummary)
-      .catch((e: ApiError) => setError(e.message));
+      .catch((e: unknown) => setError(loadErrorMessage(e, "reports")));
   }, [ready, jobMonth]);
 
   useEffect(() => {
     if (!ready || months.length === 0) return;
     Promise.all([...months].reverse().map((item) => api.payroll(item)))
       .then(setTrend)
-      .catch((e: ApiError) => setError(e.message));
+      .catch((e: unknown) => setError(loadErrorMessage(e, "reports")));
   }, [ready, months]);
 
   const period = summary ? formatMonth(summary.month) : "";
@@ -73,12 +76,16 @@ export default function ReportsPage() {
   return (
     <>
       <PageBanner art="reports" title="Reports" subtitle="Payroll totals, unpaid employees, and overtime." />
-      {error && (
+      {error && summary && (
         <div className="mb-6">
           <ErrorNote message={error} />
         </div>
       )}
-      {loading ? <LoadingState layout="list" label="Loading reports" /> : <>
+      {loading ? <LoadingState layout="list" label="Loading reports" /> : error && !summary ? (
+        <Card>
+          <LoadError message={error} onRetry={() => setListTick((n) => n + 1)} />
+        </Card>
+      ) : <>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex rounded-full border border-line bg-white p-1" role="tablist" aria-label="Chart">
           <ChartTab current={chart} value="trend" label="Payroll trend" onClick={setChart} />
@@ -104,7 +111,7 @@ export default function ReportsPage() {
                 {trend.length} month{trend.length === 1 ? "" : "s"}
               </span>
             </div>
-            {trend.length > 0 ? <PayrollTrendChart data={trend} /> : <p className="text-sm text-muted">No payroll trend yet.</p>}
+            {trend.length > 0 ? <PayrollTrendChart data={trend} /> : !error && <p className="text-sm text-muted">No payroll trend yet.</p>}
           </>
         ) : (
           <>
@@ -114,9 +121,9 @@ export default function ReportsPage() {
             </div>
             {jobSummary && jobSummary.rows.length > 0 ? (
               <JobBarChart summary={jobSummary} />
-            ) : (
+            ) : !error ? (
               <p className="text-sm text-muted">No jobs for this month.</p>
-            )}
+            ) : null}
           </>
         )}
       </Card>
@@ -125,7 +132,7 @@ export default function ReportsPage() {
           <YearMonthSelect months={months} value={month} onChange={setMonth} />
         </div>
       )}
-      {reports.length === 0 ? (
+      {!error && reports.length === 0 ? (
         <Card>
           <p className="text-sm text-muted">No reports for this month.</p>
         </Card>

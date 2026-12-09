@@ -6,7 +6,8 @@ import { useRouter } from "next/navigation";
 import { Logo } from "@/components/logo";
 import { PasswordField, PasswordHints } from "@/components/profile-account";
 import { Button, SuccessCheck } from "@/components/ui";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import { passwordIssues } from "@/lib/password";
 
 function readRecovery() {
@@ -71,7 +72,7 @@ export default function ResetPasswordPage() {
       setDone(true);
       window.setTimeout(() => router.replace("/login"), 1600);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not update the password.");
+      setError(errorMessage(e, "Could not update the password."));
     } finally {
       setBusy(false);
     }

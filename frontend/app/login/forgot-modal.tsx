@@ -4,7 +4,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { ModalClose, OtpCountdown, otpTitle } from "@/components/otp-forgot-ui";
 import { OtpSteps, PasswordField, PasswordHints } from "@/components/profile-account";
 import { Button, SuccessCheck } from "@/components/ui";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import { passwordIssues } from "@/lib/password";
 
 export function ForgotPasswordModal({
@@ -50,7 +51,7 @@ export function ForgotPasswordModal({
       if (asResend) setResends((count) => count + 1);
       setStep(2);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not send the code. Try again.");
+      setError(errorMessage(e, "Could not send the code. Try again."));
     } finally {
       setBusy(false);
     }
@@ -70,7 +71,7 @@ export function ForgotPasswordModal({
       setCode(digits);
       setStep(3);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "That code is incorrect.");
+      setError(errorMessage(e, "That code is incorrect."));
     } finally {
       setBusy(false);
     }
@@ -93,7 +94,7 @@ export function ForgotPasswordModal({
       await api.forgotPasswordReset(value, code.replace(/\D/g, ""), password);
       setDone(true);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not change the password.");
+      setError(errorMessage(e, "Could not change the password."));
     } finally {
       setBusy(false);
     }

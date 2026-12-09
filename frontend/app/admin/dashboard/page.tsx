@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Card, ErrorNote, LoadingState, PageBanner, Shimmer, StatCard } from "@/components/ui";
-import { api, ApiError, type Employee, type PayrollSummary } from "@/lib/api";
+import { Card, ErrorNote, LoadError, LoadingState, PageBanner, Shimmer, StatCard } from "@/components/ui";
+import { api, type Employee, type PayrollSummary } from "@/lib/api";
+import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatPeso } from "@/lib/format";
 
@@ -15,6 +16,8 @@ export default function HrDashboard() {
   const [hourlyRate, setHourlyRate] = useState<number | null>(null);
   const [holidayCount, setHolidayCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [peopleError, setPeopleError] = useState<string | null>(null);
+  const [listTick, setListTick] = useState(0);
   const [peopleReady, setPeopleReady] = useState(false);
   const [summaryReady, setSummaryReady] = useState(false);
   const [settingsReady, setSettingsReady] = useState(false);
@@ -25,10 +28,12 @@ export default function HrDashboard() {
     api
       .employees()
       .then((rows) => {
-        if (active) setEmployees(rows);
+        if (!active) return;
+        setEmployees(rows);
+        setPeopleError(null);
       })
-      .catch((e: ApiError) => {
-        if (active) setError(e.message);
+      .catch((e: unknown) => {
+        if (active) setPeopleError(loadErrorMessage(e, "employees"));
       })
       .finally(() => {
         if (active) setPeopleReady(true);
@@ -40,8 +45,8 @@ export default function HrDashboard() {
         setHourlyRate(settings.ot_hourly_rate);
         setHolidayCount(settings.holidays.length);
       })
-      .catch((e: ApiError) => {
-        if (active) setError(e.message);
+      .catch((e: unknown) => {
+        if (active) setError(loadErrorMessage(e, "settings"));
       })
       .finally(() => {
         if (active) setSettingsReady(true);
@@ -52,8 +57,8 @@ export default function HrDashboard() {
       .then((next) => {
         if (active) setSummary(next);
       })
-      .catch((e: ApiError) => {
-        if (active) setError(e.message);
+      .catch((e: unknown) => {
+        if (active) setError(loadErrorMessage(e, "payroll"));
       })
       .finally(() => {
         if (active) setSummaryReady(true);
@@ -61,7 +66,7 @@ export default function HrDashboard() {
     return () => {
       active = false;
     };
-  }, [ready]);
+  }, [ready, listTick]);
 
   const jobs = new Map<string, number>();
   for (const employee of employees) {
@@ -204,6 +209,8 @@ export default function HrDashboard() {
                 </div>
               ))}
             </div>
+          ) : peopleError ? (
+            <LoadError message={peopleError} onRetry={() => setListTick((n) => n + 1)} />
           ) : recent.length === 0 ? (
             <p className="mt-4 text-sm text-muted">No employees yet.</p>
           ) : (

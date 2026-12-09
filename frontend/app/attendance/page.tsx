@@ -3,8 +3,9 @@
 import { ChevronDown, ChevronRight, Clock, Coffee, Loader2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, ErrorNote, LateBadge, LoadingState, PageBanner } from "@/components/ui";
-import { api, ApiError, type TimeLog, type TimePunch } from "@/lib/api";
+import { Button, Card, LateBadge, LoadError, LoadingState, PageBanner } from "@/components/ui";
+import { api, type TimeLog, type TimePunch } from "@/lib/api";
+import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 import {
   formatClock,
@@ -82,13 +83,14 @@ export default function AttendancePage() {
   const [punching, setPunching] = useState<null | "in" | "break" | "back" | "out">(null);
   const [confirmOut, setConfirmOut] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [historyTick, setHistoryTick] = useState(0);
 
   useEffect(() => {
     if (!ready) return;
     api
       .myTime()
       .then(setPunch)
-      .catch((e: ApiError) => setPunchError(e.message))
+      .catch((e: unknown) => setPunchError(errorMessage(e, "Could not load your time.")))
       .finally(() => setLoading(false));
   }, [ready]);
 
@@ -97,12 +99,16 @@ export default function AttendancePage() {
     let active = true;
     api
       .timeHistory(year)
-      .then((rows) => active && setHistory(rows))
-      .catch((e: ApiError) => active && setError(e.message));
+      .then((rows) => {
+        if (!active) return;
+        setHistory(rows);
+        setError(null);
+      })
+      .catch((e: unknown) => active && setError(loadErrorMessage(e, "attendance")));
     return () => {
       active = false;
     };
-  }, [ready, year]);
+  }, [ready, year, historyTick]);
 
   const records = useMemo(() => withToday(history, punch, today), [history, punch, today]);
   const selected = records.find((row) => row.work_date === day) ?? null;
@@ -141,7 +147,7 @@ export default function AttendancePage() {
         setHistory(await api.timeHistory(year));
       }
     } catch (e) {
-      setPunchError(e instanceof ApiError ? e.message : "Could not save the time");
+      setPunchError(errorMessage(e, "Could not save the time."));
     } finally {
       setPunching(null);
     }
@@ -321,12 +327,6 @@ export default function AttendancePage() {
         </div>
       )}
 
-      {error && (
-        <div className="mb-6">
-          <ErrorNote message={error} />
-        </div>
-      )}
-
       <Card>
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -381,7 +381,9 @@ export default function AttendancePage() {
           </div>
         )}
 
-        {records.length === 0 ? (
+        {error ? (
+          <LoadError message={error} onRetry={() => setHistoryTick((n) => n + 1)} />
+        ) : records.length === 0 ? (
           <p className="mt-6 text-sm text-muted">No time records for {year}.</p>
         ) : (
           <div className="mt-4 overflow-x-auto">

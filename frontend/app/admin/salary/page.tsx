@@ -2,8 +2,9 @@
 
 import { Banknote, CalendarDays, ChevronDown, ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Button, Card, ErrorNote, LoadingState, PageBanner, SuccessCheck } from "@/components/ui";
-import { api, ApiError, type Employee } from "@/lib/api";
+import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, SuccessCheck } from "@/components/ui";
+import { api, type Employee } from "@/lib/api";
+import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 import { formatPeso } from "@/lib/format";
 import { formatHolidayDate, holidaysForYear, holidayOn, type Holiday } from "@/lib/holidays";
@@ -16,6 +17,8 @@ export default function AdminSalary() {
   const [pickedDate, setPickedDate] = useState("");
   const [holidayYear, setHolidayYear] = useState(() => new Date().getFullYear());
   const [error, setError] = useState<string | null>(null);
+  const [peopleError, setPeopleError] = useState<string | null>(null);
+  const [listTick, setListTick] = useState(0);
   const [job, setJob] = useState("all");
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState<null | "overtime" | "holidays">(null);
@@ -63,20 +66,22 @@ export default function AdminSalary() {
         setHourlyRate(String(s.ot_hourly_rate));
         setHolidays(Array.isArray(s.holidays) ? s.holidays : []);
       })
-      .catch((e: ApiError) => active && setError(e.message));
+      .catch((e: unknown) => active && setError(loadErrorMessage(e, "salary settings")));
     api
       .employees()
       .then((emps) => {
-        if (active) setEmployees(emps);
+        if (!active) return;
+        setEmployees(emps);
+        setPeopleError(null);
       })
-      .catch((e: ApiError) => active && setError(e.message))
+      .catch((e: unknown) => active && setPeopleError(loadErrorMessage(e, "employees")))
       .finally(() => {
         if (active) setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [ready]);
+  }, [ready, listTick]);
 
   useEffect(() => {
     if (!saved) return;
@@ -114,7 +119,7 @@ export default function AdminSalary() {
       setOpen(null);
       setSaved(kind);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not save.");
+      setError(errorMessage(e, "Could not save."));
     } finally {
       setSaving(false);
     }
@@ -173,7 +178,9 @@ export default function AdminSalary() {
           <LoadingState layout="table" label="Loading employees" />
         ) : (
           <Card className="overflow-hidden p-0">
-            {visibleEmployees.length === 0 ? (
+            {peopleError ? (
+              <LoadError message={peopleError} onRetry={() => setListTick((n) => n + 1)} />
+            ) : visibleEmployees.length === 0 ? (
               <p className="px-6 py-6 text-sm text-muted">No employees match this job.</p>
             ) : (
               <div className="overflow-x-auto">

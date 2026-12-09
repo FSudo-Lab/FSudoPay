@@ -3,8 +3,9 @@
 import { ChevronDown, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
-import { Button, Card, ErrorNote, LoadingState, PageBanner, Shimmer, StatCard, StatusBadge, SuccessCheck } from "@/components/ui";
-import { api, ApiError, notifyNotificationsChanged, type BreakSpan, type PayrollDay, type PayrollDetail, type PayrollRow, type PayrollSummary } from "@/lib/api";
+import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, Shimmer, StatCard, StatusBadge, SuccessCheck } from "@/components/ui";
+import { api, notifyNotificationsChanged, type BreakSpan, type PayrollDay, type PayrollDetail, type PayrollRow, type PayrollSummary } from "@/lib/api";
+import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 import { formatClock, formatMonth, formatPeso, formatWorkWeek, formatWorkedHours } from "@/lib/format";
 
@@ -23,6 +24,7 @@ export default function AdminPayroll() {
   const [pendingPay, setPendingPay] = useState<PayrollRow | null>(null);
   const [payDetail, setPayDetail] = useState<PayrollDetail | null>(null);
   const [paidName, setPaidName] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!ready) return;
@@ -33,11 +35,11 @@ export default function AdminPayroll() {
         if (m[0]) setMonth(m[0]);
         else setLoading(false);
       })
-      .catch((e: ApiError) => {
-        setError(e.message);
+      .catch((e: unknown) => {
+        setError(loadErrorMessage(e, "payroll"));
         setLoading(false);
       });
-  }, [ready]);
+  }, [ready, reloadKey]);
 
   const load = useCallback(async (m: string, quiet = false) => {
     if (!quiet) setLoading(true);
@@ -45,7 +47,7 @@ export default function AdminPayroll() {
       setSummary(await api.payroll(m));
       setError(null);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not load payroll.");
+      setError(loadErrorMessage(e, "payroll"));
     } finally {
       setLoading(false);
     }
@@ -88,8 +90,8 @@ export default function AdminPayroll() {
       .then((row) => {
         if (!ignore) setDetail(row);
       })
-      .catch((e: ApiError) => {
-        if (!ignore) setError(e.message);
+      .catch((e: unknown) => {
+        if (!ignore) setError(loadErrorMessage(e, "payroll"));
       });
     return () => {
       ignore = true;
@@ -129,7 +131,7 @@ export default function AdminPayroll() {
       setPayDetail(null);
       setPaidName(employee.name);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not update payment status.");
+      setError(errorMessage(e, "Could not update payment status."));
     } finally {
       setBusyId(null);
     }
@@ -141,13 +143,17 @@ export default function AdminPayroll() {
         {months.length > 0 && <YearMonthSelect months={months} value={month} onChange={setMonth} />}
       </PageBanner>
 
-      {error && (
+      {error && summary && (
         <div className="mb-6">
           <ErrorNote message={error} />
         </div>
       )}
 
-      {loading ? <LoadingState layout="stats-table" label="Loading payroll" /> : summary && (
+      {loading ? <LoadingState layout="stats-table" label="Loading payroll" /> : error && !summary ? (
+        <Card>
+          <LoadError message={error} onRetry={() => setReloadKey((n) => n + 1)} />
+        </Card>
+      ) : summary && (
         <div className="space-y-6">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatCard accent label="Total payroll" value={formatPeso(summary.total_payroll)} hint={formatMonth(summary.month)} />
@@ -385,7 +391,7 @@ function PayrollDetailPanel({
       setEditing(false);
       setSaved(true);
     } catch (e) {
-      setEditError(e instanceof ApiError ? e.message : "Could not save the salary.");
+      setEditError(errorMessage(e, "Could not save the salary."));
     } finally {
       setSaving(false);
     }

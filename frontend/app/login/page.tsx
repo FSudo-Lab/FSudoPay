@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { FullPageLoading } from "@/components/app-shell";
 import { Logo } from "@/components/logo";
 import { Button, ErrorNote } from "@/components/ui";
-import { ApiError } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import { consumeSessionNotice, goHome, sessionNoticeMessage, useAuth } from "@/lib/auth";
 import { Field, inputClass, PasswordToggle } from "./fields";
 import styles from "./login.module.css";
@@ -102,7 +102,7 @@ export default function LoginPage() {
     try {
       await signIn(email, password);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
+      setError(errorMessage(err, "Something went wrong. Please try again."));
       setSubmitting(false);
       setShaking(true);
     }

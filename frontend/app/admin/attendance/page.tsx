@@ -2,8 +2,9 @@
 
 import { ChevronDown, ChevronRight, Clock, Coffee, Loader2, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Button, Card, ErrorNote, LateBadge, LoadingState, PageBanner } from "@/components/ui";
-import { api, ApiError, type AttendanceRow, type TimePunch } from "@/lib/api";
+import { Button, Card, ErrorNote, LateBadge, LoadError, LoadingState, PageBanner } from "@/components/ui";
+import { api, type AttendanceRow, type TimePunch } from "@/lib/api";
+import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 import {
   formatClock,
@@ -43,6 +44,7 @@ export default function HrAttendancePage() {
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [job, setJob] = useState("all");
+  const [listTick, setListTick] = useState(0);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000);
@@ -54,7 +56,7 @@ export default function HrAttendancePage() {
     api
       .myTime()
       .then(setPunch)
-      .catch((e: ApiError) => setPunchError(e.message))
+      .catch((e: unknown) => setPunchError(errorMessage(e, "Could not load your time.")))
       .finally(() => setLoading(false));
   }, [ready]);
 
@@ -69,7 +71,7 @@ export default function HrAttendancePage() {
           setRows(next);
           setError(null);
         })
-        .catch((e: ApiError) => active && setError(e.message));
+        .catch((e: unknown) => active && setError(loadErrorMessage(e, "attendance")));
     }
     load();
     const timer = day === isoDate(new Date()) ? window.setInterval(load, 5000) : null;
@@ -77,7 +79,7 @@ export default function HrAttendancePage() {
       active = false;
       if (timer !== null) window.clearInterval(timer);
     };
-  }, [ready, day]);
+  }, [ready, day, listTick]);
 
   const years = Array.from({ length: 5 }, (_, index) => new Date().getFullYear() - index);
   const jobs = useMemo(
@@ -126,7 +128,7 @@ export default function HrAttendancePage() {
         }
       }
     } catch (e) {
-      setPunchError(e instanceof ApiError ? e.message : "Could not save the time");
+      setPunchError(errorMessage(e, "Could not save the time."));
     } finally {
       setPunching(null);
     }
@@ -251,7 +253,7 @@ export default function HrAttendancePage() {
         </div>
       )}
 
-      {error && (
+      {error && rows.length > 0 && (
         <div className="mb-6">
           <ErrorNote message={error} />
         </div>
@@ -319,7 +321,9 @@ export default function HrAttendancePage() {
           </div>
         </div>
 
-        {rows.length === 0 ? (
+        {error && rows.length === 0 ? (
+          <LoadError message={error} onRetry={() => setListTick((n) => n + 1)} />
+        ) : rows.length === 0 ? (
           <p className="mt-6 text-sm text-muted">No employees to show.</p>
         ) : listed.length === 0 ? (
           <p className="mt-6 text-sm text-muted">No employees match this search.</p>

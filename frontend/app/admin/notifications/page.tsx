@@ -2,8 +2,9 @@
 
 import { Bell, CircleDollarSign, Settings, UserRound } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import { Button, Card, ErrorNote, LoadingState, PageBanner } from "@/components/ui";
-import { api, ApiError, notifyNotificationsChanged, type NotificationItem } from "@/lib/api";
+import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner } from "@/components/ui";
+import { api, notifyNotificationsChanged, type NotificationItem } from "@/lib/api";
+import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 import {
   isSessionRequest,
@@ -24,20 +25,24 @@ export default function NotificationsPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [listTick, setListTick] = useState(0);
 
   useEffect(() => {
     if (!ready) return;
     function load() {
       api
         .notifications()
-        .then((items) => setRows(mergeRequests(items)))
-        .catch((e: ApiError) => setError(e.message))
+        .then((items) => {
+          setRows(mergeRequests(items));
+          setError(null);
+        })
+        .catch((e: unknown) => setError(loadErrorMessage(e, "notifications")))
         .finally(() => setLoading(false));
     }
     load();
     window.addEventListener("fsudopay-notifications", load);
     return () => window.removeEventListener("fsudopay-notifications", load);
-  }, [ready]);
+  }, [ready, listTick]);
 
   async function markOne(id: string) {
     const current = rows.find((row) => row.id === id);
@@ -52,7 +57,7 @@ export default function NotificationsPage() {
       setRows((items) => items.map((row) => (row.id === id ? updated : row)));
       notifyNotificationsChanged();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not update the notification.");
+      setError(errorMessage(e, "Could not update the notification."));
     }
   }
 
@@ -64,7 +69,7 @@ export default function NotificationsPage() {
       setRows((items) => items.map((row) => ({ ...row, read: true })));
       notifyNotificationsChanged();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not update notifications.");
+      setError(errorMessage(e, "Could not update notifications."));
     } finally {
       setBusy(false);
     }
@@ -75,13 +80,17 @@ export default function NotificationsPage() {
   return (
     <>
       <PageBanner art="notifications" title="Notifications" subtitle="Updates about employees, leave, and payroll." />
-      {error && (
+      {error && rows.length > 0 && (
         <div className="mb-6">
           <ErrorNote message={error} />
         </div>
       )}
       {loading ? (
         <LoadingState layout="list" label="Loading notifications" />
+      ) : error && rows.length === 0 ? (
+        <Card>
+          <LoadError message={error} onRetry={() => setListTick((n) => n + 1)} />
+        </Card>
       ) : rows.length === 0 ? (
         <Card>
           <p className="text-sm text-muted">No notifications yet.</p>

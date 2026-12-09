@@ -4,7 +4,8 @@ import { ArrowRight, Camera, Eye, EyeOff, Loader2, ShieldCheck } from "lucide-re
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ModalClose, OtpCountdown, otpTitle } from "@/components/otp-forgot-ui";
 import { Button, SuccessCheck } from "@/components/ui";
-import { api, ApiError, type User } from "@/lib/api";
+import { api, type User } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import { useAuth } from "@/lib/auth";
 import { passwordIssues, PASSWORD_RULES } from "@/lib/password";
 import { photoFromFile } from "@/lib/profile-photo";
@@ -30,7 +31,7 @@ export function PhotoAvatar({ name, photo }: { name: string; photo?: string }) {
       const next = await photoFromFile(file);
       updateUser(await api.setPhoto(next));
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : e instanceof Error ? e.message : "Could not save that photo.");
+      setError(errorMessage(e, "Could not save that photo."));
     } finally {
       setBusy(false);
     }
@@ -191,7 +192,7 @@ export function ChangePassword() {
       if (asResend) setOtpResends((count) => count + 1);
       setOtpStep(2);
     } catch (e) {
-      setOtpError(e instanceof ApiError ? e.message : "Could not send the code.");
+      setOtpError(errorMessage(e, "Could not send the code."));
     } finally {
       setOtpBusy(false);
     }
@@ -209,7 +210,7 @@ export function ChangePassword() {
       await api.verifyPasswordOtp(code);
       setOtpStep(3);
     } catch (e) {
-      setOtpError(e instanceof ApiError ? e.message : "That code is incorrect.");
+      setOtpError(errorMessage(e, "That code is incorrect."));
     } finally {
       setOtpBusy(false);
     }
@@ -237,7 +238,7 @@ export function ChangePassword() {
         setSaved(true);
       }, 1800);
     } catch (e) {
-      setOtpError(e instanceof ApiError ? e.message : "Could not change the password.");
+      setOtpError(errorMessage(e, "Could not change the password."));
     } finally {
       setOtpBusy(false);
     }
@@ -274,7 +275,7 @@ export function ChangePassword() {
         setSaved(true);
       }, 1800);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Could not change the password.");
+      setError(errorMessage(e, "Could not change the password."));
     } finally {
       setBusy(false);
     }

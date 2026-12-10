@@ -260,66 +260,65 @@ export default function HrAttendancePage() {
       )}
 
       <Card>
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-semibold text-heading">Employee time log</h2>
-            <div className="mt-3 flex flex-wrap items-center gap-3">
-              <span className="relative block">
-                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
-                <input
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search name"
-                  aria-label="Search by name"
-                  className="w-full rounded-full border border-line bg-white py-2 pr-4 pl-9 text-sm text-heading placeholder:text-muted/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 sm:w-52"
-                />
-              </span>
-              <label className="flex items-center gap-3 text-sm text-muted">
-                Job
-                <span className="relative inline-flex items-center">
-                  <select
-                    value={jobs.includes(job) ? job : "all"}
-                    onChange={(event) => setJob(event.target.value)}
-                    aria-label="Sort by job"
-                    className="cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
-                  >
-                    <option value="all">All jobs</option>
-                    {jobs.map((item) => (
-                      <option key={item} value={item}>{item}</option>
-                    ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-3 size-4 text-violet" aria-hidden />
-                </span>
-              </label>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="flex items-center gap-3 text-sm text-muted">
-              Year
-              <span className="relative inline-flex items-center">
-                <select
-                  value={year}
-                  onChange={(event) => onYear(event.target.value)}
-                  className="cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
-                >
-                  {years.map((item) => (
-                    <option key={item} value={item}>{item}</option>
-                  ))}
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-3 size-4 text-violet" aria-hidden />
-              </span>
-            </label>
-            <label className="flex items-center gap-3 text-sm text-muted">
-              Date
-              <input
-                type="date"
-                value={day}
-                onChange={(event) => onDay(event.target.value)}
-                className="rounded-full border border-line bg-white px-4 py-2 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
-              />
-            </label>
-          </div>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <h2 className="shrink-0 text-xl font-semibold text-heading">Employee time log</h2>
+          <span className="relative block w-full sm:max-w-56">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search name"
+              aria-label="Search by name"
+              className="w-full rounded-full border border-line bg-white py-2 pr-4 pl-9 text-sm text-heading placeholder:text-muted/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+            />
+          </span>
         </div>
+        <div className="mt-4 grid grid-cols-3 gap-2 sm:flex sm:gap-3">
+          <label className="min-w-0 text-sm text-muted sm:w-56">
+            Job
+            <span className="relative mt-1.5 block">
+              <select
+                value={jobs.includes(job) ? job : "all"}
+                onChange={(event) => setJob(event.target.value)}
+                aria-label="Sort by job"
+                className="w-full cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-8 pl-3 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+              >
+                <option value="all">All jobs</option>
+                {jobs.map((item) => (
+                  <option key={item} value={item}>{item}</option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-violet" aria-hidden />
+            </span>
+          </label>
+          <label className="min-w-0 text-sm text-muted sm:w-36">
+            Year
+            <span className="relative mt-1.5 block">
+              <select
+                value={year}
+                onChange={(event) => onYear(event.target.value)}
+                aria-label="Year"
+                className="w-full cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-8 pl-3 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+              >
+                {years.map((item) => (
+                  <option key={item} value={item}>{item}</option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-violet" aria-hidden />
+            </span>
+          </label>
+          <label className="min-w-0 text-sm text-muted sm:w-52">
+            Date
+            <input
+              type="date"
+              value={day}
+              onChange={(event) => onDay(event.target.value)}
+              aria-label="Date"
+              className="mt-1.5 box-border w-full min-w-0 max-w-full rounded-full border border-line bg-white px-2 py-2 text-xs font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 sm:px-3 sm:text-sm"
+            />
+          </label>
+        </div>
+        <div className="mt-4 border-t border-line" />
 
         {error && rows.length === 0 ? (
           <LoadError message={error} onRetry={() => setListTick((n) => n + 1)} />

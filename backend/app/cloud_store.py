@@ -1276,17 +1276,24 @@ class CloudStore:
 
     def employee_history(self, employee_id: str) -> dict:
         """All worked days and pay flags for one employee, in two reads."""
-        try:
-            attendance = (
-                self.secret.table("attendance")
-                .select("work_date, time_in, time_out")
-                .eq("employee_id", employee_id)
-                .execute()
-                .data
-                or []
-            )
-        except Exception:
-            attendance = []
+        attendance: list[dict] = []
+        for columns in (
+            "work_date, time_in, time_out, breaks, per_day_fee",
+            "work_date, time_in, time_out, breaks",
+            "work_date, time_in, time_out",
+        ):
+            try:
+                attendance = (
+                    self.secret.table("attendance")
+                    .select(columns)
+                    .eq("employee_id", employee_id)
+                    .execute()
+                    .data
+                    or []
+                )
+                break
+            except Exception:
+                attendance = []
         try:
             payments = (
                 self.secret.table("payments")
@@ -1308,13 +1315,18 @@ class CloudStore:
         settings = self.get_settings()
         from .clock import punch_complete
 
-        days = sorted(
-            date.fromisoformat(str(row["work_date"])[:10])
-            for row in attendance
-            if punch_complete(row)
-        )
+        days: list[date] = []
+        punches: dict[date, dict] = {}
+        for row in attendance:
+            if not punch_complete(row):
+                continue
+            work_date = date.fromisoformat(str(row["work_date"])[:10])
+            days.append(work_date)
+            punches[work_date] = row
+        days.sort()
         return {
             "days": days,
+            "punches": punches,
             "paid": {str(row["month"]): bool(row["paid"]) for row in payments},
             "holidays": {date.fromisoformat(day) for day in settings["holidays"]},
             "hourly": float(settings["ot_hourly_rate"]),
@@ -1451,18 +1463,16 @@ class CloudStore:
         }
 
     def unpaid_payroll_months(self, employee_id: str) -> list[str]:
-        current = f"{date.today().year:04d}-{date.today().month:02d}"
         history = self.employee_history(employee_id)
         paid_flags = history.get("paid") or {}
         months = set(self.available_months())
-        months.add(current)
         worked_months = {
             day.isoformat()[:7] if isinstance(day, date) else str(day)[:7]
             for day in history.get("days") or []
         }
         unpaid: list[str] = []
         for month in sorted(months):
-            if month not in worked_months and month != current:
+            if month not in worked_months:
                 continue
             if paid_flags.get(month) or self.is_paid(employee_id, month):
                 continue

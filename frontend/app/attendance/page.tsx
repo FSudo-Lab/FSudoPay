@@ -328,19 +328,18 @@ export default function AttendancePage() {
       )}
 
       <Card>
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-semibold text-heading">History</h2>
-            <p className="mt-1 text-sm text-muted">{selected ? dateLabel(day) : `No time record for ${dateLabel(day)}.`}</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="flex items-center gap-3 text-sm text-muted">
+        <div>
+          <h2 className="text-xl font-semibold text-heading">History</h2>
+          <p className="mt-1 text-sm text-muted">{selected ? dateLabel(day) : `No time record for ${dateLabel(day)}.`}</p>
+          <div className="mt-4 grid grid-cols-2 gap-2 sm:max-w-md sm:gap-3">
+            <label className="min-w-0 text-sm text-muted">
               Year
-              <span className="relative inline-flex items-center">
+              <span className="relative mt-1.5 block">
                 <select
                   value={year}
                   onChange={(event) => onYear(event.target.value)}
-                  className="cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+                  aria-label="Year"
+                  className="w-full cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-8 pl-3 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
                 >
                   {years.map((item) => (
                     <option key={item} value={item}>
@@ -348,16 +347,17 @@ export default function AttendancePage() {
                     </option>
                   ))}
                 </select>
-                <ChevronDown className="pointer-events-none absolute right-3 size-4 text-violet" aria-hidden />
+                <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-violet" aria-hidden />
               </span>
             </label>
-            <label className="flex items-center gap-3 text-sm text-muted">
+            <label className="min-w-0 text-sm text-muted">
               Date
               <input
                 type="date"
                 value={day}
                 onChange={(event) => onDay(event.target.value)}
-                className="rounded-full border border-line bg-white px-4 py-2 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+                aria-label="Date"
+                className="mt-1.5 box-border w-full min-w-0 max-w-full rounded-full border border-line bg-white px-2 py-2 text-xs font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 sm:text-sm"
               />
             </label>
           </div>

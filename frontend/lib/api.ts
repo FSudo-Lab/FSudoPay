@@ -73,6 +73,23 @@ export interface NotificationItem {
   read: boolean;
 }
 
+export interface AuditRecord {
+  id: string;
+  created_at: string;
+  actor_id: string;
+  actor_name: string;
+  actor_role: "admin" | "employee" | string;
+  action: string;
+  summary: string;
+  target_type: string;
+  target_id: string;
+  target_label: string;
+  subject_employee_id: string;
+  subject_name: string;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+}
+
 export function notifyNotificationsChanged() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event("fsudopay-notifications"));
 }
@@ -471,6 +488,15 @@ export const api = {
       body: JSON.stringify(body),
     }),
   notifications: () => request<NotificationItem[]>("/notifications"),
+  audit: (query: { person?: string; actor_role?: string; action?: string; date?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (query.person) params.set("person", query.person);
+    if (query.actor_role) params.set("actor_role", query.actor_role);
+    if (query.action) params.set("action", query.action);
+    if (query.date) params.set("date", query.date);
+    const suffix = params.toString();
+    return request<AuditRecord[]>(`/audit${suffix ? `?${suffix}` : ""}`);
+  },
   markNotificationRead: (id: string) =>
     request<NotificationItem>(`/notifications/${id}/read`, { method: "PATCH" }),
   markAllNotificationsRead: () => request<{ updated: number }>("/notifications/read-all", { method: "POST" }),

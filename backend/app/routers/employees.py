@@ -1,9 +1,10 @@
 from datetime import date, timedelta
+from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import auth, store
-from ..services import mail
+from ..services import audit, mail
 from ..schemas import (
     EmployeeCreate,
     EmployeeInactive,
@@ -21,6 +22,7 @@ from ..schemas import (
     HrOvertimeStatusUpdate,
     AttendanceRow,
     NotificationOut,
+    AuditOut,
     SettingsOut,
     SettingsUpdate,
     TimeLog,
@@ -31,6 +33,23 @@ REQUEST_TYPES = {"leave", "overtime", "half-day"}
 REQUEST_STATUSES = {"approved", "rejected"}
 
 router = APIRouter(tags=["employees"])
+
+
+def _people_for_audit() -> list[dict] | None:
+    try:
+        return store.list_employees(include_deleted=True)
+    except Exception:
+        return None
+
+
+def _send_status_mail(email: str, send: Callable[[], object]) -> None:
+    """The status is already saved. A failed notice must not fail the request."""
+    if not email.strip():
+        return
+    try:
+        send()
+    except Exception:
+        return
 
 
 def _saved_punch(punch: dict | None | bool | str) -> dict:
@@ -153,9 +172,10 @@ def create_job_role(body: JobRoleCreate, _: dict = Depends(auth.require_admin)) 
 
 
 @router.patch("/job-roles/{role_id}", response_model=JobRoleOut)
-def patch_job_role(role_id: str, body: JobRoleUpdate, _: dict = Depends(auth.require_admin)) -> dict:
+def patch_job_role(role_id: str, body: JobRoleUpdate, user: dict = Depends(auth.require_admin)) -> dict:
     if body.title is None and body.per_day_fee is None and body.work_days is None:
         raise HTTPException(422, "Nothing to update")
+    before_people = _people_for_audit() if body.title else None
     try:
         updated = store.update_job_role(role_id, title=body.title, per_day_fee=body.per_day_fee, work_days=body.work_days)
     except store.RolesNotReady as exc:
@@ -164,6 +184,10 @@ def patch_job_role(role_id: str, body: JobRoleUpdate, _: dict = Depends(auth.req
         raise HTTPException(404, updated)
     if isinstance(updated, str):
         raise HTTPException(422, updated)
+    if before_people is not None:
+        after_people = _people_for_audit()
+        if after_people is not None:
+            audit.employees_compared(user, before_people, after_people)
     return updated
 
 
@@ -215,7 +239,7 @@ def list_employees(
 
 
 @router.post("/employees", response_model=EmployeeOut, status_code=201)
-def create_employee(body: EmployeeCreate, _: dict = Depends(auth.require_admin)) -> dict:
+def create_employee(body: EmployeeCreate, user: dict = Depends(auth.require_admin)) -> dict:
     email = body.email.strip().lower()
     local, separator, domain = email.partition("@")
     if not local or separator != "@" or domain != "gmail.com" or any(ch.isspace() for ch in local):
@@ -242,6 +266,7 @@ def create_employee(body: EmployeeCreate, _: dict = Depends(auth.require_admin))
         work_days=list(created.get("work_days") or body.work_days),
         company_name=str(store.get_settings().get("company_name") or "FSudoLab"),
     )
+    audit.employee_added(user, created)
     return created
 
 
@@ -249,7 +274,7 @@ def create_employee(body: EmployeeCreate, _: dict = Depends(auth.require_admin))
 def set_employee_inactive(
     employee_id: str,
     body: EmployeeInactive,
-    _: dict = Depends(auth.require_admin),
+    user: dict = Depends(auth.require_admin),
 ) -> None:
     reason = body.reason.strip()
     notes = body.notes.strip()
@@ -260,6 +285,8 @@ def set_employee_inactive(
     current = store.get_employee(employee_id)
     if current is None or str(current.get("deleted_at") or "").strip():
         raise HTTPException(404, "Employee not found")
+    if user.get("employee_id") and str(user.get("employee_id")) == employee_id:
+        raise HTTPException(409, store.OWN_ACCOUNT_STAYS_ACTIVE)
     if store.unpaid_payroll_months(employee_id):
         raise HTTPException(409, store.UNPAID_REMOVE_MESSAGE)
     try:
@@ -268,20 +295,23 @@ def set_employee_inactive(
         raise HTTPException(503, str(exc)) from exc
     if not removed:
         raise HTTPException(404, "Employee not found")
-    listed = next((row for row in store.list_employees(include_deleted=True) if row["id"] == employee_id), None)
-    email = str((listed or current).get("email") or "").strip()
-    if email:
-        mail.send_inactive(
-            name=str((listed or current).get("name") or ""),
+    email = str(current.get("email") or "").strip() or store.login_email_for_employee(employee_id)
+    current["email"] = email
+    audit.employee_inactive(user, current, reason, notes)
+    _send_status_mail(
+        email,
+        lambda: mail.send_inactive(
+            name=str(current.get("name") or ""),
             email=email,
             reason=reason,
             notes=notes,
             company_name=str(store.get_settings().get("company_name") or "FSudoLab"),
-        )
+        ),
+    )
 
 
 @router.post("/employees/{employee_id}/active", status_code=204)
-def set_employee_active(employee_id: str, _: dict = Depends(auth.require_admin)) -> None:
+def set_employee_active(employee_id: str, user: dict = Depends(auth.require_admin)) -> None:
     current = store.get_employee(employee_id)
     if current is None or not str(current.get("deleted_at") or "").strip():
         raise HTTPException(404, "Employee not found")
@@ -291,21 +321,24 @@ def set_employee_active(employee_id: str, _: dict = Depends(auth.require_admin))
         raise HTTPException(503, str(exc)) from exc
     if not restored:
         raise HTTPException(404, "Employee not found")
-    listed = next((row for row in store.list_employees(include_deleted=True) if row["id"] == employee_id), None)
-    email = str((listed or current).get("email") or "").strip()
-    if email:
-        mail.send_active(
-            name=str((listed or current).get("name") or ""),
+    email = str(current.get("email") or "").strip() or store.login_email_for_employee(employee_id)
+    current["email"] = email
+    audit.employee_restored(user, current)
+    _send_status_mail(
+        email,
+        lambda: mail.send_active(
+            name=str(current.get("name") or ""),
             email=email,
             company_name=str(store.get_settings().get("company_name") or "FSudoLab"),
-        )
+        ),
+    )
 
 
 @router.patch("/employees/{employee_id}", response_model=EmployeeOut)
 def update_employee(
     employee_id: str,
     body: EmployeeUpdate,
-    _: dict = Depends(auth.require_admin),
+    user: dict = Depends(auth.require_admin),
 ) -> dict:
     if body.work_days is not None:
         if not body.work_days or any(d < 0 or d > 6 for d in body.work_days):
@@ -313,6 +346,13 @@ def update_employee(
     current = store.get_employee(employee_id)
     if current is None or str(current.get("deleted_at") or "").strip():
         raise HTTPException(404, "Employee not found")
+    if (
+        body.position is not None
+        and store.is_human_resources_job(str(current.get("position") or ""))
+        and not store.is_human_resources_job(body.position)
+        and store.active_human_resources_count() <= 1
+    ):
+        raise HTTPException(409, store.LAST_HUMAN_RESOURCES_MESSAGE)
     updated = store.update_employee(
         employee_id,
         per_day_fee=body.per_day_fee,
@@ -322,6 +362,7 @@ def update_employee(
     )
     if updated is None:
         raise HTTPException(404, "Employee not found")
+    audit.employee_updated(user, current, updated)
     _email_job_changes(current, updated)
     return updated
 
@@ -434,16 +475,21 @@ def create_my_request(body: EmployeeRequestCreate, user: dict = Depends(auth.cur
     ))
     if created is None:
         raise HTTPException(404, "Employee not found")
+    audit.request_filed(user, created)
     return created
 
 
 @router.delete("/me/requests/{request_id}", status_code=204)
 def cancel_my_request(request_id: str, user: dict = Depends(auth.current_user)) -> None:
-    result = _ready(lambda: store.cancel_employee_request(request_id, _employee_id(user)))
+    employee_id = _employee_id(user)
+    current = next((row for row in _ready(lambda: store.list_employee_requests(employee_id)) if row["id"] == request_id), None)
+    result = _ready(lambda: store.cancel_employee_request(request_id, employee_id))
     if result is None:
         raise HTTPException(404, "Request not found")
     if result is False:
         raise HTTPException(409, "Only a pending request can be cancelled")
+    if current is not None:
+        audit.request_cancelled(user, current)
 
 
 @router.get("/requests", response_model=list[EmployeeRequestOut])
@@ -452,7 +498,7 @@ def list_requests(_: dict = Depends(auth.require_admin)) -> list[dict]:
 
 
 @router.patch("/requests/{request_id}", response_model=EmployeeRequestOut)
-def update_request(request_id: str, body: EmployeeRequestStatusUpdate, _: dict = Depends(auth.require_admin)) -> dict:
+def update_request(request_id: str, body: EmployeeRequestStatusUpdate, user: dict = Depends(auth.require_admin)) -> dict:
     if body.status not in REQUEST_STATUSES:
         raise HTTPException(422, "Status must be approved or rejected")
     if body.status == "rejected" and not body.decision_note.strip():
@@ -462,6 +508,7 @@ def update_request(request_id: str, body: EmployeeRequestStatusUpdate, _: dict =
         raise HTTPException(404, "Request not found")
     if updated is False:
         raise HTTPException(409, "This request has already been decided")
+    audit.request_decided(user, updated)
     return updated
 
 
@@ -471,7 +518,7 @@ def list_overtime_requests(_: dict = Depends(auth.require_admin)) -> list[dict]:
 
 
 @router.post("/overtime-requests", response_model=HrOvertimeBatch, status_code=201)
-def create_overtime_requests(body: HrOvertimeCreate, _: dict = Depends(auth.require_admin)) -> dict:
+def create_overtime_requests(body: HrOvertimeCreate, user: dict = Depends(auth.require_admin)) -> dict:
     if body.day_length not in {"whole", "half"}:
         raise HTTPException(422, "Length must be a whole day or a half day")
     try:
@@ -490,6 +537,8 @@ def create_overtime_requests(body: HrOvertimeCreate, _: dict = Depends(auth.requ
         raise HTTPException(404, "Employee not found")
     if not result["created"]:
         raise HTTPException(409, "You already sent a request for this day.")
+    for item in result["created"]:
+        audit.overtime_sent(user, item)
     return result
 
 
@@ -514,6 +563,7 @@ def decide_my_overtime(request_id: str, body: HrOvertimeStatusUpdate, user: dict
         raise HTTPException(404, "Request not found")
     if updated is False:
         raise HTTPException(409, "This request has already been decided")
+    audit.overtime_decided(user, updated)
     return updated
 
 
@@ -523,7 +573,7 @@ def get_settings(_: dict = Depends(auth.current_user)) -> dict:
 
 
 @router.patch("/settings", response_model=SettingsOut)
-def update_settings(body: SettingsUpdate, _: dict = Depends(auth.require_admin)) -> dict:
+def update_settings(body: SettingsUpdate, user: dict = Depends(auth.require_admin)) -> dict:
     if body.ot_hourly_rate is None and body.holidays is None and body.company_name is None:
         raise HTTPException(422, "Nothing to update")
     if body.holidays is not None:
@@ -532,7 +582,10 @@ def update_settings(body: SettingsUpdate, _: dict = Depends(auth.require_admin))
                 date.fromisoformat(day)
             except ValueError:
                 raise HTTPException(422, "Holiday dates must look like YYYY-MM-DD")
-    return store.save_rates(hourly=body.ot_hourly_rate, holidays=body.holidays, company_name=body.company_name)
+    before = store.get_settings()
+    saved = store.save_rates(hourly=body.ot_hourly_rate, holidays=body.holidays, company_name=body.company_name)
+    audit.settings_changed(user, before, saved)
+    return saved
 
 
 @router.get("/notifications", response_model=list[NotificationOut])
@@ -551,3 +604,31 @@ def read_notification(notification_id: str, _: dict = Depends(auth.require_admin
 @router.post("/notifications/read-all")
 def read_all_notifications(_: dict = Depends(auth.require_admin)) -> dict:
     return {"updated": store.mark_all_notifications_read()}
+
+
+@router.get("/audit", response_model=list[AuditOut])
+def list_audit(
+    person: str = Query(default=""),
+    actor_role: str = Query(default=""),
+    action: str = Query(default=""),
+    day: str = Query(default="", alias="date"),
+    _: dict = Depends(auth.require_admin),
+) -> list[dict]:
+    role = actor_role.strip().lower()
+    if role == "hr":
+        role = "admin"
+    if role and role not in {"admin", "employee"}:
+        raise HTTPException(422, "Filter by HR or employee.")
+    chosen = action.strip()
+    if chosen and chosen not in audit.AUDIT_ACTIONS:
+        raise HTTPException(422, "Unknown action.")
+    on_date = day.strip()
+    if on_date:
+        try:
+            date.fromisoformat(on_date)
+        except ValueError:
+            raise HTTPException(422, "Date must look like YYYY-MM-DD")
+    try:
+        return store.list_audit(person=person.strip(), actor_role=role, action=chosen, on_date=on_date)
+    except store.AuditNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc

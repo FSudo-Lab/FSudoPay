@@ -286,6 +286,23 @@ class NotificationOut(BaseModel):
     read: bool
 
 
+class AuditOut(BaseModel):
+    id: str
+    created_at: str
+    actor_id: str
+    actor_name: str
+    actor_role: str
+    action: str
+    summary: str
+    target_type: str
+    target_id: str
+    target_label: str
+    subject_employee_id: str = ""
+    subject_name: str = ""
+    before: dict | None = None
+    after: dict | None = None
+
+
 class PayrollRow(BaseModel):
     employee_id: str
     name: str

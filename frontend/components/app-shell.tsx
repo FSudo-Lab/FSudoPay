@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart2, Bell, CalendarDays, CircleDollarSign, ClipboardList, Clock, FileText, LayoutDashboard, LogOut, Menu, Settings, User, Users, Wallet, X } from "lucide-react";
+import { BarChart2, Bell, CalendarDays, CircleDollarSign, ClipboardList, Clock, FileText, LayoutDashboard, LogOut, Menu, ScrollText, Settings, User, Users, Wallet, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -20,6 +20,7 @@ const ADMIN_LINKS = [
   { href: "/admin/requests", label: "Requests", icon: ClipboardList },
   { href: "/admin/reports", label: "Reports", icon: FileText },
   { href: "/admin/notifications", label: "Notifications", icon: Bell },
+  { href: "/admin/audit", label: "Audit log", icon: ScrollText },
   { href: "/admin/settings", label: "Settings", icon: Settings },
   { href: "/admin/profile", label: "Profile", icon: User },
 ];
@@ -38,6 +39,7 @@ function skeletonLayout(href: string): "page" | "table" | "list" | "stats-table"
   if (href === "/admin") return "stats-table";
   if (href.includes("/employees") || href.includes("/admin/requests") || href.includes("/attendance") || href.includes("/salary")) return "table";
   if (href.includes("notifications") || href === "/requests") return "list";
+  if (href === "/admin/audit") return "table";
   return "page";
 }
 
@@ -50,6 +52,7 @@ const PAGE_BANNERS: Record<string, { art: PageArt; title: string; subtitle: stri
   "/admin/requests": { art: "requests", title: "Requests", subtitle: "Review requests from employees, and send overtime requests." },
   "/admin/reports": { art: "reports", title: "Reports", subtitle: "Payroll totals, unpaid employees, and overtime." },
   "/admin/notifications": { art: "notifications", title: "Notifications", subtitle: "Updates about employees, leave, and payroll." },
+  "/admin/audit": { art: "reports", title: "Audit log", subtitle: "Who changed employees, pay, requests, and settings." },
   "/admin/settings": { art: "settings", title: "Settings", subtitle: "Company name, overtime pay, and holidays." },
   "/admin/profile": { art: "profile", title: "My Profile", subtitle: "Manage your personal information and account settings." },
   "/dashboard": { art: "dashboard", title: "Dashboard", subtitle: "Your salary, attendance, and requests for this month." },

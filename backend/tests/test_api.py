@@ -412,6 +412,33 @@ def test_add_employee_sends_welcome_email():
     set_inactive(admin, employee_id)
 
 
+def test_set_active_stays_saved_when_the_notice_fails():
+    from unittest.mock import patch
+
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Active Again",
+            "position": "QA Engineer",
+            "per_day_fee": 900,
+            "email": "active.again@gmail.com",
+            "password": "tempPass1",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    employee_id = created.json()["id"]
+    pay_current_month(admin, employee_id)
+    assert set_inactive(admin, employee_id).status_code == 204
+    with patch("app.routers.employees.mail.send_active", side_effect=OSError("mail down")):
+        restored = client.post(f"/employees/{employee_id}/active", headers=admin)
+    assert restored.status_code == 204, restored.text
+    names = [row["name"] for row in client.get("/employees", headers=admin).json()]
+    assert "Active Again" in names
+
+
 def test_human_resources_job_is_an_admin_who_still_gets_paid(monkeypatch):
     monkeypatch.setattr(store, "time_in_too_early", lambda now=None: False)
     monkeypatch.setattr(store, "time_window_closed", lambda now=None: False)
@@ -488,6 +515,13 @@ def test_human_resources_job_is_an_admin_who_still_gets_paid(monkeypatch):
     assert demoted.json()["role"] == "employee"
     assert client.get("/employees", headers=staff_headers).status_code == 403
 
+    own = client.post(
+        f"/employees/{employee_id}/inactive",
+        json={"reason": "Resigned", "notes": ""},
+        headers=headers,
+    )
+    assert own.status_code == 409, own.text
+    assert "own account" in own.json()["detail"].lower()
     pay_current_month(admin, employee_id)
     assert set_inactive(admin, employee_id).status_code == 204
     assert client.post("/auth/login", json={"email": "new.hr@gmail.com", "password": "demo1234"}).status_code == 401
@@ -988,6 +1022,59 @@ def test_new_employee_must_finish_setup():
     assert demo.json()["user"]["must_complete_profile"] is False
 
 
+def test_new_human_resources_must_finish_setup():
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "New Admin",
+            "position": "Human Resources",
+            "per_day_fee": 1000,
+            "email": "new.admin.setup@gmail.com",
+            "password": "demo1234",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["role"] == "admin"
+    signed = client.post("/auth/login", json={"email": "new.admin.setup@gmail.com", "password": "demo1234"})
+    assert signed.status_code == 200, signed.text
+    user = signed.json()["user"]
+    assert user["role"] == "admin"
+    assert user["must_change_password"] is True
+    assert user["must_complete_profile"] is True
+    headers = {"Authorization": f"Bearer {signed.json()['token']}"}
+    blocked = client.patch(
+        "/auth/profile",
+        json={"name": "New Admin", "email": "new.admin.setup@gmail.com", "location": "Quezon City"},
+        headers=headers,
+    )
+    assert blocked.status_code == 422, blocked.text
+    changed = client.post(
+        "/auth/password",
+        json={"current_password": "demo1234", "new_password": "Newpass1!"},
+        headers=headers,
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["user"]["must_change_password"] is False
+    assert changed.json()["user"]["must_complete_profile"] is True
+    filled = client.patch(
+        "/auth/profile",
+        json={
+            "name": "New Admin",
+            "email": "new.admin.setup@gmail.com",
+            "location": "Quezon City",
+            "phone": "09181234567",
+        },
+        headers={"Authorization": f"Bearer {changed.json()['token']}"},
+    )
+    assert filled.status_code == 200, filled.text
+    assert filled.json()["must_complete_profile"] is False
+    assert filled.json()["location"] == "Quezon City"
+    assert filled.json()["phone"] == "09181234567"
+
+
 def test_employee_edits_name_email_and_address():
     admin = login("admin@fsudopay.demo")
     created = client.post(
@@ -1019,7 +1106,7 @@ def test_employee_edits_name_email_and_address():
     assert renamed.status_code == 200, renamed.text
     assert renamed.json()["name"] == "Hanna Reyes"
     assert renamed.json()["email"] == "admin@fsudopay.demo"
-    assert renamed.json()["location"] == ""
+    assert renamed.json()["location"] == "Somewhere"
     restored = client.patch(
         "/auth/profile",
         json={"name": "Hannah Reyes", "email": "admin@fsudopay.demo", "location": ""},
@@ -1462,3 +1549,216 @@ def test_forgot_password_json_reset_replaces_the_old_password():
     assert client.post("/auth/login", json={"email": email, "password": "demo1234"}).status_code == 401
     assert client.post("/auth/login", json={"email": email, "password": "Newpass1!"}).status_code == 200
     store.set_password(store.find_user_by_email(email), "demo1234")
+
+
+def test_audit_log_records_changes_and_cannot_be_edited():
+    admin = login("admin@fsudopay.demo")
+    employee = login("employee@fsudopay.demo")
+    assert client.get("/audit", headers=employee).status_code == 403
+    before = client.get("/audit", headers=admin)
+    assert before.status_code == 200, before.text
+    client.post("/me/time-in", headers=employee)
+    notes = client.get("/notifications", headers=admin).json()
+    if notes:
+        client.patch(f"/notifications/{notes[0]['id']}/read", headers=admin)
+    assert [row["id"] for row in client.get("/audit", headers=admin).json()] == [row["id"] for row in before.json()]
+
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Audit Subject",
+            "position": "QA Engineer",
+            "per_day_fee": 900,
+            "email": "audit.subject@gmail.com",
+            "password": "SecretPass1",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    employee_id = created.json()["id"]
+    listed = client.get("/audit", headers=admin)
+    assert listed.status_code == 200, listed.text
+    assert "SecretPass1" not in listed.text
+    assert "password" not in listed.text.lower()
+    added = next(row for row in listed.json() if row["action"] == "employee.added" and row["subject_name"] == "Audit Subject")
+    assert added["actor_name"] == "Hannah Reyes"
+    assert added["actor_role"] == "admin"
+    assert added["after"]["email"] == "audit.subject@gmail.com"
+    assert added["after"]["position"] == "QA Engineer"
+    assert added["before"] is None
+
+    edited = client.patch(f"/employees/{employee_id}", json={"per_day_fee": 1100}, headers=admin)
+    assert edited.status_code == 200, edited.text
+    fee = _audit_for("Audit Subject", "employee.updated")
+    assert fee["before"]["per_day_fee"] == 900
+    assert fee["after"]["per_day_fee"] == 1100
+
+    hired = login("audit.subject@gmail.com", "SecretPass1")
+    filed = client.post(
+        "/me/requests",
+        json={"type": "leave", "start_date": "2027-03-01", "end_date": "2027-03-02", "reason": "Trip"},
+        headers=hired,
+    )
+    assert filed.status_code == 201, filed.text
+    assert client.delete(f"/me/requests/{filed.json()['id']}", headers=hired).status_code == 204
+    cancelled = _audit_for("Audit Subject", "request.cancelled")
+    assert cancelled["actor_role"] == "employee"
+    assert cancelled["before"]["type"] == "leave"
+    assert cancelled["after"]["status"] == "cancelled"
+    second = client.post(
+        "/me/requests",
+        json={"type": "half-day", "start_date": "2027-04-01", "end_date": "2027-04-01", "reason": "Errand"},
+        headers=hired,
+    )
+    assert second.status_code == 201, second.text
+    approved = client.patch(f"/requests/{second.json()['id']}", json={"status": "approved"}, headers=admin)
+    assert approved.status_code == 200, approved.text
+    assert _audit_for("Audit Subject", "request.approved")["actor_role"] == "admin"
+
+    day = "2027-06-15"
+    sent = client.post(
+        "/overtime-requests",
+        json={"employee_ids": [employee_id], "work_date": day, "day_length": "whole", "reason": "Launch"},
+        headers=admin,
+    )
+    assert sent.status_code == 201, sent.text
+    overtime_id = sent.json()["created"][0]["id"]
+    rejected = client.patch(
+        f"/me/overtime-requests/{overtime_id}",
+        json={"status": "rejected", "decision_note": "Out of town"},
+        headers=hired,
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert _audit_for("Audit Subject", "overtime.sent")["actor_role"] == "admin"
+    assert _audit_for("Audit Subject", "overtime.rejected")["actor_role"] == "employee"
+
+    role = client.patch(f"/employees/{employee_id}", json={"position": "Human Resources"}, headers=admin)
+    assert role.status_code == 200, role.text
+    changed = _audit_for("Audit Subject", "employee.role_changed")
+    assert changed["before"]["role"] == "employee"
+    assert changed["after"]["role"] == "admin"
+    pay_current_month(admin, employee_id)
+    paid = _audit_for("Audit Subject", "payroll.paid")
+    assert paid["after"]["paid"] is True
+    keeper = client.post(
+        "/employees",
+        json={
+            "name": "HR Keeper",
+            "position": "Human Resources",
+            "per_day_fee": 1000,
+            "email": "hr.keeper@gmail.com",
+            "password": "SecretPass1",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert keeper.status_code == 201, keeper.text
+    moved = client.patch(f"/employees/{employee_id}", json={"position": "QA Engineer"}, headers=admin)
+    assert moved.status_code == 200, moved.text
+
+    assert set_inactive(admin, employee_id).status_code == 204
+    removed = _audit_for("Audit Subject", "employee.deleted")
+    assert removed["before"]["name"] == "Audit Subject"
+    assert removed["before"]["email"] == "audit.subject@gmail.com"
+    assert removed["after"]["status"] == "inactive"
+
+    today = date.today().isoformat()
+    filtered = client.get(
+        "/audit",
+        params={"person": "Audit Subject", "actor_role": "admin", "action": "employee.deleted", "date": today},
+        headers=admin,
+    )
+    assert filtered.status_code == 200, filtered.text
+    assert [row["action"] for row in filtered.json()] == ["employee.deleted"]
+    people = client.get("/audit", params={"person": "Audit Subject"}, headers=admin).json()
+    assert people[0]["action"] == "employee.deleted"
+    employee_rows = client.get(
+        "/audit",
+        params={"actor_role": "employee", "action": "request.cancelled", "person": "Audit Subject"},
+        headers=admin,
+    ).json()
+    assert employee_rows and employee_rows[0]["actor_role"] == "employee"
+    assert client.patch(f"/audit/{removed['id']}", json={"summary": "changed"}, headers=admin).status_code == 404
+    assert client.delete(f"/audit/{removed['id']}", headers=admin).status_code == 404
+    kept = _audit_for("Audit Subject", "employee.deleted")
+    assert kept["summary"] == removed["summary"]
+    assert kept["before"] == removed["before"]
+
+    settings = client.get("/settings", headers=admin).json()
+    updated = client.patch("/settings", json={"ot_hourly_rate": settings["ot_hourly_rate"] + 1}, headers=admin)
+    assert updated.status_code == 200, updated.text
+    change = next(row for row in client.get("/audit", headers=admin).json() if row["action"] == "settings.updated")
+    assert change["before"]["ot_hourly_rate"] == settings["ot_hourly_rate"]
+    assert change["after"]["ot_hourly_rate"] == settings["ot_hourly_rate"] + 1
+    assert "password" not in str(change).lower()
+    client.patch("/settings", json={"ot_hourly_rate": settings["ot_hourly_rate"]}, headers=admin)
+
+
+def test_the_company_keeps_one_human_resources_admin():
+    admin = login("admin@fsudopay.demo")
+    kept = client.post(
+        "/employees",
+        json={
+            "name": "Guard HR",
+            "position": "Human Resources",
+            "per_day_fee": 1000,
+            "email": "guard.hr@gmail.com",
+            "password": "SecretPass1",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert kept.status_code == 201, kept.text
+    kept_id = kept.json()["id"]
+    extra = client.post(
+        "/employees",
+        json={
+            "name": "Second HR",
+            "position": "Human Resources",
+            "per_day_fee": 1000,
+            "email": "second.hr@gmail.com",
+            "password": "SecretPass1",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert extra.status_code == 201, extra.text
+    roles = client.get("/job-roles", headers=admin).json()
+    role = next(row for row in roles if row["title"].strip().casefold() == "human resources")
+    renamed = client.patch(f"/job-roles/{role['id']}", json={"title": "People Team"}, headers=admin)
+    assert renamed.status_code == 422, renamed.text
+    assert "per day fee" in renamed.json()["detail"].lower()
+    days = client.patch(f"/job-roles/{role['id']}", json={"work_days": [6]}, headers=admin)
+    assert days.status_code == 422, days.text
+    fee = client.patch(f"/job-roles/{role['id']}", json={"per_day_fee": role["per_day_fee"]}, headers=admin)
+    assert fee.status_code == 200, fee.text
+    assert fee.json()["title"] == role["title"]
+    assert client.delete(f"/job-roles/{role['id']}", headers=admin).status_code == 409
+    people = client.get("/employees", headers=admin).json()
+    for person in people:
+        if person["id"] == kept_id or person["position"].strip().casefold() != "human resources":
+            continue
+        moved = client.patch(f"/employees/{person['id']}", json={"position": "QA Engineer"}, headers=admin)
+        assert moved.status_code == 200, moved.text
+    blocked = client.patch(f"/employees/{kept_id}", json={"position": "QA Engineer"}, headers=admin)
+    assert blocked.status_code == 409, blocked.text
+    assert "at least one" in blocked.json()["detail"].lower()
+    signed = client.post("/auth/login", json={"email": "guard.hr@gmail.com", "password": "SecretPass1"})
+    assert signed.status_code == 200, signed.text
+    own = client.post(
+        f"/employees/{kept_id}/inactive",
+        json={"reason": "Resigned", "notes": ""},
+        headers={"Authorization": f"Bearer {signed.json()['token']}"},
+    )
+    assert own.status_code == 409, own.text
+    assert "own account" in own.json()["detail"].lower()
+    pay_current_month(admin, kept_id)
+    assert set_inactive(admin, kept_id).status_code == 204
+
+
+def _audit_for(person: str, action: str) -> dict:
+    admin = login("admin@fsudopay.demo")
+    rows = client.get("/audit", params={"person": person, "action": action}, headers=admin).json()
+    assert rows, action
+    return rows[0]

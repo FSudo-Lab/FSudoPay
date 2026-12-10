@@ -11,6 +11,7 @@ import {
   formatClock,
   formatPeso,
   formatTimeInOpens,
+  formatRegularAutoOut,
   formatTimeOutCloses,
   formatWorked,
   formatWorkedLength,
@@ -87,11 +88,26 @@ export default function AttendancePage() {
 
   useEffect(() => {
     if (!ready) return;
-    api
-      .myTime()
-      .then(setPunch)
-      .catch((e: unknown) => setPunchError(errorMessage(e, "Could not load your time.")))
-      .finally(() => setLoading(false));
+    let active = true;
+    function load() {
+      api
+        .myTime()
+        .then((row) => {
+          if (active) setPunch(row);
+        })
+        .catch((e: unknown) => {
+          if (active) setPunchError(errorMessage(e, "Could not load your time."));
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    }
+    load();
+    const timer = window.setInterval(load, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [ready]);
 
   useEffect(() => {
@@ -253,9 +269,14 @@ export default function AttendancePage() {
               {!punch?.time_in && tooEarly && !windowClosed && !punch?.on_leave ? (
                 <p className="mt-2 text-sm text-muted">Time in opens at {formatTimeInOpens()}.</p>
               ) : null}
+              {punch?.time_in && !punch.time_out ? (
+                <p className="mt-2 text-sm text-muted">
+                  Time out is automatic at {formatRegularAutoOut()} unless your overtime request for today is approved.
+                </p>
+              ) : null}
               {windowClosed ? (
                 <p className="mt-2 text-sm text-muted">
-                  Time out is automatic at {formatTimeOutCloses()} for everyone still timed in.
+                  The time window closes at {formatTimeOutCloses()}. Approved overtime stays open until the requested end time, and no later than that.
                 </p>
               ) : null}
               {punchError && <p className="mt-2 text-sm text-red-600">{punchError}</p>}

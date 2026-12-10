@@ -24,6 +24,7 @@ from .clock import (
     TIME_IN_OPENS,
     TIME_IN_OPENS_MESSAGE,
     TIME_WINDOW_CLOSED_MESSAGE,
+    approved_overtime_close,
     close_open_punch,
     punch_complete,
     time_in_too_early,
@@ -726,8 +727,25 @@ def _payable_days() -> dict[str, set[date]]:
     return payable
 
 
+def _employee_id_for_user(user_id: str) -> str | None:
+    user = next((row for row in _state.get("users", []) if row.get("id") == user_id), None)
+    employee_id = (user or {}).get("employee_id")
+    return str(employee_id) if employee_id else None
+
+
+def _auto_close_at(employee_id: str | None, work_date: date | str):
+    rows = []
+    if employee_id:
+        rows = [
+            item
+            for item in _state.get("employee_requests", [])
+            if item.get("employee_id") == employee_id
+        ]
+    return approved_overtime_close(work_date, rows)
+
+
 def _auto_close_open_punches() -> None:
-    """Stamp 10:00 PM on every employee and HR punch still open after closing."""
+    """Stamp 5:00 PM, or an approved overtime end, on punches still open."""
     changed = False
     for employee_id, days in _state.get("punches", {}).items():
         if not isinstance(days, dict):
@@ -735,15 +753,16 @@ def _auto_close_open_punches() -> None:
         emp = _state["employees"].get(employee_id)
         fee = float(emp["per_day_fee"]) if emp else None
         for day, row in days.items():
-            if isinstance(row, dict) and close_open_punch(row, day):
+            if isinstance(row, dict) and close_open_punch(row, day, close_at=_auto_close_at(employee_id, day)):
                 if fee is not None:
                     row.setdefault("per_day_fee", fee)
                 changed = True
-    for days in _state.setdefault("staff_punches", {}).values():
+    for user_id, days in _state.setdefault("staff_punches", {}).items():
         if not isinstance(days, dict):
             continue
+        employee_id = _employee_id_for_user(user_id)
         for day, row in days.items():
-            if isinstance(row, dict) and close_open_punch(row, day):
+            if isinstance(row, dict) and close_open_punch(row, day, close_at=_auto_close_at(employee_id, day)):
                 changed = True
     if changed:
         _save()
@@ -1313,7 +1332,7 @@ def staff_time_out(user_id: str) -> dict | None | bool:
         if not row or not row.get("time_in"):
             return False
         if not row.get("time_out"):
-            if close_open_punch(row, key):
+            if close_open_punch(row, key, close_at=_auto_close_at(_employee_id_for_user(user_id), key)):
                 _save()
                 return _punch_fields(row)
             now = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -1436,7 +1455,7 @@ def time_out(employee_id: str) -> dict | None | bool:
         if not row or not row.get("time_in"):
             return False
         if not row.get("time_out"):
-            if close_open_punch(row, key):
+            if close_open_punch(row, key, close_at=_auto_close_at(employee_id, key)):
                 row.setdefault("per_day_fee", float(_state["employees"][employee_id]["per_day_fee"]))
                 _save()
                 return _employee_punch(employee_id, key, row)

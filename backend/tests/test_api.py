@@ -897,35 +897,95 @@ def test_time_in_blocked_after_ten(monkeypatch):
     assert "10:00" in blocked.json()["detail"]
 
 
-def test_auto_timeout_at_ten_for_employee_and_hr(monkeypatch):
+def _freeze_manila(monkeypatch, hour: int, minute: int) -> None:
+    monkeypatch.setattr(
+        clock,
+        "now_manila",
+        lambda now=None, hour=hour, minute=minute: datetime.now(clock.MANILA).replace(
+            hour=hour, minute=minute, second=0, microsecond=0
+        ),
+    )
+
+
+def test_auto_timeout_at_five_for_employee_and_hr(monkeypatch):
     monkeypatch.setattr(store, "time_in_too_early", lambda now=None: False)
     monkeypatch.setattr(store, "time_window_closed", lambda now=None: False)
-    monkeypatch.setattr(
-        clock,
-        "now_manila",
-        lambda now=None: datetime.now(clock.MANILA).replace(hour=12, minute=0, second=0, microsecond=0),
-    )
+    _freeze_manila(monkeypatch, 12, 0)
     employee = login("employee@fsudopay.demo")
     admin = login("admin@fsudopay.demo")
+    today = date.today().isoformat()
+    store._state.get("punches", {}).get("e-1", {}).pop(today, None)
     assert client.post("/me/time-in", headers=employee).status_code == 200
     assert client.post("/me/time-in", headers=admin).status_code == 200
-    monkeypatch.setattr(
-        clock,
-        "now_manila",
-        lambda now=None: datetime.now(clock.MANILA).replace(hour=22, minute=5, second=0, microsecond=0),
-    )
-    monkeypatch.setattr(store, "time_window_closed", lambda now=None: True)
+    _freeze_manila(monkeypatch, 17, 5)
     for headers in (employee, admin):
         punch = client.get("/me/time", headers=headers)
         assert punch.status_code == 200, punch.text
         assert punch.json()["time_out"]
-        assert "T22:00:00" in punch.json()["time_out"]
+        assert "T17:00:00" in punch.json()["time_out"]
         later = client.post("/me/time-out", headers=headers)
         assert later.status_code == 200, later.text
         assert later.json()["time_out"] == punch.json()["time_out"]
-        again = client.post("/me/time-in", headers=headers)
-        assert again.status_code == 200, again.text
-        assert again.json()["time_out"] == punch.json()["time_out"]
+
+
+def test_approved_overtime_delays_auto_timeout(monkeypatch):
+    monkeypatch.setattr(store, "time_in_too_early", lambda now=None: False)
+    monkeypatch.setattr(store, "time_window_closed", lambda now=None: False)
+    employee = login("employee@fsudopay.demo")
+    admin = login("admin@fsudopay.demo")
+    today = date.today().isoformat()
+    store._state.get("punches", {}).get("e-1", {}).pop(today, None)
+    filed = client.post(
+        "/me/requests",
+        json={
+            "type": "overtime",
+            "start_date": today,
+            "end_date": today,
+            "reason": "Release",
+            "schedule": [{"work_date": today, "time_from": "17:00", "time_to": "22:00"}],
+        },
+        headers=employee,
+    )
+    assert filed.status_code == 201, filed.text
+    request_id = filed.json()["id"]
+    try:
+        _freeze_manila(monkeypatch, 12, 0)
+        assert client.post("/me/time-in", headers=employee).status_code == 200
+        _freeze_manila(monkeypatch, 17, 5)
+        pending = client.get("/me/time", headers=employee)
+        assert pending.status_code == 200, pending.text
+        assert "T17:00:00" in pending.json()["time_out"]
+
+        store._state.get("punches", {}).get("e-1", {}).pop(today, None)
+        approved = client.patch(f"/requests/{request_id}", json={"status": "approved"}, headers=admin)
+        assert approved.status_code == 200, approved.text
+        _freeze_manila(monkeypatch, 12, 0)
+        assert client.post("/me/time-in", headers=employee).status_code == 200
+        _freeze_manila(monkeypatch, 17, 5)
+        staying = client.get("/me/time", headers=employee)
+        assert staying.status_code == 200, staying.text
+        assert staying.json()["time_out"] is None
+        _freeze_manila(monkeypatch, 22, 5)
+        closed = client.get("/me/time", headers=employee)
+        assert closed.status_code == 200, closed.text
+        assert "T22:00:00" in closed.json()["time_out"]
+
+        saved = next(row for row in store._state["employee_requests"] if row["id"] == request_id)
+        saved["schedule"][0]["time_to"] = "20:00"
+        store._state.get("punches", {}).get("e-1", {}).pop(today, None)
+        _freeze_manila(monkeypatch, 12, 0)
+        assert client.post("/me/time-in", headers=employee).status_code == 200
+        _freeze_manila(monkeypatch, 17, 5)
+        until_eight = client.get("/me/time", headers=employee)
+        assert until_eight.json()["time_out"] is None
+        _freeze_manila(monkeypatch, 20, 5)
+        eight = client.get("/me/time", headers=employee)
+        assert "T20:00:00" in eight.json()["time_out"]
+    finally:
+        store._state.get("punches", {}).get("e-1", {}).pop(today, None)
+        store._state["employee_requests"] = [
+            row for row in store._state.get("employee_requests", []) if row.get("id") != request_id
+        ]
 
 
 def test_profile_photo_and_password():

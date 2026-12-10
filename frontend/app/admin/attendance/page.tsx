@@ -2,7 +2,7 @@
 
 import { ChevronDown, ChevronRight, Clock, Coffee, Loader2, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Button, Card, ErrorNote, LateBadge, LoadError, LoadingState, PageBanner } from "@/components/ui";
+import { Button, Card, ErrorNote, LateBadge, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
 import { api, type AttendanceRow, type TimePunch } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -328,7 +328,50 @@ export default function HrAttendancePage() {
         ) : listed.length === 0 ? (
           <p className="mt-6 text-sm text-muted">No employees match this search.</p>
         ) : (
-          <div className="mt-4 overflow-x-auto">
+          <>
+          <PhoneRecords>
+            {listed.map((row) => (
+              <PhoneRecord
+                key={row.employee_id}
+                title={
+                  <>
+                    {row.name}
+                    {row.employee_id === user?.employee_id && (
+                      <span className="ml-2 inline-flex align-middle rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">You</span>
+                    )}
+                  </>
+                }
+                detail={row.position}
+                badge={
+                  row.time_in && !row.time_out ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                      In
+                      <span className="tabular-nums">{formatClock(row.time_in)}</span>
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-paper px-2.5 py-1 text-xs font-semibold text-muted">
+                      {row.time_out ? "Out" : "Not timed in"}
+                    </span>
+                  )
+                }
+              >
+                <PhoneFacts
+                  items={[
+                    { label: "Time in", value: <>{formatClock(row.time_in)}{isLateTimeIn(row.time_in) ? <LateBadge /> : null}</> },
+                    { label: "Time out", value: formatClock(row.time_out) },
+                    { label: "Worked", value: row.time_in ? formatWorked(row.time_in, row.time_out, row.breaks, now) : "—" },
+                    {
+                      label: "Breaks",
+                      value: row.breaks.length === 0
+                        ? "—"
+                        : row.breaks.map((item, index) => `${formatClock(item.start)} to ${item.end ? formatClock(item.end) : "now"}`).join(", "),
+                    },
+                  ]}
+                />
+              </PhoneRecord>
+            ))}
+          </PhoneRecords>
+          <div className="mt-4 hidden overflow-x-auto md:block">
             <table className="w-full min-w-[68rem] table-fixed text-left text-sm">
               <colgroup>
                 <col className="w-[18%]" />
@@ -403,6 +446,7 @@ export default function HrAttendancePage() {
               </tbody>
             </table>
           </div>
+          </>
         )}
       </Card>
       </>

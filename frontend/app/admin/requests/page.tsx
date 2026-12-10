@@ -2,7 +2,7 @@
 
 import { ChevronDown, Clock, Loader2, Search, Send, X } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
 import { api, notifyNotificationsChanged, type Employee, type EmployeeRequestRecord, type HrOvertimeRecord } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -254,7 +254,7 @@ export default function EmployeeRequests() {
   return (
     <>
       <PageBanner art="requests" title="Requests" subtitle="Review requests from employees, and send overtime requests." />
-      <div className="mb-6 flex w-fit gap-1 rounded-2xl border border-line bg-white p-1">
+      <div className="mb-6 flex w-full gap-1 rounded-2xl border border-line bg-white p-1 sm:w-fit">
         {([
           ["from-employee", "From employee"],
           ["mine", "My request"],
@@ -263,7 +263,7 @@ export default function EmployeeRequests() {
             key={value}
             type="button"
             onClick={() => setTab(value)}
-            className={`rounded-xl px-5 py-2 text-sm font-semibold transition ${
+            className={`flex-1 rounded-xl px-3 py-2 text-sm font-semibold transition sm:flex-none sm:px-5 ${
               tab === value ? "bg-navy text-white shadow" : "text-muted hover:text-heading"
             }`}
           >
@@ -280,29 +280,29 @@ export default function EmployeeRequests() {
         ) : <>
         {tab === "mine" && (
           <div className="space-y-6">
-            <div className="flex flex-wrap items-center gap-3">
-              <Button type="button" onClick={openOvertime}>
+            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+              <Button type="button" className="w-full sm:w-auto" onClick={openOvertime}>
                 <Clock className="size-4" />
                 Request overtime
               </Button>
-              <span className="relative block">
+              <span className="relative block w-full sm:w-52">
                 <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
                 <input
                   value={sentQuery}
                   onChange={(event) => setSentQuery(event.target.value)}
                   placeholder="Search name"
                   aria-label="Search sent requests by name"
-                  className="w-full rounded-full border border-line bg-white py-2 pr-4 pl-9 text-sm text-heading placeholder:text-muted/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 sm:w-52"
+                  className="w-full rounded-full border border-line bg-white py-2 pr-4 pl-9 text-sm text-heading placeholder:text-muted/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
                 />
               </span>
-              <label className="flex items-center gap-3 text-sm text-muted">
+              <label className="flex w-full items-center gap-3 text-sm text-muted sm:w-auto">
                 Position
-                <span className="relative inline-flex items-center">
+                <span className="relative inline-flex min-w-0 flex-1 items-center sm:flex-none">
                   <select
                     value={jobs.includes(sentJob) ? sentJob : "all"}
                     onChange={(event) => setSentJob(event.target.value)}
                     aria-label="Filter sent requests by position"
-                    className="cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+                    className="w-full cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
                   >
                     <option value="all">All positions</option>
                     {jobs.map((job) => (
@@ -312,14 +312,14 @@ export default function EmployeeRequests() {
                   <ChevronDown className="pointer-events-none absolute right-3 size-4 text-violet" aria-hidden />
                 </span>
               </label>
-              <label className="flex items-center gap-3 text-sm text-muted">
+              <label className="flex w-full items-center gap-3 text-sm text-muted sm:w-auto">
                 Status
-                <span className="relative inline-flex items-center">
+                <span className="relative inline-flex min-w-0 flex-1 items-center sm:flex-none">
                   <select
                     value={sentStatus}
                     onChange={(event) => setSentStatus(event.target.value)}
                     aria-label="Filter sent requests by status"
-                    className="cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+                    className="w-full cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
                   >
                     <option value="all">All</option>
                     <option value="pending">Pending</option>
@@ -341,7 +341,21 @@ export default function EmployeeRequests() {
                   {sent.length === 0 ? "No overtime requests sent yet." : "No requests match this search."}
                 </p>
               ) : (
-                <div className="mt-4 overflow-x-auto">
+                <>
+                <PhoneRecords>
+                  {visibleSent.map((row) => (
+                    <PhoneRecord
+                      key={row.id}
+                      title={row.name || "Employee"}
+                      detail="Overtime"
+                      badge={<span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${overtimeStatusClass(row.status)}`}>{overtimeStatusLabel(row.status)}</span>}
+                    >
+                      <PhoneFacts items={[{ label: "Date", value: formatRequestDate(row.work_date) }]} />
+                      <Button variant="outline" className="mt-3 w-full" onClick={() => setSelectedSent(row)}>View details</Button>
+                    </PhoneRecord>
+                  ))}
+                </PhoneRecords>
+                <div className="mt-4 hidden overflow-x-auto md:block">
                   <table className="w-full min-w-[44rem] text-left text-sm">
                     <thead>
                       <tr className="border-y border-line text-xs font-semibold tracking-[0.12em] text-muted uppercase">
@@ -371,31 +385,32 @@ export default function EmployeeRequests() {
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </Card>
           </div>
         )}
 
         {tab === "from-employee" && <>
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="relative block">
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+          <span className="relative block w-full sm:w-52">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
             <input
               value={nameQuery}
               onChange={(event) => setNameQuery(event.target.value)}
               placeholder="Search name"
               aria-label="Search by name"
-              className="w-full rounded-full border border-line bg-white py-2 pr-4 pl-9 text-sm text-heading placeholder:text-muted/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 sm:w-52"
+              className="w-full rounded-full border border-line bg-white py-2 pr-4 pl-9 text-sm text-heading placeholder:text-muted/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
             />
           </span>
-          <label className="flex items-center gap-3 text-sm text-muted">
+          <label className="flex w-full items-center gap-3 text-sm text-muted sm:w-auto">
             Position
-            <span className="relative inline-flex items-center">
+            <span className="relative inline-flex min-w-0 flex-1 items-center sm:flex-none">
               <select
                 value={jobs.includes(jobFilter) ? jobFilter : "all"}
                 onChange={(event) => setJobFilter(event.target.value)}
                 aria-label="Filter by position"
-                className="cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+                className="w-full cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
               >
                 <option value="all">All positions</option>
                 {jobs.map((job) => (
@@ -405,14 +420,14 @@ export default function EmployeeRequests() {
               <ChevronDown className="pointer-events-none absolute right-3 size-4 text-violet" aria-hidden />
             </span>
           </label>
-          <label className="flex items-center gap-3 text-sm text-muted">
+          <label className="flex w-full items-center gap-3 text-sm text-muted sm:w-auto">
             Status
-            <span className="relative inline-flex items-center">
+            <span className="relative inline-flex min-w-0 flex-1 items-center sm:flex-none">
               <select
                 value={statusFilter}
                 onChange={(event) => setStatusFilter(event.target.value)}
                 aria-label="Filter by status"
-                className="cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+                className="w-full cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
               >
                 <option value="all">All</option>
                 <option value="pending">Pending</option>
@@ -430,8 +445,30 @@ export default function EmployeeRequests() {
               {requests.length === 0 ? "No requests yet." : "No requests match this search."}
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-176 text-left text-sm">
+            <>
+            <PhoneRecords>
+              {visible.map((row) => (
+                <PhoneRecord
+                  key={row.id}
+                  title={row.name}
+                  detail={labelFor(row.type)}
+                  badge={<StatusPill status={row.status} />}
+                  highlight={row.status === "pending"}
+                >
+                  <PhoneFacts
+                    items={[
+                      { label: "Dates", value: `${formatRequestDate(row.start_date)} – ${formatRequestDate(row.end_date)}` },
+                      { label: "Days", value: requestDays(row.start_date, row.end_date) },
+                    ]}
+                  />
+                  <Button variant="outline" className="mt-3 w-full" onClick={() => openDetails(row)}>
+                    View details
+                  </Button>
+                </PhoneRecord>
+              ))}
+            </PhoneRecords>
+            <div className="hidden overflow-x-auto md:block">
+              <table className="w-full min-w-[44rem] text-left text-sm">
                 <thead>
                   <tr className="border-b border-line text-xs font-semibold tracking-[0.12em] text-muted uppercase">
                     <th className="px-6 py-4">Employee</th>
@@ -469,6 +506,7 @@ export default function EmployeeRequests() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </Card>
         </>}

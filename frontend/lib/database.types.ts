@@ -253,59 +253,6 @@ export type Database = {
         };
         Relationships: [];
       };
-      reports: {
-        Row: {
-          id: string;
-          title: string;
-          period: string;
-          summary: string;
-        };
-        Insert: {
-          id: string;
-          title: string;
-          period: string;
-          summary?: string;
-        };
-        Update: {
-          id?: string;
-          title?: string;
-          period?: string;
-          summary?: string;
-        };
-        Relationships: [];
-      };
-      report_lines: {
-        Row: {
-          id: number;
-          report_id: string;
-          sort_order: number;
-          label: string;
-          value: string;
-        };
-        Insert: {
-          id?: number;
-          report_id: string;
-          sort_order: number;
-          label: string;
-          value: string;
-        };
-        Update: {
-          id?: number;
-          report_id?: string;
-          sort_order?: number;
-          label?: string;
-          value?: string;
-        };
-        Relationships: [
-          {
-            foreignKeyName: "report_lines_report_id_fkey";
-            columns: ["report_id"];
-            isOneToOne: false;
-            referencedRelation: "reports";
-            referencedColumns: ["id"];
-          },
-        ];
-      };
       employee_requests: {
         Row: {
           id: string;

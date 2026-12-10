@@ -4,7 +4,7 @@ import { Download } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
-import { Button, Card, LoadError, LoadingState, PageBanner, StatCard, StatusBadge } from "@/components/ui";
+import { Button, Card, LoadError, LoadingState, PageBanner, PhoneFacts, StatCard, StatusBadge } from "@/components/ui";
 import { api, type PayrollDetail } from "@/lib/api";
 import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -546,7 +546,19 @@ export default function ReportsPage() {
               />
             </div>
 
-            <div className="-mx-2 overflow-x-auto px-2">
+            <div className="md:hidden">
+              <PhoneFacts
+                items={[
+                  { label: "Regular", value: dayCount(breakdown.regular_days) },
+                  { label: "Overtime", value: dayCount(breakdown.ot_days) },
+                  { label: "Holiday", value: dayCount(breakdown.holiday_days) },
+                  { label: "Days worked", value: breakdown.days_worked },
+                  { label: "Total", value: formatPeso(breakdown.total_salary) },
+                  { label: "Status", value: <StatusBadge paid={breakdown.paid} /> },
+                ]}
+              />
+            </div>
+            <div className="-mx-2 hidden overflow-x-auto px-2 md:block">
               <table className="w-full min-w-[40rem] text-center text-sm">
                 <thead>
                   <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">

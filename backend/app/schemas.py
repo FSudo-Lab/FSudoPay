@@ -332,19 +332,6 @@ class PayrollEmployeeDetail(PayrollDetail):
     email: str = ""
 
 
-class ReportLine(BaseModel):
-    label: str
-    value: str
-
-
-class ReportOut(BaseModel):
-    id: str
-    title: str
-    period: str
-    summary: str
-    lines: list[ReportLine]
-
-
 class PayrollSummary(BaseModel):
     month: str
     total_payroll: float

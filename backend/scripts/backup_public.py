@@ -21,12 +21,9 @@ TABLES = [
     "holidays",
     "hr_overtime_requests",
     "job_roles",
-    "leaves",
     "notifications",
     "payments",
     "profiles",
-    "report_lines",
-    "reports",
     "staff_attendance",
 ]
 

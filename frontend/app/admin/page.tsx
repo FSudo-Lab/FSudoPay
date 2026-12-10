@@ -3,7 +3,7 @@
 import { ChevronDown, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
-import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, Shimmer, StatCard, StatusBadge, SuccessCheck } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, Shimmer, StatCard, StatusBadge, SuccessCheck } from "@/components/ui";
 import { api, notifyNotificationsChanged, type BreakSpan, type PayrollDay, type PayrollDetail, type PayrollRow, type PayrollSummary } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -162,7 +162,7 @@ export default function AdminPayroll() {
             <StatCard label="Employees paid" value={`${summary.paid_count} / ${summary.employee_count}`} />
           </div>
 
-          <Card className="overflow-x-auto p-0">
+          <Card className="overflow-hidden p-0">
             <div className="flex flex-col gap-3 px-6 pt-5 sm:flex-row sm:items-center sm:justify-between">
               <h2 className="text-lg font-semibold text-heading">Employees</h2>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -197,7 +197,35 @@ export default function AdminPayroll() {
             {listed.length === 0 ? (
               <p className="px-6 py-6 text-sm text-muted">No employees match this search.</p>
             ) : (
-            <table className="mt-2 w-full min-w-176 text-left text-sm">
+            <>
+            <PhoneRecords>
+              {listed.map((r) => (
+                <PhoneRecord key={r.employee_id} title={r.name} detail={r.position} badge={<StatusBadge paid={r.paid} />}>
+                  <PhoneFacts
+                    items={[
+                      { label: "Days", value: r.days_worked },
+                      { label: "OT", value: r.ot_days },
+                      { label: "Per day", value: formatPeso(r.per_day_fee) },
+                      { label: "Salary", value: formatPeso(r.total_salary) },
+                    ]}
+                  />
+                  <div className="mt-3 flex flex-col gap-2">
+                    <Button variant="outline" className="w-full" onClick={() => { setDetail(null); setDetailId(r.employee_id); }}>
+                      View details
+                    </Button>
+                    {r.paid ? (
+                      <p className="py-2 text-center text-sm font-semibold text-emerald-700">Paid</p>
+                    ) : (
+                      <Button className="w-full" disabled={busyId === r.employee_id} onClick={() => { setPayDetail(null); setPendingPay(r); }}>
+                        Mark as paid
+                      </Button>
+                    )}
+                  </div>
+                </PhoneRecord>
+              ))}
+            </PhoneRecords>
+            <div className="mt-2 hidden overflow-x-auto md:block">
+            <table className="w-full min-w-[44rem] text-left text-sm">
               <thead>
                 <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
                   <th className="px-6 py-4 font-semibold">Employee</th>
@@ -249,6 +277,8 @@ export default function AdminPayroll() {
                 ))}
               </tbody>
             </table>
+            </div>
+            </>
             )}
           </Card>
         </div>
@@ -577,7 +607,27 @@ function DayTable({ days, total }: { days: PayrollDay[]; total: number }) {
     return <p className="mt-3 text-center text-muted">No timed-in days this month.</p>;
   }
   return (
-    <div className="mt-3 overflow-x-auto">
+    <>
+    <ul className="mt-3 divide-y divide-line md:hidden">
+      {days.map((row) => (
+        <li key={row.work_date} className="py-3">
+          <p className="font-medium text-heading">{formatDay(row.work_date)}</p>
+          <PhoneFacts
+            items={[
+              { label: "Time in", value: formatClock(row.time_in) },
+              { label: "Time out", value: formatClock(row.time_out) },
+              { label: "Breaks", value: formatBreaks(row.breaks) },
+              { label: "Earnings", value: row.earnings != null ? formatPeso(row.earnings) : "—" },
+            ]}
+          />
+        </li>
+      ))}
+      <li className="flex items-center justify-between pt-3 font-semibold text-heading">
+        <span>Total</span>
+        <span className="tabular-nums">{formatPeso(total)}</span>
+      </li>
+    </ul>
+    <div className="mt-3 hidden overflow-x-auto md:block">
       <table className="w-full min-w-[36rem] text-left text-sm">
         <thead>
           <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
@@ -611,6 +661,7 @@ function DayTable({ days, total }: { days: PayrollDay[]; total: number }) {
         </tfoot>
       </table>
     </div>
+    </>
   );
 }
 

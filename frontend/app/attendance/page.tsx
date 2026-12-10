@@ -3,7 +3,7 @@
 import { ChevronDown, ChevronRight, Clock, Coffee, Loader2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, LateBadge, LoadError, LoadingState, PageBanner } from "@/components/ui";
+import { Button, Card, LateBadge, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
 import { api, type TimeLog, type TimePunch } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -386,7 +386,28 @@ export default function AttendancePage() {
         ) : records.length === 0 ? (
           <p className="mt-6 text-sm text-muted">No time records for {year}.</p>
         ) : (
-          <div className="mt-4 overflow-x-auto">
+          <>
+          <PhoneRecords>
+            {records.map((row) => (
+              <PhoneRecord
+                key={row.work_date}
+                title={shortDate(row.work_date)}
+                highlight={row.work_date === day}
+                onClick={() => setDay(row.work_date)}
+              >
+                <PhoneFacts
+                  items={[
+                    { label: "Time in", value: <>{formatClock(row.time_in)}{isLateTimeIn(row.time_in) ? <LateBadge /> : null}</> },
+                    { label: "Time out", value: formatClock(row.time_out) },
+                    { label: "Breaks", value: row.breaks.length },
+                    { label: "Worked", value: formatWorked(row.time_in, row.time_out, row.breaks, now) },
+                    { label: "Earnings", value: row.time_out && row.earnings != null ? formatPeso(row.earnings) : "—" },
+                  ]}
+                />
+              </PhoneRecord>
+            ))}
+          </PhoneRecords>
+          <div className="mt-4 hidden overflow-x-auto md:block">
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
@@ -425,6 +446,7 @@ export default function AttendancePage() {
               </tbody>
             </table>
           </div>
+          </>
         )}
       </Card>
       </>

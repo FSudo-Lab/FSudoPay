@@ -3,7 +3,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import auth, store
-from ..schemas import PaidUpdate, PayrollDetail, PayrollEmployeeDetail, PayrollSummary, ReportOut, TotalUpdate
+from ..schemas import PaidUpdate, PayrollDetail, PayrollEmployeeDetail, PayrollSummary, TotalUpdate
 from ..services import mail
 from ..services import payroll as payroll_service
 
@@ -75,11 +75,6 @@ def payroll_employee(
     row["department"] = employee.get("department", "")
     row["email"] = employee.get("email", "")
     return row
-
-
-@router.get("/reports", response_model=list[ReportOut])
-def reports(_: dict = Depends(auth.require_admin)) -> list[dict]:
-    return store.list_reports()
 
 
 @router.patch("/payroll/{employee_id}/{month}/paid")

@@ -35,6 +35,70 @@ export function Button({
   );
 }
 
+/** A stacked list used on phones. The matching table stays visible from the md breakpoint up. */
+export function PhoneRecords({ children }: { children: ReactNode }) {
+  return <ul className="divide-y divide-line md:hidden">{children}</ul>;
+}
+
+export function PhoneRecord({
+  title,
+  detail,
+  badge,
+  highlight = false,
+  onClick,
+  children,
+}: {
+  title: ReactNode;
+  detail?: ReactNode;
+  badge?: ReactNode;
+  highlight?: boolean;
+  onClick?: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <li className={highlight ? "bg-violet/10" : undefined}>
+      <div
+        className={`px-4 py-4 ${onClick ? "cursor-pointer" : ""}`}
+        onClick={onClick}
+        onKeyDown={
+          onClick
+            ? (event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  onClick();
+                }
+              }
+            : undefined
+        }
+        role={onClick ? "button" : undefined}
+        tabIndex={onClick ? 0 : undefined}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="break-words font-semibold text-heading">{title}</p>
+            {detail ? <p className="mt-0.5 break-words text-sm text-muted">{detail}</p> : null}
+          </div>
+          {badge ? <div className="shrink-0">{badge}</div> : null}
+        </div>
+        {children}
+      </div>
+    </li>
+  );
+}
+
+export function PhoneFacts({ items }: { items: { label: string; value: ReactNode }[] }) {
+  return (
+    <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2">
+      {items.map((item) => (
+        <div key={item.label} className="min-w-0">
+          <dt className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">{item.label}</dt>
+          <dd className="mt-0.5 break-words text-sm font-medium text-heading">{item.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function Shimmer({ className = "", accent = false }: { className?: string; accent?: boolean }) {
   return <div className={`${accent ? "shimmer-accent" : "shimmer"} rounded-lg ${className}`} aria-hidden />;
 }

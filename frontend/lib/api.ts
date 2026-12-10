@@ -177,14 +177,6 @@ export interface PayrollDetail extends PayrollRow {
   email?: string;
 }
 
-export interface ReportItem {
-  id: string;
-  title: string;
-  period: string;
-  summary: string;
-  lines: { label: string; value: string }[];
-}
-
 export interface PayrollSummary {
   month: string;
   total_payroll: number;
@@ -390,7 +382,6 @@ export const api = {
   payroll: (month?: string) => request<PayrollSummary>(`/payroll${month ? `?month=${month}` : ""}`),
   payrollDetail: (employeeId: string, month: string) =>
     request<PayrollDetail>(`/payroll/${employeeId}?month=${month}`),
-  reports: () => request<ReportItem[]>("/reports"),
   setPaid: (employeeId: string, month: string, paid: boolean) =>
     request<{ paid: boolean }>(`/payroll/${employeeId}/${month}/paid`, {
       method: "PATCH",
@@ -507,7 +498,6 @@ export function warmupWorkspace(role: Role) {
       () => api.notifications(),
       () => api.requests(),
       () => api.hrOvertime(),
-      () => api.reports(),
       () => api.myTime(),
       () => api.teamAttendance(todayIso()),
     ]);

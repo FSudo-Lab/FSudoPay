@@ -167,58 +167,6 @@ def to_document(today: date | None = None) -> dict:
                 "read": True,
             },
         ],
-        "reports": [
-            {
-                "id": "r-1",
-                "title": "November 2026 payroll",
-                "period": "November 2026",
-                "summary": "Total payroll for the month, split into paid and unpaid.",
-                "lines": [
-                    {"label": "Total payroll", "value": "₱123,550.00"},
-                    {"label": "Paid", "value": "₱0.00"},
-                    {"label": "Unpaid", "value": "₱123,550.00"},
-                    {"label": "Employees paid", "value": "0 / 6"},
-                ],
-            },
-            {
-                "id": "r-2",
-                "title": "Unpaid employees",
-                "period": "November 2026",
-                "summary": "Everyone on the November payroll is still unpaid.",
-                "lines": [
-                    {"label": "Miguel Santos", "value": "₱20,400.00"},
-                    {"label": "Andrea Cruz", "value": "₱21,600.00"},
-                    {"label": "Paolo Mendoza", "value": "₱21,900.00"},
-                    {"label": "Camille Navarro", "value": "₱18,000.00"},
-                    {"label": "Joshua Ramos", "value": "₱25,500.00"},
-                    {"label": "Bianca Villanueva", "value": "₱16,150.00"},
-                ],
-            },
-            {
-                "id": "r-3",
-                "title": "Overtime days",
-                "period": "November 2026",
-                "summary": "Days worked outside an employee's schedule.",
-                "lines": [
-                    {"label": "Paolo Mendoza", "value": "2 overtime days"},
-                    {"label": "Everyone else", "value": "0 overtime days"},
-                ],
-            },
-            {
-                "id": "r-4",
-                "title": "Employees by job",
-                "period": "Current list",
-                "summary": "One person in each job.",
-                "lines": [
-                    {"label": "Frontend Developer", "value": "1"},
-                    {"label": "Backend Developer", "value": "1"},
-                    {"label": "UI/UX Designer", "value": "1"},
-                    {"label": "QA Engineer", "value": "1"},
-                    {"label": "Project Manager", "value": "1"},
-                    {"label": "HR Associate", "value": "1"},
-                ],
-            },
-        ],
         "users": USERS,
         "employees": [{**emp, "work_days": list(DEFAULT_WORK_DAYS)} for emp in EMPLOYEES],
         "attendance": {

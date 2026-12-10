@@ -2,7 +2,7 @@
 
 import { Banknote, CalendarDays, ChevronDown, ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, SuccessCheck } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, SuccessCheck } from "@/components/ui";
 import { api, type Employee } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -154,13 +154,13 @@ export default function AdminSalary() {
         </div>
 
         <div className="flex justify-start">
-          <label className="flex items-center gap-3 text-sm text-muted">
+          <label className="flex w-full items-center gap-3 text-sm text-muted sm:w-auto">
             Sort by job:
-            <span className="relative inline-flex items-center">
+            <span className="relative inline-flex min-w-0 flex-1 items-center sm:flex-none">
               <select
                 value={job}
                 onChange={(e) => setJob(e.target.value)}
-                className="cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+                className="w-full cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
               >
                 <option value="all">All jobs</option>
                 {jobs.map((position) => (
@@ -183,8 +183,21 @@ export default function AdminSalary() {
             ) : visibleEmployees.length === 0 ? (
               <p className="px-6 py-6 text-sm text-muted">No employees match this job.</p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-176 text-left text-sm">
+              <>
+              <PhoneRecords>
+                {visibleEmployees.map((employee) => (
+                  <PhoneRecord key={employee.id} title={employee.name} detail={employee.position}>
+                    <PhoneFacts
+                      items={[
+                        { label: "Per day", value: formatPeso(employee.per_day_fee) },
+                        { label: "Work week", value: workWeekLabel(employee.work_days) },
+                      ]}
+                    />
+                  </PhoneRecord>
+                ))}
+              </PhoneRecords>
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full min-w-[40rem] text-left text-sm">
                   <thead>
                     <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
                       <th className="px-6 py-4 font-semibold">Employee</th>
@@ -207,6 +220,7 @@ export default function AdminSalary() {
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </Card>
         )}

@@ -1548,23 +1548,6 @@ class CloudStore:
         self._forget("month:")
         return self.get_settings()
 
-    def list_reports(self) -> list[dict]:
-        reports = self.secret.table("reports").select("*").order("id").execute().data or []
-        lines = self.secret.table("report_lines").select("*").order("sort_order").execute().data or []
-        grouped: dict[str, list[dict]] = {}
-        for line in lines:
-            grouped.setdefault(line["report_id"], []).append({"label": line["label"], "value": line["value"]})
-        return [
-            {
-                "id": report["id"],
-                "title": report["title"],
-                "period": report["period"],
-                "summary": report.get("summary") or "",
-                "lines": grouped.get(report["id"], []),
-            }
-            for report in reports
-        ]
-
     def list_notifications(self) -> list[dict]:
         rows = self.secret.table("notifications").select("*").order("created_at", desc=True).execute().data or []
         return [self._notification(row) for row in rows]

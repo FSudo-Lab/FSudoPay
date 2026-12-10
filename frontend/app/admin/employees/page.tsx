@@ -3,6 +3,7 @@
 import { Briefcase, CalendarDays, ChevronDown, Clock, Eye, EyeOff, LogIn, LogOut, Mail, MapPin, Pencil, Phone, Search, Shield, Trash2, UserCheck, UserPlus, UserRound, Wallet, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, PhoneRecord, PhoneRecords, SuccessCheck } from "@/components/ui";
 import { api, ApiError, notifyNotificationsChanged, type Employee, type JobRole, type PayrollDetail, type PayrollSummary } from "@/lib/api";
@@ -760,6 +761,7 @@ export default function ManageEmployees() {
 
       {profile && (
         <div
+          data-profile-scroll
           className="fixed inset-0 z-50 overflow-y-auto bg-navy/70 px-4 py-8 backdrop-blur-sm"
           onClick={closeProfile}
         >
@@ -1579,6 +1581,19 @@ function ProfilePanel({
   }, [employee.id, payrollMonth]);
 
   useEffect(() => {
+    if (!saved) return;
+    const scroller = document.querySelector("[data-profile-scroll]");
+    const previousBody = document.body.style.overflow;
+    const previousScroller = scroller instanceof HTMLElement ? scroller.style.overflow : "";
+    document.body.style.overflow = "hidden";
+    if (scroller instanceof HTMLElement) scroller.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previousBody;
+      if (scroller instanceof HTMLElement) scroller.style.overflow = previousScroller;
+    };
+  }, [saved]);
+
+  useEffect(() => {
     setTab("profile");
     setEditing(false);
     setPosition(jobs.includes(employee.position) ? employee.position : "other");
@@ -1914,8 +1929,8 @@ function ProfilePanel({
         <Button type="button" onClick={onClose}>Close</Button>
       </div>
     </div>
-      {saved && (
-        <div className="fixed inset-0 z-[70] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setSaved(null)}>
+      {saved && createPortal(
+        <div className="fixed inset-0 z-[80] grid place-items-center overflow-hidden bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setSaved(null)}>
           <div
             role="status"
             aria-live="polite"
@@ -1937,7 +1952,8 @@ function ProfilePanel({
               Done
             </Button>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

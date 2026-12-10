@@ -195,7 +195,11 @@ export default function AdminPayroll() {
               </div>
             </div>
             {listed.length === 0 ? (
-              <p className="px-6 py-6 text-sm text-muted">No employees match this search.</p>
+              <p className="px-6 py-6 text-sm text-muted">
+                {query.trim() || jobFilter !== "all"
+                  ? "No employees match this search."
+                  : "No employees have timed in for this month."}
+              </p>
             ) : (
             <>
             <PhoneRecords>

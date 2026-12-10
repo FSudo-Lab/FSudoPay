@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart2, Bell, CalendarDays, CircleDollarSign, ClipboardList, Clock, FileText, LayoutDashboard, LogOut, Menu, ScrollText, Settings, User, Users, Wallet, X } from "lucide-react";
+import { BarChart2, Bell, CalendarDays, CircleDollarSign, ClipboardList, Clock, FileText, LayoutDashboard, LogOut, Menu, ScrollText, User, Users, Wallet, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -21,7 +21,6 @@ const ADMIN_LINKS = [
   { href: "/admin/reports", label: "Reports", icon: FileText },
   { href: "/admin/notifications", label: "Notifications", icon: Bell },
   { href: "/admin/audit", label: "Audit log", icon: ScrollText },
-  { href: "/admin/settings", label: "Settings", icon: Settings },
   { href: "/admin/profile", label: "Profile", icon: User },
 ];
 
@@ -53,7 +52,6 @@ const PAGE_BANNERS: Record<string, { art: PageArt; title: string; subtitle: stri
   "/admin/reports": { art: "reports", title: "Reports", subtitle: "Payroll totals, unpaid employees, and overtime." },
   "/admin/notifications": { art: "notifications", title: "Notifications", subtitle: "Updates about employees, leave, and payroll." },
   "/admin/audit": { art: "reports", title: "Audit log", subtitle: "Who changed employees, pay, requests, and settings." },
-  "/admin/settings": { art: "settings", title: "Settings", subtitle: "Company name, overtime pay, and holidays." },
   "/admin/profile": { art: "profile", title: "My Profile", subtitle: "Manage your personal information and account settings." },
   "/dashboard": { art: "dashboard", title: "Dashboard", subtitle: "Your salary, attendance, and requests for this month." },
   "/attendance": { art: "schedule", title: "Attendance", subtitle: "Time in, take a break, and look back at your days." },
@@ -109,7 +107,7 @@ function AdminMenu({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <p className="px-5 text-[11px] font-semibold uppercase tracking-[0.18em] text-white/45">Menu</p>
-      <nav className="mt-2 flex min-h-0 flex-1 flex-col justify-between px-3" aria-label="HR">
+      <nav className="mt-2 flex flex-col gap-1 px-3 lg:min-h-0 lg:flex-1 lg:justify-between lg:gap-0" aria-label="HR">
         {ADMIN_LINKS.map((link) => {
           const active = pathname === link.href;
           const Icon = link.icon;
@@ -143,7 +141,7 @@ function AdminMenu({
           );
         })}
       </nav>
-      <div className="mt-2 shrink-0 border-t border-white/10 px-3 py-2">
+      <div className="mt-auto shrink-0 border-t border-white/10 px-3 py-3 lg:mt-2 lg:py-2">
         <div className="flex items-center gap-2">
           {photo ? (
             <img src={photo} alt="" className="size-8 shrink-0 rounded-full object-cover" />
@@ -193,7 +191,7 @@ function EmployeeMenu({
   lockSetup?: boolean;
 }) {
   return (
-    <div className="flex flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       <p className="px-5 text-[11px] font-semibold uppercase tracking-[0.18em] text-white/45">Menu</p>
       <nav className="mt-3 flex flex-col gap-2 px-3" aria-label="Employee">
         {EMPLOYEE_LINKS.map((link) => {
@@ -227,7 +225,7 @@ function EmployeeMenu({
           );
         })}
       </nav>
-      <div className="mt-4 shrink-0 border-t border-white/10 px-3 py-2 lg:mt-auto">
+      <div className="mt-auto shrink-0 border-t border-white/10 px-3 py-3">
         <div className="flex items-center gap-2">
           {photo ? (
             <img src={photo} alt="" className="size-8 shrink-0 rounded-full object-cover" />
@@ -357,7 +355,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   if (isAdmin) {
     return (
       <div className="min-h-screen lg:flex">
-        <div className="sticky top-0 z-40 bg-navy text-white lg:hidden">
+        <div className="sticky top-0 z-[60] bg-navy text-white lg:hidden">
           <div className="grid grid-cols-[2.5rem_1fr_2.5rem] items-center px-4 py-3">
             <button
               type="button"
@@ -468,7 +466,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen lg:flex">
       {/* Mobile header */}
-      <div className="sticky top-0 z-40 bg-navy text-white lg:hidden">
+      <div className="sticky top-0 z-[60] bg-navy text-white lg:hidden">
         <div className="grid grid-cols-[2.5rem_1fr_2.5rem] items-center px-4 py-3">
           <button
             type="button"

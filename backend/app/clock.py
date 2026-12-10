@@ -1,4 +1,4 @@
-"""Time-in window, 10:00 PM auto time-out, and after-hours OT hours."""
+"""Time-in window, 5:00 PM auto time-out, and after-hours OT hours."""
 
 from __future__ import annotations
 
@@ -75,19 +75,65 @@ def _as_date(work_date: date | str) -> date:
     return date.fromisoformat(str(work_date)[:10])
 
 
-def should_auto_out(work_date: date | str, now: datetime | None = None) -> bool:
+def regular_auto_out_at(work_date: date) -> datetime:
+    """5:00 PM, when someone with no approved overtime is timed out."""
+    return workday_end_at(work_date)
+
+
+def approved_overtime_close(work_date: date | str, requests: list[dict] | None) -> datetime:
+    """5:00 PM, or the latest approved overtime end that day, and never after 10:00 PM."""
+    day = _as_date(work_date)
+    regular = regular_auto_out_at(day)
+    latest = auto_out_at(day)
+    end = regular
+    key = day.isoformat()
+    for item in requests or []:
+        if str(item.get("type") or "") != "overtime" or str(item.get("status") or "") != "approved":
+            continue
+        for slot in item.get("schedule") or []:
+            if not isinstance(slot, dict) or str(slot.get("work_date") or "")[:10] != key:
+                continue
+            clock = _clock_on(day, slot.get("time_to"))
+            if clock is not None and clock > end:
+                end = clock
+    return latest if end > latest else end
+
+
+def _clock_on(day: date, value: object) -> datetime | None:
+    parts = str(value or "").strip().split(":")
+    if len(parts) < 2:
+        return None
+    try:
+        hour = int(parts[0])
+        minute = int(parts[1])
+    except ValueError:
+        return None
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+        return None
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=MANILA)
+
+
+def should_auto_out(work_date: date | str, now: datetime | None = None, close_at: datetime | None = None) -> bool:
     day = _as_date(work_date)
     local = now_manila(now)
-    return day < local.date() or (day == local.date() and local >= auto_out_at(day))
+    deadline = close_at or regular_auto_out_at(day)
+    return day < local.date() or (day == local.date() and local >= deadline)
 
 
-def close_open_punch(row: dict | None, work_date: date | str, now: datetime | None = None) -> bool:
-    """Stamp 10:00 PM when still timed in after closing. Returns True if the row changed."""
+def close_open_punch(
+    row: dict | None,
+    work_date: date | str,
+    now: datetime | None = None,
+    close_at: datetime | None = None,
+) -> bool:
+    """Stamp the auto time-out when still timed in after it. Returns True if the row changed."""
     if not row or not row.get("time_in") or row.get("time_out"):
         return False
-    if not should_auto_out(work_date, now):
+    day = _as_date(work_date)
+    deadline = close_at or regular_auto_out_at(day)
+    if not should_auto_out(work_date, now, deadline):
         return False
-    stamp = auto_out_at(_as_date(work_date)).isoformat(timespec="seconds")
+    stamp = deadline.isoformat(timespec="seconds")
     breaks = row.get("breaks")
     if isinstance(breaks, list) and breaks:
         last = breaks[-1]

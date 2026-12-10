@@ -11,7 +11,7 @@ Rules (from the project notes):
   regular workday also pay `ot_hourly_rate` per hour, until 10:00 PM.
 - A worked holiday pays the same hour fraction at `per_day_fee * holiday_day_rate`.
 - A day counts for pay only when the employee timed in and timed out
-  (auto time-out at 10:00 PM still counts as time out).
+  (auto time-out at 5:00 PM, or at the end of an approved overtime request, still counts).
 - Monthly salary = regular pay + OT pay + holiday pay.
 """
 

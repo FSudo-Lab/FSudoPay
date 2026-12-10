@@ -104,7 +104,9 @@ export const WORK_START = { hour: 8, minute: 0 };
 export const LATE_GRACE_MINUTES = 5;
 /** Earliest allowed time in: 7:50 AM. */
 export const TIME_IN_OPENS = { hour: 7, minute: 50 };
-/** Auto time-out and last allowed punch: 10:00 PM. */
+/** Auto time-out when there is no approved overtime: 5:00 PM. */
+export const REGULAR_AUTO_OUT = { hour: 17, minute: 0 };
+/** Last allowed punch, and the latest automatic time-out: 10:00 PM. */
 export const TIME_OUT_CLOSES = { hour: 22, minute: 0 };
 
 export function isLateTimeIn(value: string | null | undefined): boolean {
@@ -145,6 +147,13 @@ export function formatTimeInOpens(): string {
 
 export function formatTimeOutCloses(): string {
   return new Date(2000, 0, 1, TIME_OUT_CLOSES.hour, TIME_OUT_CLOSES.minute).toLocaleTimeString("en-PH", {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+export function formatRegularAutoOut(): string {
+  return new Date(2000, 0, 1, REGULAR_AUTO_OUT.hour, REGULAR_AUTO_OUT.minute).toLocaleTimeString("en-PH", {
     hour: "numeric",
     minute: "2-digit",
   });

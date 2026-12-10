@@ -728,10 +728,47 @@ class CloudStore:
                 row["breaks"] = []
             return rows
 
-    def _persist_auto_out(self, table: str, id_field: str, row: dict, work_date: str) -> None:
-        from .clock import close_open_punch
+    def _approved_overtime_by_employee(self) -> dict[str, list]:
+        try:
+            rows = (
+                self.secret.table("employee_requests")
+                .select("employee_id, type, status, schedule")
+                .eq("type", "overtime")
+                .eq("status", "approved")
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            return {}
+        grouped: dict[str, list] = {}
+        for row in rows:
+            grouped.setdefault(str(row.get("employee_id") or ""), []).append(row)
+        return grouped
 
-        if not close_open_punch(row, work_date):
+    def _user_employee_ids(self) -> dict[str, str]:
+        try:
+            rows = self.secret.table("profiles").select("id, employee_id").execute().data or []
+        except Exception:
+            return {}
+        return {
+            str(row["id"]): str(row["employee_id"])
+            for row in rows
+            if row.get("id") and row.get("employee_id")
+        }
+
+    def _persist_auto_out(
+        self,
+        table: str,
+        id_field: str,
+        row: dict,
+        work_date: str,
+        requests: list | None = None,
+    ) -> None:
+        from .clock import approved_overtime_close, close_open_punch
+
+        close_at = approved_overtime_close(work_date, requests or [])
+        if not close_open_punch(row, work_date, close_at=close_at):
             return
         changes = {"time_out": row["time_out"], "breaks": row.get("breaks") or []}
         ident = row.get(id_field)
@@ -742,9 +779,17 @@ class CloudStore:
 
     def _auto_close_today(self) -> None:
         today = date.today().isoformat()
+        overtime = self._approved_overtime_by_employee()
+        users = self._user_employee_ids()
         try:
             for row in self._attendance_rows():
-                self._persist_auto_out("attendance", "employee_id", row, today)
+                self._persist_auto_out(
+                    "attendance",
+                    "employee_id",
+                    row,
+                    today,
+                    overtime.get(str(row.get("employee_id") or "")),
+                )
         except Exception:
             pass
         try:
@@ -757,7 +802,14 @@ class CloudStore:
                 or []
             )
             for row in staff:
-                self._persist_auto_out("staff_attendance", "user_id", row, today)
+                employee_id = users.get(str(row.get("user_id") or ""))
+                self._persist_auto_out(
+                    "staff_attendance",
+                    "user_id",
+                    row,
+                    today,
+                    overtime.get(employee_id, []) if employee_id else [],
+                )
         except Exception:
             pass
 
@@ -1467,10 +1519,17 @@ class CloudStore:
 
         days: dict[str, list[date]] = {}
         punches: dict[str, dict] = {}
+        overtime = self._approved_overtime_by_employee()
         for row in attendance:
             work_date = date.fromisoformat(str(row["work_date"])[:10])
             if row.get("time_in") or row.get("time_out"):
-                self._persist_auto_out("attendance", "employee_id", row, work_date.isoformat())
+                self._persist_auto_out(
+                    "attendance",
+                    "employee_id",
+                    row,
+                    work_date.isoformat(),
+                    overtime.get(str(row.get("employee_id") or "")),
+                )
             if not punch_complete(row):
                 continue
             days.setdefault(row["employee_id"], []).append(work_date)

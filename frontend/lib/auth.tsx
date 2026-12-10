@@ -20,12 +20,16 @@ interface AuthState {
 const AuthContext = createContext<AuthState | null>(null);
 
 export function needsOnboarding(user: User | null | undefined): boolean {
-  if (!user || user.role !== "employee") return false;
+  if (!user) return false;
   return Boolean(user.must_change_password || user.must_complete_profile);
 }
 
+export function setupPath(user: User): string {
+  return user.role === "admin" ? "/admin/profile" : "/profile";
+}
+
 export function homeFor(role: Role, user?: User | null): string {
-  if (user && needsOnboarding(user)) return "/profile";
+  if (user && needsOnboarding(user)) return setupPath(user);
   return role === "admin" ? "/admin/dashboard" : "/dashboard";
 }
 
@@ -337,8 +341,8 @@ export function useRequireRole(role: Role): { user: User | null; ready: boolean 
       goHome(user.role, user, router.replace);
       return;
     }
-    if (needsOnboarding(user) && pathname !== "/profile") {
-      router.replace("/profile");
+    if (needsOnboarding(user) && pathname !== setupPath(user)) {
+      router.replace(setupPath(user));
     }
   }, [user, loading, role, pathname, router]);
 

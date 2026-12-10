@@ -607,6 +607,14 @@ class CloudStore:
             return "Job not found"
         current = rows[0]
         old_title = str(current.get("title") or "").strip()
+        from .store import HUMAN_RESOURCES_FEE_ONLY, is_human_resources_job
+
+        if is_human_resources_job(old_title):
+            renamed = bool(title and title.strip().casefold() != old_title.casefold())
+            current_days = sorted(int(day) for day in (current.get("work_days") or []))
+            days_changed = work_days is not None and sorted(int(day) for day in work_days) != current_days
+            if renamed or days_changed:
+                return HUMAN_RESOURCES_FEE_ONLY
         next_title = title.strip() if title else old_title
         if title and next_title.casefold() != old_title.casefold():
             existing = self.secret.table("job_roles").select("id, title").execute().data or []
@@ -652,6 +660,10 @@ class CloudStore:
         if not rows:
             return "Job not found"
         title = str(rows[0].get("title") or "").strip()
+        from .store import HUMAN_RESOURCES_KEEP_JOB, is_human_resources_job
+
+        if is_human_resources_job(title):
+            return HUMAN_RESOURCES_KEEP_JOB
         if self._employee_role_counts().get(title.casefold(), 0):
             return "This job is assigned to an employee. Reassign them first."
         self.secret.table("job_roles").delete().eq("id", role_id).execute()
@@ -665,6 +677,16 @@ class CloudStore:
             self.add_job_role(title, float(per_day_fee) if per_day_fee and per_day_fee > 0 else 1000.0)
         except Exception:
             return
+
+    def active_human_resources_count(self) -> int:
+        from .store import is_human_resources_job
+
+        rows = self.secret.table("employees").select("position, deleted_at").execute().data or []
+        return sum(
+            1
+            for row in rows
+            if is_human_resources_job(str(row.get("position") or "")) and not str(row.get("deleted_at") or "").strip()
+        )
 
     def list_employees(self, *, include_deleted: bool = False) -> list[dict]:
         rows = self.secret.table("employees").select("*").order("id").execute().data or []
@@ -1835,6 +1857,51 @@ class CloudStore:
         if not parts:
             return
         self._notify("Employee updated", f"{name}'s {', and '.join(parts)}.", "employee")
+
+    def record_audit(self, row: dict) -> dict | None:
+        try:
+            existing = self.secret.table("audit_log").select("id").execute().data or []
+            numbers = [
+                int(str(item["id"])[2:])
+                for item in existing
+                if str(item.get("id") or "").startswith("a-") and str(item["id"])[2:].isdigit()
+            ]
+            saved = dict(row)
+            saved["id"] = f"a-{(max(numbers) if numbers else 0) + 1}"
+            self.secret.table("audit_log").insert(saved).execute()
+        except Exception:
+            return None
+        return saved
+
+    def list_audit(self) -> list[dict]:
+        try:
+            rows = self.secret.table("audit_log").select("*").order("created_at", desc=True).execute().data or []
+        except Exception as exc:
+            text = str(exc).lower()
+            if "audit_log" in text or "does not exist" in text:
+                from .store import AuditNotReady
+
+                raise AuditNotReady("Audit log is not ready yet. Update the database first.") from exc
+            raise
+        return [self._audit_row(row) for row in rows]
+
+    def _audit_row(self, row: dict) -> dict:
+        return {
+            "id": str(row.get("id") or ""),
+            "created_at": str(row.get("created_at") or ""),
+            "actor_id": str(row.get("actor_id") or ""),
+            "actor_name": str(row.get("actor_name") or ""),
+            "actor_role": "admin" if row.get("actor_role") == "admin" else "employee",
+            "action": str(row.get("action") or ""),
+            "summary": str(row.get("summary") or ""),
+            "target_type": str(row.get("target_type") or ""),
+            "target_id": str(row.get("target_id") or ""),
+            "target_label": str(row.get("target_label") or ""),
+            "subject_employee_id": str(row.get("subject_employee_id") or ""),
+            "subject_name": str(row.get("subject_name") or ""),
+            "before": row.get("before"),
+            "after": row.get("after"),
+        }
 
     def _notify(self, title: str, message: str, kind: str) -> None:
         rows = self.secret.table("notifications").select("id").execute().data or []

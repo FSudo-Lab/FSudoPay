@@ -1479,6 +1479,14 @@ def employee_history(employee_id: str) -> dict:
     with _lock:
         _auto_close_open_punches()
         days = sorted(_payable_days().get(employee_id, set()))
+        punches: dict[date, dict] = {}
+        for day, row in (_state.get("punches", {}).get(employee_id) or {}).items():
+            if not isinstance(row, dict) or not punch_complete(row):
+                continue
+            try:
+                punches[date.fromisoformat(str(day)[:10])] = row
+            except ValueError:
+                continue
         paid = {
             month: flag
             for (emp, month), flag in _state["payments"].items()
@@ -1491,6 +1499,7 @@ def employee_history(employee_id: str) -> dict:
         }
         return {
             "days": days,
+            "punches": punches,
             "paid": paid,
             "snapshots": {
                 month: snap
@@ -1578,17 +1587,15 @@ def unpaid_payroll_months(employee_id: str) -> list[str]:
     """Months HR still needs to mark paid before this employee can be removed."""
     if (cloud := _cloud()) is not None:
         return cloud.unpaid_payroll_months(employee_id)
-    current = _month_key(date.today())
     history = employee_history(employee_id)
     paid_flags = history.get("paid") or {}
     months = set(available_months())
-    months.add(current)
     worked_months = {
         _month_key(day) if isinstance(day, date) else str(day)[:7] for day in history.get("days") or []
     }
     unpaid: list[str] = []
     for month in sorted(months):
-        if month not in worked_months and month != current:
+        if month not in worked_months:
             continue
         if paid_flags.get(month) or is_paid(employee_id, month):
             continue

@@ -169,8 +169,14 @@ def my_salaries(user: dict = Depends(auth.current_user)) -> list[dict]:
     employee = _own_employee(user)
     history = store.employee_history(employee["id"])
     by_month: dict[str, list] = {}
+    punches_by_month: dict[str, dict] = {}
     for day in history["days"]:
         by_month.setdefault(f"{day.year:04d}-{day.month:02d}", []).append(day)
+    for day, punch in (history.get("punches") or {}).items():
+        key = day if hasattr(day, "year") else None
+        if key is None:
+            continue
+        punches_by_month.setdefault(f"{key.year:04d}-{key.month:02d}", {})[key] = punch
     rows = []
     for month in store.available_months():
         totals: dict[str, float] = {}
@@ -183,6 +189,7 @@ def my_salaries(user: dict = Depends(auth.current_user)) -> list[dict]:
             "holidays": history["holidays"],
             "hourly": history["hourly"],
             "holiday_rate": history["holiday_rate"],
+            "punches": {employee["id"]: punches_by_month.get(month, {})},
             "snapshots": {employee["id"]: snap} if isinstance(snap, dict) else {},
             "totals": totals,
         }

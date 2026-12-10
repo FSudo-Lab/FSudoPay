@@ -622,10 +622,10 @@ def test_add_and_remove_employee():
     assert missing_reason.status_code == 422
     other = set_inactive(admin, employee_id, reason="Other", notes="")
     assert other.status_code == 422
-    blocked = set_inactive(admin, employee_id)
-    assert blocked.status_code == 409, blocked.text
-    assert "payroll" in blocked.json()["detail"].lower()
-    pay_current_month(admin, employee_id)
+    month = payroll.default_month()
+    payroll_rows = client.get(f"/payroll?month={month}", headers=admin).json()["rows"]
+    assert employee_id not in {row["employee_id"] for row in payroll_rows}
+    assert all(row["days_worked"] > 0 for row in payroll_rows)
     assert set_inactive(admin, employee_id).status_code == 204
     names = [row["name"] for row in client.get("/employees", headers=admin).json()]
     assert "New Hire" not in names
@@ -663,6 +663,50 @@ def test_add_and_remove_employee():
     notes = client.get("/notifications", headers=admin).json()
     assert any("set as active" in row["message"].lower() for row in notes)
     assert client.post(f"/employees/{employee_id}/active", headers=admin).status_code == 404
+    pay_current_month(admin, employee_id)
+    assert set_inactive(admin, employee_id).status_code == 204
+
+
+def test_payroll_lists_only_employees_who_timed_in(monkeypatch):
+    monkeypatch.setattr(store, "time_in_too_early", lambda now=None: False)
+    monkeypatch.setattr(store, "time_window_closed", lambda now=None: False)
+    monkeypatch.setattr(
+        clock,
+        "now_manila",
+        lambda now=None: datetime.now(clock.MANILA).replace(hour=12, minute=0, second=0, microsecond=0),
+    )
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "No Punch Yet",
+            "position": "QA Engineer",
+            "per_day_fee": 800,
+            "email": "no.punch@gmail.com",
+            "password": "demo1234",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    employee_id = created.json()["id"]
+    month = payroll.default_month()
+    before = client.get(f"/payroll?month={month}", headers=admin).json()["rows"]
+    assert employee_id not in {row["employee_id"] for row in before}
+    worker = login("no.punch@gmail.com")
+    assert client.post("/me/time-in", headers=worker).status_code == 200
+    assert client.post("/me/time-out", headers=worker).status_code == 200
+    after = client.get(f"/payroll?month={month}", headers=admin).json()["rows"]
+    row = next(item for item in after if item["employee_id"] == employee_id)
+    assert row["days_worked"] >= 1
+    assert row["paid"] is False
+    own = next(item for item in client.get("/me/salaries", headers=worker).json() if item["month"] == month)
+    detail = client.get(f"/me/salary?month={month}", headers=worker).json()
+    assert own["days_worked"] == detail["days_worked"] >= 1
+    assert own["total_salary"] == detail["total_salary"]
+    blocked = set_inactive(admin, employee_id)
+    assert blocked.status_code == 409, blocked.text
+    assert "payroll" in blocked.json()["detail"].lower()
     pay_current_month(admin, employee_id)
     assert set_inactive(admin, employee_id).status_code == 204
 

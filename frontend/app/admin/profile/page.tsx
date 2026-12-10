@@ -1,13 +1,14 @@
 "use client";
 
 import { Building2, Mail, MapPin, Phone, Shield, User } from "lucide-react";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { OnboardingCoach } from "@/components/onboarding-coach";
 import { ChangePassword, PhotoAvatar } from "@/components/profile-account";
-import { Button, Card, LoadingState, PageBanner } from "@/components/ui";
-import { api } from "@/lib/api";
-import { errorMessage } from "@/lib/errors";
+import { Button, Card, LoadError, LoadingState, PageBanner, StatCard } from "@/components/ui";
+import { api, type PayrollDetail } from "@/lib/api";
+import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { needsOnboarding, useAuth, useRequireRole } from "@/lib/auth";
+import { formatPeso } from "@/lib/format";
 
 function InfoRow({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
   return (
@@ -33,6 +34,18 @@ function joinedLabel(value: string | undefined): string | null {
   return parsed.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
 }
 
+function joinedMonth(value: string | undefined): string | null {
+  if (!value) return null;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+  }).format(parsed);
+  return /^\d{4}-\d{2}$/.test(parts) ? parts : null;
+}
+
 function jobTitle(position: string): string {
   const value = position.trim();
   if (!value) return "";
@@ -49,7 +62,42 @@ export default function ProfilePage() {
   const [phone, setPhone] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [yearData, setYearData] = useState<PayrollDetail[]>([]);
+  const [summaryLoading, setSummaryLoading] = useState(true);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [summaryReload, setSummaryReload] = useState(0);
   const setup = needsOnboarding(user);
+
+  useEffect(() => {
+    if (!ready || !user?.employee_id) {
+      setSummaryLoading(false);
+      return;
+    }
+    const year = new Date().getFullYear();
+    api
+      .mySalaries()
+      .then((rows) => {
+        setYearData(rows.filter((row) => row.month.startsWith(`${year}-`)));
+        setSummaryError(null);
+      })
+      .catch((e: unknown) => setSummaryError(loadErrorMessage(e, "your profile")))
+      .finally(() => setSummaryLoading(false));
+  }, [ready, user?.employee_id, summaryReload]);
+
+  const records = useMemo(() => {
+    const start = joinedMonth(user?.joined_at);
+    if (!start) {
+      return yearData.filter((row) => row.days_worked > 0 || row.ot_days > 0 || row.total_salary > 0);
+    }
+    return yearData.filter((row) => row.month >= start);
+  }, [yearData, user?.joined_at]);
+
+  const stats = useMemo(() => {
+    const ytd = records.reduce((sum, row) => sum + row.total_salary, 0);
+    const totalDays = records.reduce((sum, row) => sum + row.days_worked, 0);
+    const totalOt = records.reduce((sum, row) => sum + row.ot_days, 0);
+    return { ytd, totalDays, totalOt, monthCount: records.length };
+  }, [records]);
 
   useEffect(() => {
     if (!user?.must_complete_profile || user.must_change_password) return;
@@ -103,6 +151,7 @@ export default function ProfilePage() {
       <PageBanner art="profile" title="My Profile" subtitle="Manage your personal information and account settings." />
 
       <div className="grid items-start gap-6 lg:grid-cols-[280px_1fr]">
+        <div className="space-y-6">
         <Card className="flex h-fit flex-col items-center py-8 text-center">
           <PhotoAvatar name={user.name} photo={user.photo} />
           <h2 className="mt-4 text-xl font-semibold text-heading">{user.name}</h2>
@@ -125,6 +174,41 @@ export default function ProfilePage() {
             </Button>
           )}
         </Card>
+
+        {user.employee_id && (summaryLoading ? (
+          <Card>
+            <LoadingState layout="block" label="Loading summary" />
+          </Card>
+        ) : summaryError ? (
+          <Card>
+            <LoadError message={summaryError} onRetry={() => { setSummaryLoading(true); setSummaryReload((n) => n + 1); }} />
+          </Card>
+        ) : (
+          <Card>
+            <h3 className="mb-4 text-sm font-semibold uppercase tracking-[0.12em] text-muted">
+              {new Date().getFullYear()} Summary
+            </h3>
+            <div className="space-y-3">
+              <div className="flex justify-between text-sm">
+                <span className="text-muted">Earned YTD</span>
+                <span className="font-semibold text-heading tabular-nums">{formatPeso(stats.ytd)}</span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="text-muted">Days worked</span>
+                <span className="font-semibold text-heading tabular-nums">{stats.totalDays}</span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="text-muted">OT days</span>
+                <span className="font-semibold text-heading tabular-nums">{stats.totalOt}</span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="text-muted">Months on record</span>
+                <span className="font-semibold text-heading tabular-nums">{stats.monthCount}</span>
+              </div>
+            </div>
+          </Card>
+        ))}
+        </div>
 
         <div className="space-y-6">
           <div data-onboard={editing ? "profile-form" : undefined} className={editing ? "relative z-[56] scroll-mt-40" : undefined}>
@@ -169,6 +253,53 @@ export default function ProfilePage() {
           </Card>
           </div>
           <ChangePassword />
+
+          {user.employee_id && !summaryLoading && !summaryError && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <StatCard
+                accent
+                label="Total earned this year"
+                value={formatPeso(stats.ytd)}
+                hint={`${stats.monthCount} month${stats.monthCount === 1 ? "" : "s"} of payroll`}
+              />
+              <StatCard
+                label="Days worked this year"
+                value={stats.totalDays}
+                hint={`${stats.totalOt} overtime day${stats.totalOt !== 1 ? "s" : ""}`}
+              />
+            </div>
+          )}
+
+          {!summaryLoading && !summaryError && records.length > 0 && (
+            <Card>
+              <h3 className="mb-4 text-xl font-semibold text-heading">Recent Payroll</h3>
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
+                    <th className="pb-3 font-semibold">Month</th>
+                    <th className="pb-3 text-right font-semibold">Days</th>
+                    <th className="pb-3 text-right font-semibold">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...records]
+                    .sort((a, b) => b.month.localeCompare(a.month))
+                    .slice(0, 6)
+                    .map((row) => {
+                      const [y, m] = row.month.split("-").map(Number);
+                      const label = new Date(y, m - 1, 1).toLocaleDateString("en-PH", { month: "long", year: "numeric" });
+                      return (
+                        <tr key={row.month} className="border-b border-line/60 last:border-0">
+                          <td className="py-3 font-medium text-heading">{label}</td>
+                          <td className="py-3 text-right tabular-nums text-muted">{row.days_worked}d</td>
+                          <td className="py-3 text-right font-semibold tabular-nums text-heading">{formatPeso(row.total_salary)}</td>
+                        </tr>
+                      );
+                    })}
+                </tbody>
+              </table>
+            </Card>
+          )}
         </div>
       </div>
       {setup && <OnboardingCoach step={user.must_change_password ? "password" : "profile"} />}

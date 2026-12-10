@@ -155,18 +155,21 @@ export type Database = {
           month: string;
           paid: boolean;
           total_override: number | null;
+          snapshot: Json | null;
         };
         Insert: {
           employee_id: string;
           month: string;
           paid?: boolean;
           total_override?: number | null;
+          snapshot?: Json | null;
         };
         Update: {
           employee_id?: string;
           month?: string;
           paid?: boolean;
           total_override?: number | null;
+          snapshot?: Json | null;
         };
         Relationships: [
           {

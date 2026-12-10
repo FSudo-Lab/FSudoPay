@@ -195,7 +195,11 @@ export default function AdminPayroll() {
               </div>
             </div>
             {listed.length === 0 ? (
-              <p className="px-6 py-6 text-sm text-muted">No employees match this search.</p>
+              <p className="px-6 py-6 text-sm text-muted">
+                {query.trim() || jobFilter !== "all"
+                  ? "No employees match this search."
+                  : "No employees have timed in for this month."}
+              </p>
             ) : (
             <>
             <PhoneRecords>
@@ -514,7 +518,9 @@ function PayrollDetailPanel({
             </section>
             {editError && <p className="text-sm text-red-600">{editError}</p>}
             <div className="flex justify-end gap-2">
-              {editing ? (
+              {detail.paid ? (
+                <p className="text-sm text-muted">This payroll is already paid. The amount cannot be changed.</p>
+              ) : editing ? (
                 <>
                   <Button variant="outline" disabled={saving} onClick={() => { setEditing(false); setTotal(String(detail.total_salary)); setEditError(null); }}>
                     Cancel

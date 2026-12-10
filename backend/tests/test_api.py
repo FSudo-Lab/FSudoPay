@@ -284,42 +284,81 @@ def test_weekday_extra_ot_uses_hourly_rate():
     assert row["regular_pay"] == round(emp["per_day_fee"], 2)
 
 
+def _punch(employee_id: str, day: str) -> None:
+    store._state.setdefault("punches", {}).setdefault(employee_id, {})[day] = {
+        "time_in": f"{day}T09:00:00+08:00",
+        "time_out": f"{day}T17:00:00+08:00",
+        "breaks": [],
+    }
+
+
+def _clear_punch(employee_id: str, day: str) -> None:
+    store._state.get("punches", {}).get(employee_id, {}).pop(day, None)
+
+
+def test_payroll_hides_employees_who_did_not_time_in():
+    admin = login("admin@fsudopay.demo")
+    month = payroll.default_month()
+    year, mon = (int(part) for part in month.split("-"))
+    day = next(date(year, mon, number) for number in range(1, 8) if date(year, mon, number).weekday() == 0)
+    key = day.isoformat()
+    _punch("e-1", key)
+    try:
+        summary = client.get(f"/payroll?month={month}", headers=admin).json()
+        ids = {row["employee_id"] for row in summary["rows"]}
+        assert "e-1" in ids
+        assert "e-2" not in ids
+        assert all(row["days_worked"] > 0 for row in summary["rows"])
+        assert summary["employee_count"] == len(summary["rows"])
+    finally:
+        _clear_punch("e-1", key)
+
+
 def test_customizing_work_week_moves_days_between_regular_and_ot():
     admin = login("admin@fsudopay.demo")
     month = payroll.default_month()
-    before = client.get(f"/payroll?month={month}", headers=admin).json()
-    row_before = next((r for r in before["rows"] if r["employee_id"] == "e-2"), None)
+    year, mon = (int(part) for part in month.split("-"))
+    friday = next(date(year, mon, number) for number in range(1, 8) if date(year, mon, number).weekday() == 4)
+    key = friday.isoformat()
+    _punch("e-2", key)
+    try:
+        before = client.get(f"/payroll?month={month}", headers=admin).json()
+        row_before = next(r for r in before["rows"] if r["employee_id"] == "e-2")
 
-    # Remove Friday from the work week: Fridays worked become OT.
-    res = client.patch("/employees/e-2", json={"work_days": [0, 1, 2, 3]}, headers=admin)
-    assert res.status_code == 200
-    after = client.get(f"/payroll?month={month}", headers=admin).json()
-    row_after = next((r for r in after["rows"] if r["employee_id"] == "e-2"), None)
-    if row_before is None:
-        assert row_after is None
+        # Remove Friday from the work week: Fridays worked become OT.
+        res = client.patch("/employees/e-2", json={"work_days": [0, 1, 2, 3]}, headers=admin)
+        assert res.status_code == 200
+        after = client.get(f"/payroll?month={month}", headers=admin).json()
+        row_after = next(r for r in after["rows"] if r["employee_id"] == "e-2")
+
+        assert row_after["days_worked"] == row_before["days_worked"]
+        assert row_after["ot_days"] >= row_before["ot_days"]
+        assert row_after["total_salary"] >= row_before["total_salary"]
+    finally:
+        _clear_punch("e-2", key)
         client.patch("/employees/e-2", json={"work_days": [0, 1, 2, 3, 4]}, headers=admin)
-        return
-
-    assert row_after["days_worked"] == row_before["days_worked"]
-    assert row_after["ot_days"] >= row_before["ot_days"]
-    assert row_after["total_salary"] >= row_before["total_salary"]
-
-    client.patch("/employees/e-2", json={"work_days": [0, 1, 2, 3, 4]}, headers=admin)
 
 
 def test_mark_paid_and_summary_totals():
     admin = login("admin@fsudopay.demo")
     month = payroll.default_month()
-    res = client.patch(f"/payroll/e-4/{month}/paid", json={"paid": True}, headers=admin)
-    assert res.status_code == 200
-    summary = client.get(f"/payroll?month={month}", headers=admin).json()
-    assert summary["total_payroll"] == round(summary["total_paid"] + summary["total_unpaid"], 2)
-    assert all(row["days_worked"] > 0 for row in summary["rows"])
-    paid_row = next((r for r in summary["rows"] if r["employee_id"] == "e-4"), None)
-    if paid_row is not None:
-        assert paid_row["paid"] is True
-    locked = client.patch(f"/payroll/e-4/{month}/paid", json={"paid": False}, headers=admin)
-    assert locked.status_code == 409, locked.text
+    year, mon = (int(part) for part in month.split("-"))
+    day = next(date(year, mon, number) for number in range(1, 8) if date(year, mon, number).weekday() == 0)
+    key = day.isoformat()
+    _punch("e-4", key)
+    try:
+        res = client.patch(f"/payroll/e-4/{month}/paid", json={"paid": True}, headers=admin)
+        assert res.status_code == 200
+        summary = client.get(f"/payroll?month={month}", headers=admin).json()
+        assert summary["total_payroll"] == round(summary["total_paid"] + summary["total_unpaid"], 2)
+        assert all(row["days_worked"] > 0 for row in summary["rows"])
+        assert next(r for r in summary["rows"] if r["employee_id"] == "e-4")["paid"] is True
+        locked = client.patch(f"/payroll/e-4/{month}/paid", json={"paid": False}, headers=admin)
+        assert locked.status_code == 409, locked.text
+    finally:
+        _clear_punch("e-4", key)
+        store._state["payments"][("e-4", month)] = False
+        store._state.get("payroll_snapshots", {}).pop(("e-4", month), None)
 
 
 def test_welcome_email_includes_hire_details():
@@ -1804,6 +1843,83 @@ def test_the_company_keeps_one_human_resources_admin():
     assert "own account" in own.json()["detail"].lower()
     pay_current_month(admin, kept_id)
     assert set_inactive(admin, kept_id).status_code == 204
+
+
+def test_paid_payroll_keeps_its_snapshot():
+    admin = login("admin@fsudopay.demo")
+    month = "2026-11"
+    fee = store.get_employee("e-1")["per_day_fee"]
+    week = list(store.get_employee("e-1")["work_days"])
+    settings = client.get("/settings", headers=admin).json()
+    hourly = settings["ot_hourly_rate"]
+
+    def punch(employee_id: str, day: str) -> None:
+        store._state.setdefault("punches", {}).setdefault(employee_id, {})[day] = {
+            "time_in": f"{day}T09:00:00+08:00",
+            "time_out": f"{day}T17:00:00+08:00",
+            "breaks": [],
+        }
+
+    other_week = list(store.get_employee("e-2")["work_days"])
+    punch("e-1", "2026-11-02")
+    punch("e-2", "2026-11-02")
+    try:
+        before = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        assert before["total_salary"] > 0
+        assert before["days_worked"] >= 1
+        paid = client.patch(f"/payroll/e-1/{month}/paid", json={"paid": True}, headers=admin)
+        assert paid.status_code == 200, paid.text
+        changed = client.patch("/settings", json={"ot_hourly_rate": hourly + 50}, headers=admin)
+        assert changed.status_code == 200, changed.text
+        edited = client.patch(
+            "/employees/e-1",
+            json={"per_day_fee": fee + 500, "work_days": [6]},
+            headers=admin,
+        )
+        assert edited.status_code == 200, edited.text
+        after = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        assert after["paid"] is True
+        assert after["total_salary"] == before["total_salary"]
+        assert after["regular_pay"] == before["regular_pay"]
+        assert after["ot_pay"] == before["ot_pay"]
+        assert after["holiday_pay"] == before["holiday_pay"]
+        assert after["days_worked"] == before["days_worked"]
+        assert after["worked_hours"] == before["worked_hours"]
+        assert after["per_day_fee"] == before["per_day_fee"]
+        assert after["ot_hourly_rate"] == before["ot_hourly_rate"]
+        assert after["work_days"] == before["work_days"]
+        blocked = client.patch(
+            f"/payroll/e-1/{month}/total",
+            json={"total_salary": before["total_salary"] + 1000},
+            headers=admin,
+        )
+        assert blocked.status_code == 409, blocked.text
+        assert "already paid" in blocked.json()["detail"].lower()
+        still = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        assert still["paid"] is True
+        assert still["total_salary"] == before["total_salary"]
+        unpaid_before = client.get(f"/payroll/e-2?month={month}", headers=admin).json()
+        assert unpaid_before["paid"] is False
+        assert unpaid_before["total_salary"] > 0
+        flipped = [day for day in other_week if day != 0] or [1]
+        if 0 not in other_week:
+            flipped = sorted(set(other_week + [0]))
+        moved = client.patch("/employees/e-2", json={"work_days": flipped}, headers=admin)
+        assert moved.status_code == 200, moved.text
+        unpaid_after = client.get(f"/payroll/e-2?month={month}", headers=admin).json()
+        assert unpaid_after["paid"] is False
+        assert unpaid_after["total_salary"] != unpaid_before["total_salary"]
+        frozen = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        assert frozen["paid"] is True
+        assert frozen["total_salary"] == before["total_salary"]
+    finally:
+        store._state.get("punches", {}).get("e-1", {}).pop("2026-11-02", None)
+        store._state.get("punches", {}).get("e-2", {}).pop("2026-11-02", None)
+        store._state["payments"][("e-1", month)] = False
+        store._state.get("payroll_snapshots", {}).pop(("e-1", month), None)
+        client.patch("/settings", json={"ot_hourly_rate": hourly}, headers=admin)
+        client.patch("/employees/e-1", json={"per_day_fee": fee, "work_days": week}, headers=admin)
+        client.patch("/employees/e-2", json={"work_days": other_week}, headers=admin)
 
 
 def _audit_for(person: str, action: str) -> dict:

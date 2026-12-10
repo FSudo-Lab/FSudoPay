@@ -518,7 +518,9 @@ function PayrollDetailPanel({
             </section>
             {editError && <p className="text-sm text-red-600">{editError}</p>}
             <div className="flex justify-end gap-2">
-              {editing ? (
+              {detail.paid ? (
+                <p className="text-sm text-muted">This payroll is already paid. The amount cannot be changed.</p>
+              ) : editing ? (
                 <>
                   <Button variant="outline" disabled={saving} onClick={() => { setEditing(false); setTotal(String(detail.total_salary)); setEditError(null); }}>
                     Cancel

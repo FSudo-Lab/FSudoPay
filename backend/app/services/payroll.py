@@ -113,7 +113,7 @@ def compute_month(employee: dict, month: str, context: dict | None = None) -> di
             }
         )
 
-    return {
+    row = {
         "employee_id": employee["id"],
         "name": employee["name"],
         "position": employee["position"],
@@ -140,6 +140,52 @@ def compute_month(employee: dict, month: str, context: dict | None = None) -> di
         "holiday_dates": [d.isoformat() for d in holiday_worked],
         "days": days,
     }
+    return _apply_paid_snapshot(row, context, employee["id"])
+
+
+# Saved on the payment row when HR marks the month paid.
+SNAPSHOT_FIELDS = (
+    "per_day_fee",
+    "ot_hourly_rate",
+    "ot_hours",
+    "holiday_day_rate",
+    "regular_days",
+    "regular_hours",
+    "worked_hours",
+    "ot_days",
+    "holiday_days",
+    "days_worked",
+    "regular_pay",
+    "ot_pay",
+    "extra_ot_hours",
+    "extra_ot_pay",
+    "holiday_pay",
+    "total_salary",
+    "regular_dates",
+    "ot_dates",
+    "holiday_dates",
+    "days",
+)
+
+
+def paid_snapshot(row: dict, work_days: list[int]) -> dict:
+    """The amount and breakdown to keep after this payroll is marked paid."""
+    snap = {key: row[key] for key in SNAPSHOT_FIELDS if key in row}
+    snap["work_days"] = [int(day) for day in work_days]
+    return snap
+
+
+def _apply_paid_snapshot(row: dict, context: dict, employee_id: str) -> dict:
+    snap = (context.get("snapshots") or {}).get(employee_id)
+    if not row.get("paid") or not isinstance(snap, dict):
+        return row
+    for key in SNAPSHOT_FIELDS:
+        if key in snap:
+            row[key] = snap[key]
+    if "work_days" in snap:
+        row["work_days"] = [int(day) for day in snap["work_days"]]
+    row["paid"] = True
+    return row
 
 
 def default_month() -> str:

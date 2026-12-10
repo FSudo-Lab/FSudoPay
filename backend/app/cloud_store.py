@@ -1297,21 +1297,31 @@ class CloudStore:
         try:
             payments = (
                 self.secret.table("payments")
-                .select("month, paid, total_override")
+                .select("month, paid, total_override, snapshot")
                 .eq("employee_id", employee_id)
                 .execute()
                 .data
                 or []
             )
         except Exception:
-            payments = (
-                self.secret.table("payments")
-                .select("month, paid")
-                .eq("employee_id", employee_id)
-                .execute()
-                .data
-                or []
-            )
+            try:
+                payments = (
+                    self.secret.table("payments")
+                    .select("month, paid, total_override")
+                    .eq("employee_id", employee_id)
+                    .execute()
+                    .data
+                    or []
+                )
+            except Exception:
+                payments = (
+                    self.secret.table("payments")
+                    .select("month, paid")
+                    .eq("employee_id", employee_id)
+                    .execute()
+                    .data
+                    or []
+                )
         settings = self.get_settings()
         from .clock import punch_complete
 
@@ -1327,6 +1337,11 @@ class CloudStore:
         return {
             "days": days,
             "punches": punches,
+            "snapshots": {
+                str(row["month"]): row["snapshot"]
+                for row in payments
+                if isinstance(row.get("snapshot"), dict)
+            },
             "paid": {str(row["month"]): bool(row["paid"]) for row in payments},
             "holidays": {date.fromisoformat(day) for day in settings["holidays"]},
             "hourly": float(settings["ot_hourly_rate"]),
@@ -1384,6 +1399,11 @@ class CloudStore:
             "punches": {
                 employee_id: dict(rows) for employee_id, rows in (raw.get("punches") or {}).items()
             },
+            "snapshots": {
+                employee_id: dict(snap)
+                for employee_id, snap in (raw.get("snapshots") or {}).items()
+                if isinstance(snap, dict)
+            },
             "totals": dict(raw.get("totals") or {}),
         }
 
@@ -1423,16 +1443,26 @@ class CloudStore:
         try:
             payments = (
                 self.secret.table("payments")
-                .select("employee_id, paid, total_override")
+                .select("employee_id, paid, total_override, snapshot")
                 .eq("month", month)
                 .execute()
                 .data
                 or []
             )
         except Exception:
-            payments = (
-                self.secret.table("payments").select("employee_id, paid").eq("month", month).execute().data or []
-            )
+            try:
+                payments = (
+                    self.secret.table("payments")
+                    .select("employee_id, paid, total_override")
+                    .eq("month", month)
+                    .execute()
+                    .data
+                    or []
+                )
+            except Exception:
+                payments = (
+                    self.secret.table("payments").select("employee_id, paid").eq("month", month).execute().data or []
+                )
         from .clock import punch_complete
 
         days: dict[str, list[date]] = {}
@@ -1455,6 +1485,11 @@ class CloudStore:
             "hourly": float(settings["ot_hourly_rate"]),
             "holiday_rate": 2.0,
             "punches": punches,
+            "snapshots": {
+                row["employee_id"]: row["snapshot"]
+                for row in payments
+                if isinstance(row.get("snapshot"), dict)
+            },
             "totals": {
                 row["employee_id"]: float(row["total_override"])
                 for row in payments
@@ -1492,11 +1527,17 @@ class CloudStore:
         )
         return bool(rows and rows[0]["paid"])
 
-    def set_paid(self, employee_id: str, month: str, paid: bool) -> None:
-        self.secret.table("payments").upsert(
-            {"employee_id": employee_id, "month": month, "paid": paid},
-            on_conflict="employee_id,month",
-        ).execute()
+    def set_paid(self, employee_id: str, month: str, paid: bool, snapshot: dict | None = None) -> None:
+        payload = {"employee_id": employee_id, "month": month, "paid": paid}
+        if paid and isinstance(snapshot, dict):
+            payload["snapshot"] = snapshot
+        try:
+            self.secret.table("payments").upsert(payload, on_conflict="employee_id,month").execute()
+        except Exception:
+            if "snapshot" not in payload:
+                raise
+            payload.pop("snapshot", None)
+            self.secret.table("payments").upsert(payload, on_conflict="employee_id,month").execute()
         self._forget(f"month:{month}")
         if paid:
             person = self.get_employee(employee_id)
@@ -1508,21 +1549,27 @@ class CloudStore:
         if current is None:
             return None
         amount = round(float(total_salary), 2)
-        existing = (
+        updated = (
             self.secret.table("payments")
-            .select("paid")
+            .update({"total_override": amount})
             .eq("employee_id", employee_id)
             .eq("month", month)
-            .limit(1)
+            .eq("paid", False)
             .execute()
             .data
             or []
         )
-        paid = bool(existing[0]["paid"]) if existing else False
-        self.secret.table("payments").upsert(
-            {"employee_id": employee_id, "month": month, "paid": paid, "total_override": amount},
-            on_conflict="employee_id,month",
-        ).execute()
+        if not updated:
+            if self.is_paid(employee_id, month):
+                return {"employee_id": employee_id, "month": month, "locked": True}
+            try:
+                self.secret.table("payments").insert(
+                    {"employee_id": employee_id, "month": month, "paid": False, "total_override": amount}
+                ).execute()
+            except Exception:
+                if self.is_paid(employee_id, month):
+                    return {"employee_id": employee_id, "month": month, "locked": True}
+                raise
         self._forget(f"month:{month}")
         self._notify(
             "Salary updated",

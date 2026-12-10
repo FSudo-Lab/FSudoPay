@@ -144,6 +144,13 @@ def _apply(doc: dict) -> None:
             for employee_id, months in doc["payments"].items()
             for month, paid in months.items()
         }
+        payroll_snapshots: dict[tuple[str, str], dict] = {}
+        for employee_id, months in (doc.get("payroll_snapshots") or {}).items():
+            if not isinstance(months, dict):
+                continue
+            for month, snap in months.items():
+                if isinstance(snap, dict):
+                    payroll_snapshots[(str(employee_id), str(month))] = snap
         salary_overrides: dict[tuple[str, str], float] = {}
         for employee_id, months in (doc.get("salary_overrides") or {}).items():
             if not isinstance(months, dict):
@@ -227,6 +234,7 @@ def _apply(doc: dict) -> None:
         "staff_punches": _load_staff_punches(doc.get("staff_punches")),
         "payments": payments,
         "salary_overrides": salary_overrides,
+        "payroll_snapshots": payroll_snapshots,
         "settings": settings,
         "notifications": notifications,
         "employee_requests": employee_requests,
@@ -242,6 +250,9 @@ def _document() -> dict:
     salary_overrides: dict[str, dict[str, float]] = {}
     for (employee_id, month), amount in sorted(_state.get("salary_overrides", {}).items()):
         salary_overrides.setdefault(employee_id, {})[month] = amount
+    payroll_snapshots: dict[str, dict[str, dict]] = {}
+    for (employee_id, month), snap in sorted(_state.get("payroll_snapshots", {}).items()):
+        payroll_snapshots.setdefault(employee_id, {})[month] = snap
     return {
         "note": _state["note"],
         "settings": {
@@ -265,6 +276,7 @@ def _document() -> dict:
         "staff_punches": _state.get("staff_punches", {}),
         "payments": payments,
         "salary_overrides": salary_overrides,
+        "payroll_snapshots": payroll_snapshots,
     }
 
 
@@ -1489,6 +1501,11 @@ def employee_history(employee_id: str) -> dict:
             "days": days,
             "punches": punches,
             "paid": paid,
+            "snapshots": {
+                month: snap
+                for (emp, month), snap in _state.get("payroll_snapshots", {}).items()
+                if emp == employee_id and isinstance(snap, dict)
+            },
             "holidays": set(_state["settings"]["holidays"]),
             "hourly": float(_state["settings"]["ot_hourly_rate"]),
             "holiday_rate": 2.0,
@@ -1542,6 +1559,11 @@ def month_context(month: str) -> dict:
             "hourly": float(_state["settings"]["ot_hourly_rate"]),
             "holiday_rate": 2.0,
             "punches": punches,
+            "snapshots": {
+                employee_id: snap
+                for (employee_id, snap_month), snap in _state.get("payroll_snapshots", {}).items()
+                if snap_month == month and isinstance(snap, dict)
+            },
             "totals": {
                 employee_id: amount
                 for (employee_id, paid_month), amount in _state.get("salary_overrides", {}).items()
@@ -1581,12 +1603,14 @@ def unpaid_payroll_months(employee_id: str) -> list[str]:
     return unpaid
 
 
-def set_paid(employee_id: str, month: str, paid: bool) -> None:
+def set_paid(employee_id: str, month: str, paid: bool, snapshot: dict | None = None) -> None:
     if (cloud := _cloud()) is not None:
-        cloud.set_paid(employee_id, month, paid)
+        cloud.set_paid(employee_id, month, paid, snapshot)
         return
     with _lock:
         _state["payments"][(employee_id, month)] = paid
+        if paid and isinstance(snapshot, dict):
+            _state.setdefault("payroll_snapshots", {})[(employee_id, month)] = snapshot
         emp = _state["employees"].get(employee_id)
         name = emp["name"] if emp else employee_id
         if paid:
@@ -1606,6 +1630,8 @@ def set_month_total(employee_id: str, month: str, total_salary: float) -> dict |
         emp = _state["employees"].get(employee_id)
         if emp is None:
             return None
+        if _state["payments"].get((employee_id, month)):
+            return {"employee_id": employee_id, "month": month, "locked": True}
         amount = round(float(total_salary), 2)
         _state.setdefault("salary_overrides", {})[(employee_id, month)] = amount
         _push_notification(

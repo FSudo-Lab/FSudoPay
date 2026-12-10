@@ -26,6 +26,7 @@ Run these files in the Supabase SQL Editor, in order:
 20. `migrations/021_hr_job_is_admin.sql` — logins linked to a Human Resources employee become admin
 21. `migrations/022_audit_log.sql` — audit log of employee, pay, request, and settings changes
 22. `migrations/023_drop_reports.sql` — drop saved `reports` and `report_lines`; the Reports screens use live payroll
+23. `migrations/024_payroll_snapshot.sql` — save the final amount and rates when a payroll is marked paid
 
 See `SCHEMA.md` for the table audit. The browser does not talk to Supabase; only the API service role does.
 

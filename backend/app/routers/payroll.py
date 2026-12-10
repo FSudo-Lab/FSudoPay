@@ -72,7 +72,8 @@ def payroll_employee(
     if employee is None:
         raise HTTPException(404, "Employee not found")
     row = payroll_service.compute_month(employee, month, store.month_context(month))
-    row["work_days"] = employee["work_days"]
+    if "work_days" not in row:
+        row["work_days"] = employee["work_days"]
     row["department"] = employee.get("department", "")
     row["email"] = employee.get("email", "")
     return row
@@ -92,7 +93,21 @@ def set_paid(
     was_paid = store.is_paid(employee_id, month)
     if not body.paid and was_paid:
         raise HTTPException(409, "Paid payroll cannot be marked unpaid.")
-    store.set_paid(employee_id, month, body.paid)
+    fresh = None
+    if body.paid and not was_paid:
+        listed = next(
+            (row for row in store.list_employees(include_deleted=True) if row["id"] == employee_id),
+            employee,
+        )
+        fresh = payroll_service.compute_month(listed, month, store.month_context(month))
+        store.set_paid(
+            employee_id,
+            month,
+            True,
+            payroll_service.paid_snapshot(fresh, listed.get("work_days") or []),
+        )
+    else:
+        store.set_paid(employee_id, month, body.paid)
     if was_paid != body.paid:
         audit.payroll_status(user, employee, month, body.paid)
     if body.paid:
@@ -102,7 +117,7 @@ def set_paid(
         )
         email = str(listed.get("email") or "").strip()
         if email:
-            row = payroll_service.compute_month(listed, month, store.month_context(month))
+            row = fresh or payroll_service.compute_month(listed, month, store.month_context(month))
             mail.send_paid(
                 name=str(listed.get("name") or ""),
                 email=email,
@@ -130,6 +145,8 @@ def set_month_total(
     saved = store.set_month_total(employee_id, month, body.total_salary)
     if saved is None:
         raise HTTPException(404, "Employee not found")
+    if saved.get("locked"):
+        raise HTTPException(409, "This payroll is already paid. The amount cannot be changed.")
     if employee is not None and (previous is None or round(previous, 2) != round(float(saved["total_salary"]), 2)):
         audit.payroll_total(user, employee, month, previous, float(saved["total_salary"]))
     return saved
@@ -165,6 +182,7 @@ def my_salaries(user: dict = Depends(auth.current_user)) -> list[dict]:
         totals: dict[str, float] = {}
         if month in (history.get("totals") or {}):
             totals[employee["id"]] = history["totals"][month]
+        snap = (history.get("snapshots") or {}).get(month)
         context = {
             "days": {employee["id"]: by_month.get(month, [])},
             "paid": {employee["id"]: bool(history["paid"].get(month, False))},
@@ -172,10 +190,12 @@ def my_salaries(user: dict = Depends(auth.current_user)) -> list[dict]:
             "hourly": history["hourly"],
             "holiday_rate": history["holiday_rate"],
             "punches": {employee["id"]: punches_by_month.get(month, {})},
+            "snapshots": {employee["id"]: snap} if isinstance(snap, dict) else {},
             "totals": totals,
         }
         row = payroll_service.compute_month(employee, month, context)
-        row["work_days"] = employee["work_days"]
+        if "work_days" not in row:
+            row["work_days"] = employee["work_days"]
         rows.append(row)
     return rows
 
@@ -191,5 +211,6 @@ def _own_employee(user: dict) -> dict:
 
 def _employee_salary(employee: dict, month: str) -> dict:
     row = payroll_service.compute_month(employee, month, store.month_context(month))
-    row["work_days"] = employee["work_days"]
+    if "work_days" not in row:
+        row["work_days"] = employee["work_days"]
     return row

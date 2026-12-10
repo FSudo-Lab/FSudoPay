@@ -124,11 +124,18 @@ def update_profile(body: ProfileUpdate, user: dict = Depends(auth.current_user))
     if not name:
         raise HTTPException(422, "Enter your name.")
     if user.get("role") == "admin":
+        phone = None if body.phone is None else body.phone.strip()
+        location = body.location.strip()
+        if user.get("must_complete_profile"):
+            filled_phone = phone if phone is not None else str(user.get("phone") or "").strip()
+            if not location or not filled_phone:
+                raise HTTPException(422, "Add your home address and contact number.")
         updated = store.update_profile(
             user,
             name=name,
             email=user["email"],
-            location=str(user.get("location") or ""),
+            location=location,
+            phone=phone,
         )
     elif user.get("role") == "employee":
         email = body.email.strip().lower()

@@ -24,7 +24,8 @@ Run these files in the Supabase SQL Editor, in order:
 18. `migrations/019_drop_leaves.sql` — drop `leaves`; HR leave now lives on Requests (`employee_requests`)
 19. `migrations/020_employee_deleted_at.sql` — `employees.deleted_at` so HR can remove a person without deleting payroll history
 20. `migrations/021_hr_job_is_admin.sql` — logins linked to a Human Resources employee become admin
-21. `migrations/023_drop_reports.sql` — drop saved `reports` and `report_lines`; the Reports screens use live payroll
+21. `migrations/022_audit_log.sql` — audit log of employee, pay, request, and settings changes
+22. `migrations/023_drop_reports.sql` — drop saved `reports` and `report_lines`; the Reports screens use live payroll
 
 See `SCHEMA.md` for the table audit. The browser does not talk to Supabase; only the API service role does.
 

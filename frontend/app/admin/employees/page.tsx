@@ -769,10 +769,15 @@ export default function ManageEmployees() {
               employee={profile}
               jobs={jobs}
               jobRoles={jobRoles}
+              soleHumanResources={
+                isHumanResourcesJob(profile.position) &&
+                employees.filter((person) => isHumanResourcesJob(person.position) && !person.deleted_at).length <= 1
+              }
               month={payroll?.month ?? ""}
               months={availableMonths}
               error={error}
               removed={Boolean(profile.deleted_at)}
+              ownAccount={Boolean(user?.employee_id) && user?.employee_id === profile.id}
               onClose={closeProfile}
               onSaved={saveProfile}
               onWorkWeekSaved={refreshPayroll}
@@ -1027,14 +1032,19 @@ export default function ManageEmployees() {
                 <X className="size-4" />
               </button>
               <h3 id="edit-role-title" className="pr-10 text-center text-lg font-semibold text-heading">Edit job</h3>
-              <p className="mt-1 text-center text-sm text-muted">Job title, daily fee, and default work days.</p>
+              <p className="mt-1 text-center text-sm text-muted">
+                {isHumanResourcesJob(editingRole.title)
+                  ? "Only the per day fee can change. The Human Resources title stays so the company keeps an admin."
+                  : "Job title, daily fee, and default work days."}
+              </p>
             </div>
             <label className="mt-5 block text-sm font-medium text-heading">
               Job title
               <input
                 value={editTitle}
                 onChange={(event) => setEditTitle(event.target.value)}
-                className={`${controlClass} mt-1.5`}
+                readOnly={isHumanResourcesJob(editingRole.title)}
+                className={`${controlClass} mt-1.5 ${isHumanResourcesJob(editingRole.title) ? "bg-paper text-muted" : ""}`}
               />
             </label>
             <label className="mt-4 block text-sm font-medium text-heading">
@@ -1058,6 +1068,7 @@ export default function ManageEmployees() {
                       type="button"
                       aria-pressed={on}
                       aria-label={WEEKDAY_SHORT[day]}
+                      disabled={isHumanResourcesJob(editingRole.title)}
                       onClick={() =>
                         setEditDays((current) =>
                           current.includes(day) ? current.filter((item) => item !== day) : [...current, day].sort((a, b) => a - b),
@@ -1113,7 +1124,7 @@ export default function ManageEmployees() {
             <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
-                disabled={roleBusy || editingRole.employee_count > 0}
+                disabled={roleBusy || editingRole.employee_count > 0 || isHumanResourcesJob(editingRole.title)}
                 onClick={() => setPendingRemoveRole(editingRole)}
                 className="inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-4 py-2 text-sm font-semibold text-muted transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-line disabled:hover:bg-white disabled:hover:text-muted"
               >
@@ -1490,6 +1501,8 @@ function ProfilePanel({
   months,
   error,
   removed = false,
+  soleHumanResources = false,
+  ownAccount = false,
   onClose,
   onSaved,
   onWorkWeekSaved,
@@ -1504,6 +1517,8 @@ function ProfilePanel({
   months: string[];
   error: string | null;
   removed?: boolean;
+  soleHumanResources?: boolean;
+  ownAccount?: boolean;
   onClose: () => void;
   onSaved: (employee: Employee) => void;
   onWorkWeekSaved: () => Promise<void>;
@@ -1579,7 +1594,7 @@ function ProfilePanel({
   }, [employee.id]);
 
   async function save() {
-    const jobTitle = position === "other" ? customJob.trim() : position;
+    const jobTitle = soleHumanResources ? employee.position : position === "other" ? customJob.trim() : position;
     const perDayFee = Number(fee);
     if (!jobTitle) {
       onError("Position is required.");
@@ -1634,7 +1649,7 @@ function ProfilePanel({
 
   const savedWorkDays = [...employee.work_days].sort((a, b) => a - b).join(",");
   const workWeekChanged = [...workDays].sort((a, b) => a - b).join(",") !== savedWorkDays;
-  const nextJobTitle = (position === "other" ? customJob : position).trim();
+  const nextJobTitle = (soleHumanResources ? employee.position : position === "other" ? customJob : position).trim();
   const nextFee = Number(fee);
   const jobDirty =
     nextJobTitle !== employee.position.trim() ||
@@ -1701,6 +1716,8 @@ function ProfilePanel({
                   <UserCheck className="size-4" />
                   Set as active
                 </button>
+              ) : ownAccount ? (
+                <p className="text-center text-sm text-muted">You cannot set your own account as inactive.</p>
               ) : (
                 <button
                   type="button"
@@ -1746,20 +1763,29 @@ function ProfilePanel({
                   <div className="grid grid-cols-[9.5rem_1fr] items-center gap-4 py-1.5 text-sm">
                     <p className="text-muted">Position</p>
                     <div>
-                      <ChoiceSelect
-                        flush
-                        value={position}
-                        onChange={(value) => {
-                          setPosition(value);
-                          const role = jobRoles.find((item) => item.title === value);
-                          if (role) setFee(String(role.per_day_fee));
-                        }}
-                        placeholder="Select a position"
-                        options={jobs}
-                        otherLabel="Others/Specify"
-                      />
-                      {position === "other" && (
-                        <input value={customJob} onChange={(e) => setCustomJob(e.target.value)} placeholder="Type the job title" className={`${controlClass} mt-2`} />
+                      {soleHumanResources ? (
+                        <p className="font-medium text-heading">
+                          Human Resources
+                          <span className="mt-1 block text-xs font-normal text-muted">This is the only admin job, so the title stays.</span>
+                        </p>
+                      ) : (
+                        <>
+                          <ChoiceSelect
+                            flush
+                            value={position}
+                            onChange={(value) => {
+                              setPosition(value);
+                              const role = jobRoles.find((item) => item.title === value);
+                              if (role) setFee(String(role.per_day_fee));
+                            }}
+                            placeholder="Select a position"
+                            options={jobs}
+                            otherLabel="Others/Specify"
+                          />
+                          {position === "other" && (
+                            <input value={customJob} onChange={(e) => setCustomJob(e.target.value)} placeholder="Type the job title" className={`${controlClass} mt-2`} />
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -2064,6 +2090,10 @@ function InfoCard({
       <dl className="px-4 py-1">{children}</dl>
     </section>
   );
+}
+
+function isHumanResourcesJob(position: string) {
+  return position.trim().toLowerCase() === "human resources";
 }
 
 function accountRoleLabel(employee: Employee): string {

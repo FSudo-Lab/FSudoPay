@@ -53,6 +53,10 @@ class EmployeeDeleteNotReady(Exception):
     """The employees table has no deleted_at column yet."""
 
 
+class AuditNotReady(Exception):
+    """The audit log table has not been created yet."""
+
+
 INACTIVE_REASONS = ("Resigned", "Terminated", "End of Contract", "Retired", "Deceased", "Other")
 _state: dict
 _cloud_store = None
@@ -198,6 +202,7 @@ def _apply(doc: dict) -> None:
             }
             for item in doc.get("hr_overtime_requests", [])
         ]
+        audit_log = _load_audit_rows(doc.get("audit_log"))
         users = []
         for user in doc["users"]:
             row = deepcopy(user)
@@ -226,6 +231,7 @@ def _apply(doc: dict) -> None:
         "notifications": notifications,
         "employee_requests": employee_requests,
         "hr_overtime_requests": hr_overtime_requests,
+        "audit_log": audit_log,
     }
 
 
@@ -247,6 +253,7 @@ def _document() -> dict:
         "notifications": list(_state["notifications"]),
         "employee_requests": list(_state["employee_requests"]),
         "hr_overtime_requests": list(_state["hr_overtime_requests"]),
+        "audit_log": list(_state.get("audit_log") or []),
         "users": _state["users"],
         "job_roles": list(_state.get("job_roles") or []),
         "employees": list(_state["employees"].values()),
@@ -572,9 +579,30 @@ def with_employment_status(employee: dict, on_leave: set[str] | None = None) -> 
     return row
 
 
+LAST_HUMAN_RESOURCES_MESSAGE = "Keep at least one Human Resources employee. That job is the admin account."
+HUMAN_RESOURCES_FEE_ONLY = "Only the per day fee can be changed for Human Resources."
+HUMAN_RESOURCES_KEEP_JOB = "The Human Resources job cannot be removed."
+OWN_ACCOUNT_STAYS_ACTIVE = "You cannot set your own account as inactive."
+
+
+def is_human_resources_job(position: str) -> bool:
+    return str(position or "").strip().casefold() == "human resources"
+
+
 def role_for_position(position: str) -> str:
     """Human Resources runs the app. Every other job stays an employee."""
-    return "admin" if str(position or "").strip().casefold() == "human resources" else "employee"
+    return "admin" if is_human_resources_job(position) else "employee"
+
+
+def active_human_resources_count() -> int:
+    if (cloud := _cloud()) is not None:
+        return cloud.active_human_resources_count()
+    with _lock:
+        return sum(
+            1
+            for emp in _state["employees"].values()
+            if not _is_removed(emp) and is_human_resources_job(str(emp.get("position") or ""))
+        )
 
 
 def _sync_login_for_job(employee_id: str, position: str) -> None:
@@ -917,6 +945,12 @@ def update_job_role(
         if role is None:
             return "Job not found"
         old_title = str(role.get("title") or "").strip()
+        if is_human_resources_job(old_title):
+            renamed = bool(next_title and next_title.casefold() != old_title.casefold())
+            current_days = sorted(int(day) for day in (role.get("work_days") or []))
+            days_changed = days is not None and sorted(days) != current_days
+            if renamed or days_changed:
+                return HUMAN_RESOURCES_FEE_ONLY
         if next_title and next_title.casefold() != old_title.casefold():
             if any(
                 str(row.get("title") or "").strip().casefold() == next_title.casefold() and row["id"] != role_id
@@ -945,6 +979,8 @@ def remove_job_role(role_id: str) -> str | None:
         role = next((row for row in roles if row["id"] == role_id), None)
         if role is None:
             return "Job not found"
+        if is_human_resources_job(str(role.get("title") or "")):
+            return HUMAN_RESOURCES_KEEP_JOB
         used = _role_usage().get(str(role.get("title") or "").strip().casefold(), 0)
         if used:
             return "This job is assigned to an employee. Reassign them first."
@@ -971,6 +1007,15 @@ def get_employee(employee_id: str) -> dict | None:
     with _lock:
         emp = _state["employees"].get(employee_id)
         return deepcopy(emp) if emp else None
+
+
+def login_email_for_employee(employee_id: str) -> str:
+    """Local login email. Cloud already puts the email on get_employee."""
+    if _cloud() is not None:
+        return ""
+    with _lock:
+        user = next((row for row in _state["users"] if row.get("employee_id") == employee_id), None)
+        return str(user["email"] if user else "").strip()
 
 
 def add_employee(
@@ -1957,6 +2002,134 @@ def _notify_employment_edit(name: str, old_title: str, new_title: str, old_fee: 
     if not parts:
         return
     _push_notification("Employee updated", f"{name}'s {', and '.join(parts)}.", "employee")
+
+
+def record_audit(actor: dict, **fields) -> dict | None:
+    """Append one record. There is no update or delete."""
+    row = {
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "actor_id": str(actor.get("id") or ""),
+        "actor_name": str(actor.get("name") or "").strip() or "Unknown",
+        "actor_role": "admin" if actor.get("role") == "admin" else "employee",
+        "action": str(fields.get("action") or ""),
+        "summary": str(fields.get("summary") or ""),
+        "target_type": str(fields.get("target_type") or ""),
+        "target_id": str(fields.get("target_id") or ""),
+        "target_label": str(fields.get("target_label") or ""),
+        "subject_employee_id": str(fields.get("subject_employee_id") or ""),
+        "subject_name": str(fields.get("subject_name") or ""),
+        "before": _scrub(fields.get("before")),
+        "after": _scrub(fields.get("after")),
+    }
+    if (cloud := _cloud()) is not None:
+        try:
+            saved = cloud.record_audit(row)
+        except Exception:
+            return None
+        return saved
+    with _lock:
+        rows = _state.setdefault("audit_log", [])
+        numbers = [
+            int(item["id"][2:])
+            for item in rows
+            if str(item.get("id") or "").startswith("a-") and str(item["id"])[2:].isdigit()
+        ]
+        row["id"] = f"a-{(max(numbers) if numbers else 0) + 1}"
+        rows.append(row)
+        _save()
+        return deepcopy(row)
+
+
+def list_audit(*, person: str = "", actor_role: str = "", action: str = "", on_date: str = "") -> list[dict]:
+    if (cloud := _cloud()) is not None:
+        rows = cloud.list_audit()
+    else:
+        with _lock:
+            rows = deepcopy(_state.get("audit_log") or [])
+    rows.sort(key=_audit_newest, reverse=True)
+    needle = person.casefold()
+    matched = []
+    for item in rows:
+        if actor_role and item.get("actor_role") != actor_role:
+            continue
+        if action and item.get("action") != action:
+            continue
+        if on_date and not _audit_on_day(str(item.get("created_at") or ""), on_date):
+            continue
+        if needle:
+            haystack = " ".join(
+                str(item.get(key) or "") for key in ("actor_name", "subject_name", "target_label")
+            ).casefold()
+            if needle not in haystack:
+                continue
+        item["before"] = _scrub(item.get("before"))
+        item["after"] = _scrub(item.get("after"))
+        matched.append(item)
+    return matched
+
+
+def _load_audit_rows(raw) -> list[dict]:
+    if not isinstance(raw, list):
+        return []
+    rows = []
+    for item in raw:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        rows.append(
+            {
+                "id": str(item["id"]),
+                "created_at": str(item.get("created_at") or ""),
+                "actor_id": str(item.get("actor_id") or ""),
+                "actor_name": str(item.get("actor_name") or ""),
+                "actor_role": "admin" if item.get("actor_role") == "admin" else "employee",
+                "action": str(item.get("action") or ""),
+                "summary": str(item.get("summary") or ""),
+                "target_type": str(item.get("target_type") or ""),
+                "target_id": str(item.get("target_id") or ""),
+                "target_label": str(item.get("target_label") or ""),
+                "subject_employee_id": str(item.get("subject_employee_id") or ""),
+                "subject_name": str(item.get("subject_name") or ""),
+                "before": _scrub(item.get("before")),
+                "after": _scrub(item.get("after")),
+            }
+        )
+    return rows
+
+
+def _audit_newest(item: dict) -> tuple:
+    raw = str(item.get("id") or "")
+    number = int(raw[2:]) if raw.startswith("a-") and raw[2:].isdigit() else 0
+    return (str(item.get("created_at") or ""), number)
+
+
+def _audit_on_day(created_at: str, day: str) -> bool:
+    if created_at.startswith(day):
+        return True
+    try:
+        parsed = datetime.fromisoformat(created_at)
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        return parsed.date().isoformat() == day
+    return parsed.astimezone().date().isoformat() == day
+
+
+def _scrub(value):
+    """Drop passwords, tokens, and uploaded file contents."""
+    hidden = {"password", "new_password", "current_password", "token", "access_token", "refresh_token", "otp", "code", "attachment_data"}
+    if isinstance(value, dict):
+        clean = {}
+        for key, item in value.items():
+            lowered = str(key).lower()
+            if lowered in hidden or "password" in lowered or lowered.endswith("_token"):
+                continue
+            clean[str(key)] = _scrub(item)
+        return clean
+    if isinstance(value, list):
+        return [_scrub(item) for item in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
 
 
 def _push_notification(title: str, message: str, kind: str) -> None:

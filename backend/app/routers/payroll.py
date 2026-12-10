@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import auth, store
 from ..schemas import PaidUpdate, PayrollDetail, PayrollEmployeeDetail, PayrollSummary, TotalUpdate
-from ..services import mail
+from ..services import audit, mail
 from ..services import payroll as payroll_service
 
 router = APIRouter(tags=["payroll"])
@@ -82,15 +82,18 @@ def set_paid(
     employee_id: str,
     month: str,
     body: PaidUpdate,
-    _: dict = Depends(auth.require_admin),
+    user: dict = Depends(auth.require_admin),
 ) -> dict:
     month = _valid_month(month)
     employee = store.get_employee(employee_id)
     if employee is None:
         raise HTTPException(404, "Employee not found")
-    if not body.paid and store.is_paid(employee_id, month):
+    was_paid = store.is_paid(employee_id, month)
+    if not body.paid and was_paid:
         raise HTTPException(409, "Paid payroll cannot be marked unpaid.")
     store.set_paid(employee_id, month, body.paid)
+    if was_paid != body.paid:
+        audit.payroll_status(user, employee, month, body.paid)
     if body.paid:
         listed = next(
             (row for row in store.list_employees(include_deleted=True) if row["id"] == employee_id),
@@ -116,12 +119,18 @@ def set_month_total(
     employee_id: str,
     month: str,
     body: TotalUpdate,
-    _: dict = Depends(auth.require_admin),
+    user: dict = Depends(auth.require_admin),
 ) -> dict:
     month = _valid_month(month)
+    employee = store.get_employee(employee_id)
+    previous = None
+    if employee is not None:
+        previous = float(payroll_service.compute_month(employee, month, store.month_context(month))["total_salary"])
     saved = store.set_month_total(employee_id, month, body.total_salary)
     if saved is None:
         raise HTTPException(404, "Employee not found")
+    if employee is not None and (previous is None or round(previous, 2) != round(float(saved["total_salary"]), 2)):
+        audit.payroll_total(user, employee, month, previous, float(saved["total_salary"]))
     return saved
 
 

@@ -3,7 +3,7 @@
 import { ChevronDown, Loader2, Paperclip, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, ErrorNote, LoadError, PageBanner } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadError, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
 import { api, notifyNotificationsChanged, type EmployeeRequestRecord, type HrOvertimeRecord, type RequestHours } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -309,13 +309,13 @@ export default function RequestsPage() {
       <PageBanner art="requests" title="Requests" subtitle="Leave and overtime requests you have sent." />
 
       {/* Tabs */}
-      <div className="mb-6 flex gap-1 rounded-2xl border border-line bg-white p-1 w-fit">
+      <div className="mb-6 flex w-full gap-1 rounded-2xl border border-line bg-white p-1 sm:w-fit">
         {(["mine", "from-hr"] as const).map((t) => (
           <button
             key={t}
             type="button"
             onClick={() => setTab(t)}
-            className={`rounded-xl px-5 py-2 text-sm font-semibold transition ${
+            className={`flex-1 rounded-xl px-3 py-2 text-sm font-semibold transition sm:flex-none sm:px-5 ${
               tab === t ? "bg-navy text-white shadow" : "text-muted hover:text-heading"
             }`}
           >
@@ -475,7 +475,21 @@ export default function RequestsPage() {
             ) : requests.length === 0 ? (
               <p className="px-6 py-6 text-sm text-muted">No requests submitted yet.</p>
             ) : (
-              <div className="mt-4 overflow-x-auto">
+              <>
+              <PhoneRecords>
+                {requests.map((req) => (
+                  <PhoneRecord
+                    key={req.id}
+                    title={TYPE_LABEL[req.type]}
+                    badge={<span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATUS_COLOR[req.status]}`}>{req.status.charAt(0).toUpperCase() + req.status.slice(1)}</span>}
+                    highlight={req.status === "pending"}
+                  >
+                    <PhoneFacts items={[{ label: "Date", value: formatRequestSpan(req) }]} />
+                    <Button variant="outline" className="mt-3 w-full" onClick={() => setSelectedMine(req)}>View details</Button>
+                  </PhoneRecord>
+                ))}
+              </PhoneRecords>
+              <div className="mt-4 hidden overflow-x-auto md:block">
                 <table className="w-full min-w-[44rem] text-left text-sm">
                   <thead>
                     <tr className="border-y border-line text-xs font-semibold tracking-[0.12em] text-muted uppercase">
@@ -508,6 +522,7 @@ export default function RequestsPage() {
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </Card>
         </div>
@@ -522,7 +537,26 @@ export default function RequestsPage() {
           {hrRequests.length === 0 && !hrError ? (
             <p className="px-6 py-6 text-sm text-muted">No overtime requests from HR yet.</p>
           ) : hrRequests.length > 0 ? (
-            <div className="mt-4 overflow-x-auto">
+            <>
+            <PhoneRecords>
+              {hrRequests.map((row) => (
+                <PhoneRecord
+                  key={row.id}
+                  title="Overtime"
+                  badge={<span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${overtimeStatusClass(row.status)}`}>{overtimeStatusLabel(row.status)}</span>}
+                  highlight={row.status === "pending"}
+                >
+                  <PhoneFacts
+                    items={[
+                      { label: "Date", value: formatRequestDay(row.work_date) },
+                      { label: "Length", value: row.day_length === "half" ? "Half day" : "Whole day" },
+                    ]}
+                  />
+                  <Button variant="outline" className="mt-3 w-full" onClick={() => openHrDetails(row)}>View details</Button>
+                </PhoneRecord>
+              ))}
+            </PhoneRecords>
+            <div className="mt-4 hidden overflow-x-auto md:block">
               <table className="w-full min-w-[44rem] text-left text-sm">
                 <thead>
                   <tr className="border-y border-line text-xs font-semibold tracking-[0.12em] text-muted uppercase">
@@ -557,6 +591,7 @@ export default function RequestsPage() {
                 </tbody>
               </table>
             </div>
+            </>
           ) : null}
         </Card>
       )}

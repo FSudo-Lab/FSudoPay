@@ -691,7 +691,7 @@ def test_notifications_and_company_settings():
 def test_payroll_detail_and_reports():
     employee = login("employee@fsudopay.demo")
     assert client.get("/payroll/e-1?month=2026-11", headers=employee).status_code == 403
-    assert client.get("/reports", headers=employee).status_code == 403
+    assert client.get("/reports", headers=employee).status_code == 404
     admin = login("admin@fsudopay.demo")
     detail = client.get("/payroll/e-1?month=2026-11", headers=admin)
     assert detail.status_code == 200, detail.text
@@ -705,9 +705,7 @@ def test_payroll_detail_and_reports():
         assert day["time_out"]
         assert "earnings" in day
     assert client.get("/payroll/missing?month=2026-11", headers=admin).status_code == 404
-    reports = client.get("/reports", headers=admin)
-    assert reports.status_code == 200
-    assert reports.json()[0]["title"] == "November 2026 payroll"
+    assert client.get("/reports", headers=admin).status_code == 404
 
 
 def test_legacy_leaves_route_gone():

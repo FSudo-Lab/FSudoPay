@@ -4,7 +4,7 @@ import { Briefcase, CalendarDays, ChevronDown, Clock, Eye, EyeOff, LogIn, LogOut
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
-import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, SuccessCheck } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, PhoneRecord, PhoneRecords, SuccessCheck } from "@/components/ui";
 import { api, ApiError, notifyNotificationsChanged, type Employee, type JobRole, type PayrollDetail, type PayrollSummary } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useAuth, useRequireRole } from "@/lib/auth";
@@ -595,15 +595,15 @@ export default function ManageEmployees() {
               {listFilter === "inactive" ? "Inactive employees" : listFilter === "on_leave" ? "On leave" : "Employee list"}
             </h2>
             <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-wrap justify-end gap-2 sm:order-2">
+            <div className="flex w-full flex-nowrap items-center justify-center gap-2 sm:order-2 sm:w-auto sm:justify-end">
               {listFilter === "active" && (
-                <Button type="button" onClick={() => setShowAdd(true)}>
-                  <UserPlus className="size-4" />
+                <Button type="button" className="min-w-0 flex-1 gap-1! px-2! py-2! text-xs! whitespace-nowrap sm:flex-none sm:gap-2! sm:px-5! sm:py-2.5! sm:text-sm!" onClick={() => setShowAdd(true)}>
+                  <UserPlus className="size-3.5 shrink-0 sm:size-4" />
                   Add employee
                 </Button>
               )}
-              <Button type="button" onClick={() => { setShowRoles(true); setRoleError(null); }}>
-                <Briefcase className="size-4" />
+              <Button type="button" className={listFilter === "active" ? "min-w-0 flex-1 gap-1! px-2! py-2! text-xs! whitespace-nowrap sm:flex-none sm:gap-2! sm:px-5! sm:py-2.5! sm:text-sm!" : ""} onClick={() => { setShowRoles(true); setRoleError(null); }}>
+                <Briefcase className={listFilter === "active" ? "size-3.5 shrink-0 sm:size-4" : "size-4"} />
                 Manage roles
               </Button>
             </div>
@@ -656,8 +656,31 @@ export default function ManageEmployees() {
                   : "No employees match this search."}
             </p>
           ) : (
-            <div className="mt-5 overflow-x-auto">
-              <table className="w-full min-w-176 text-left text-sm">
+            <>
+            <PhoneRecords>
+              {listed.map((employee) => (
+                <PhoneRecord
+                  key={employee.id}
+                  title={
+                    <>
+                      {employee.name}
+                      {employee.id === user?.employee_id && (
+                        <span className="ml-2 inline-flex align-middle rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">You</span>
+                      )}
+                    </>
+                  }
+                  detail={employee.position}
+                  badge={<span className="text-sm font-semibold tabular-nums text-heading">{formatPeso(employee.per_day_fee)}</span>}
+                  onClick={() => {
+                    clearPeekTimers();
+                    setPeek(null);
+                    setProfileId(employee.id);
+                  }}
+                />
+              ))}
+            </PhoneRecords>
+            <div className="mt-5 hidden overflow-x-auto md:block">
+              <table className="w-full min-w-[36rem] text-left text-sm">
                 <thead>
                   <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
                     <th className="px-6 py-4 font-semibold">Employee</th>
@@ -708,6 +731,7 @@ export default function ManageEmployees() {
                 </tbody>
               </table>
         </div>
+            </>
           )}
         </Card>
         </>}

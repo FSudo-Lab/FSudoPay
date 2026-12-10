@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
-import { Card, LoadError, LoadingState, PageBanner, StatCard, StatusBadge } from "@/components/ui";
+import { Card, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, StatCard, StatusBadge } from "@/components/ui";
 import { api, type PayrollDetail } from "@/lib/api";
 import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -174,7 +174,24 @@ export default function SalaryDetails() {
                 <StatCard label="Average monthly" value={formatPeso(annual.avgMonthly)} />
               </div>
 
-              <div className="-mx-2 overflow-x-auto px-2">
+              <PhoneRecords>
+                {annual.rows.map((r) => (
+                  <PhoneRecord key={r.month} title={formatMonth(r.month)} badge={<StatusBadge paid={r.paid} />}>
+                    <PhoneFacts
+                      items={[
+                        { label: "Regular", value: `${r.regular_days}d` },
+                        { label: "OT", value: `${r.ot_days}d` },
+                        { label: "Total", value: formatPeso(r.total_salary) },
+                      ]}
+                    />
+                  </PhoneRecord>
+                ))}
+                <li className="flex items-center justify-between px-4 py-4 font-semibold text-heading">
+                  <span>Year total</span>
+                  <span className="tabular-nums">{formatPeso(annual.ytd)}</span>
+                </li>
+              </PhoneRecords>
+              <div className="-mx-2 hidden overflow-x-auto px-2 md:block">
 <table className="w-full min-w-[32rem] text-left [&_td:not(:first-child)]:pl-4 [&_th:not(:first-child)]:pl-4 [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap text-left text-base">
                 <thead>
                   <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">

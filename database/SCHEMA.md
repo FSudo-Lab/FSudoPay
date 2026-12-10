@@ -17,7 +17,7 @@ The Next.js app does not query Supabase. The FastAPI service role client is the 
 | `company_settings` | yes | OT hourly rate, holiday multiplier, company name |
 | `holidays` | yes | Dates that pay holiday rate |
 | `notifications` | yes | HR inbox |
-| `reports` / `report_lines` | yes | Saved report snapshots |
+| `reports` / `report_lines` | dropped in 023 | Old snapshots. Reports screens use live payroll |
 | `employee_requests` | yes | Employee leave / OT / half-day (Requests page) |
 | `hr_overtime_requests` | yes | OT asked by HR |
 
@@ -31,6 +31,10 @@ The Next.js app does not query Supabase. The FastAPI service role client is the 
 ## 019 changes
 
 - Drop `leaves`. Use Requests (`employee_requests`) for leave.
+
+## 023 changes
+
+- Drop `report_lines`, then `reports`. The Reports pages build their cards from the current payroll, not from saved rows.
 
 ## 020 changes
 

@@ -6,7 +6,7 @@ Run these files in the Supabase SQL Editor, in order:
 
 1. `migrations/001_schema.sql` — tables and the new-user profile trigger
 2. `migrations/002_policies.sql` — grants and row level security
-3. `migrations/003_seed.sql` — the six demo employees, notifications, and reports
+3. `migrations/003_seed.sql` — the six demo employees and notifications
 4. `migrations/005_attendance_times.sql` — time in and time out on each attendance day
 5. `migrations/006_attendance_breaks.sql` — break and back to work on each attendance day
 6. `migrations/007_profile_photo.sql` — profile photo on each account
@@ -25,6 +25,7 @@ Run these files in the Supabase SQL Editor, in order:
 19. `migrations/020_employee_deleted_at.sql` — `employees.deleted_at` so HR can remove a person without deleting payroll history
 20. `migrations/021_hr_job_is_admin.sql` — logins linked to a Human Resources employee become admin
 21. `migrations/022_audit_log.sql` — audit log of employee, pay, request, and settings changes
+22. `migrations/023_drop_reports.sql` — drop saved `reports` and `report_lines`; the Reports screens use live payroll
 
 See `SCHEMA.md` for the table audit. The browser does not talk to Supabase; only the API service role does.
 

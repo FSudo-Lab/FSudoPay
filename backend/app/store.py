@@ -170,19 +170,6 @@ def _apply(doc: dict) -> None:
             }
             for item in doc.get("notifications", [])
         ]
-        reports = [
-            {
-                "id": str(item["id"]),
-                "title": str(item["title"]),
-                "period": str(item["period"]),
-                "summary": str(item["summary"]),
-                "lines": [
-                    {"label": str(line["label"]), "value": str(line["value"])}
-                    for line in item.get("lines", [])
-                ],
-            }
-            for item in doc.get("reports", [])
-        ]
         employee_requests = [
             {
                 "id": str(item["id"]),
@@ -242,7 +229,6 @@ def _apply(doc: dict) -> None:
         "salary_overrides": salary_overrides,
         "settings": settings,
         "notifications": notifications,
-        "reports": reports,
         "employee_requests": employee_requests,
         "hr_overtime_requests": hr_overtime_requests,
         "audit_log": audit_log,
@@ -265,7 +251,6 @@ def _document() -> dict:
             "company_name": _state["settings"].get("company_name", "FSudoLab"),
         },
         "notifications": list(_state["notifications"]),
-        "reports": list(_state["reports"]),
         "employee_requests": list(_state["employee_requests"]),
         "hr_overtime_requests": list(_state["hr_overtime_requests"]),
         "audit_log": list(_state.get("audit_log") or []),
@@ -1685,13 +1670,6 @@ def get_settings() -> dict:
         return cloud.get_settings()
     with _lock:
         return _settings_view()
-
-
-def list_reports() -> list[dict]:
-    if (cloud := _cloud()) is not None:
-        return cloud.list_reports()
-    with _lock:
-        return deepcopy(_state["reports"])
 
 
 def list_notifications() -> list[dict]:

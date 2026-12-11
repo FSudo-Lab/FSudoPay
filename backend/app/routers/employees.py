@@ -4,6 +4,7 @@ from collections.abc import Callable
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import auth, store
+from ..clock import today_manila
 from ..services import audit, mail
 from ..schemas import (
     EmployeeCreate,
@@ -525,7 +526,7 @@ def create_overtime_requests(body: HrOvertimeCreate, user: dict = Depends(auth.r
         work_date = date.fromisoformat(body.work_date)
     except ValueError:
         raise HTTPException(422, "The work day must look like YYYY-MM-DD")
-    if work_date < date.today():
+    if work_date < today_manila():
         raise HTTPException(422, "Choose today or a later day.")
     result = _ready(lambda: store.add_hr_overtime(
         employee_ids=body.employee_ids,

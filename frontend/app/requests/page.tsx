@@ -7,7 +7,7 @@ import { Button, Card, ErrorNote, LoadError, PageBanner, PhoneFacts, PhoneRecord
 import { api, notifyNotificationsChanged, type EmployeeRequestRecord, type HrOvertimeRecord, type RequestHours } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatDateTime, formatTimeOfDay } from "@/lib/format";
+import { formatDateTime, formatTimeOfDay, manilaIsoDate } from "@/lib/format";
 
 type RequestType = "overtime" | "leave" | "half-day";
 type RequestStatus = "pending" | "approved" | "rejected";
@@ -57,10 +57,7 @@ const STATUS_COLOR: Record<RequestStatus, string> = {
 };
 
 function todayIso(): string {
-  const now = new Date();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${now.getFullYear()}-${month}-${day}`;
+  return manilaIsoDate();
 }
 
 function formatRequestDay(value: string): string {

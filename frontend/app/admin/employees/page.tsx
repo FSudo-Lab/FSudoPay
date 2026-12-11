@@ -9,7 +9,7 @@ import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, PhoneReco
 import { api, ApiError, notifyNotificationsChanged, type Employee, type JobRole, type PayrollDetail, type PayrollSummary } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useAuth, useRequireRole } from "@/lib/auth";
-import { formatClock, formatMonth, formatPeso, formatWorkWeek, WEEKDAY_LETTER, WEEKDAY_SHORT } from "@/lib/format";
+import { formatClock, formatMonth, formatPeso, formatWorkWeek, MANILA_TIME_ZONE, manilaIsoDate, WEEKDAY_LETTER, WEEKDAY_SHORT } from "@/lib/format";
 
 const controlClass =
   "w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-heading placeholder:text-muted/70 focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20";
@@ -1974,8 +1974,7 @@ function AttendanceCalendar({
   const first = new Date(year, mon - 1, 1);
   const daysInMonth = new Date(year, mon, 0).getDate();
   const lead = (first.getDay() + 6) % 7;
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const today = manilaIsoDate();
   const present = new Set(worked);
   const extra = new Set(overtime);
   const schedule = new Set(workDays);
@@ -2068,7 +2067,7 @@ function EmployeePeek({ employee }: { employee: Employee }) {
 function formatJoined(iso: string) {
   const parsed = new Date(iso);
   if (!iso || Number.isNaN(parsed.getTime())) return "Not provided";
-  return parsed.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
+  return parsed.toLocaleDateString("en-PH", { timeZone: MANILA_TIME_ZONE, month: "long", day: "numeric", year: "numeric" });
 }
 
 function CountCard({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {

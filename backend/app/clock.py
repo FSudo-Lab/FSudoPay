@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-MANILA = timezone(timedelta(hours=8))
+try:
+    MANILA = ZoneInfo("Asia/Manila")
+except ZoneInfoNotFoundError:
+    MANILA = timezone(timedelta(hours=8))
 TIME_IN_OPENS = (7, 50)
 TIME_IN_OPENS_MESSAGE = "Time in opens at 7:50 AM."
 WORKDAY_ENDS = (17, 0)
@@ -22,6 +26,28 @@ def now_manila(now: datetime | None = None) -> datetime:
     if stamp.tzinfo is None:
         stamp = stamp.replace(tzinfo=timezone.utc)
     return stamp.astimezone(MANILA)
+
+
+def today_manila(now: datetime | None = None) -> date:
+    """Today's calendar date in Philippine time (Asia/Manila)."""
+    return now_manila(now).date()
+
+
+def today_manila_iso(now: datetime | None = None) -> str:
+    """Today's YYYY-MM-DD work date in Philippine time (Asia/Manila)."""
+    return today_manila(now).isoformat()
+
+
+def now_manila_iso(now: datetime | None = None) -> str:
+    """Current ISO-8601 timestamp in Philippine time (Asia/Manila)."""
+    return now_manila(now).isoformat(timespec="seconds")
+
+
+def punch_date_mismatch(work_date: date | str, punch: dict | None) -> bool:
+    """True when time_in converted to Asia/Manila falls on a different date than work_date."""
+    if not punch or not punch.get("time_in"):
+        return False
+    return parse_punch_time(str(punch["time_in"])).date() != _as_date(work_date)
 
 
 def time_in_too_early(now: datetime | None = None) -> bool:

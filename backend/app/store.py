@@ -26,9 +26,12 @@ from .clock import (
     TIME_WINDOW_CLOSED_MESSAGE,
     approved_overtime_close,
     close_open_punch,
+    now_manila_iso,
     punch_complete,
     time_in_too_early,
     time_window_closed,
+    today_manila,
+    today_manila_iso,
 )
 
 _lock = threading.Lock()
@@ -562,7 +565,7 @@ TIME_IN_ON_LEAVE_MESSAGE = "You are on leave today, so you cannot time in."
 
 
 def on_leave_employee_ids(today: date | None = None) -> set[str]:
-    day = (today or date.today()).isoformat()
+    day = (today or today_manila()).isoformat()
     try:
         rows = list_employee_requests()
     except Exception:
@@ -717,7 +720,7 @@ def _load_staff_punches(raw) -> dict:
 
 
 def _today_key() -> str:
-    return date.today().isoformat()
+    return today_manila_iso()
 
 
 def _payable_days() -> dict[str, set[date]]:
@@ -1088,7 +1091,7 @@ def add_employee(
             "department": department.strip(),
             "per_day_fee": per_day_fee,
             "work_days": sorted(set(work_days)),
-            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "created_at": now_manila_iso(),
             "deleted_at": "",
             "inactive_reason": "",
             "inactive_notes": "",
@@ -1127,7 +1130,7 @@ def remove_employee(employee_id: str, *, reason: str, notes: str = "") -> bool:
         emp = _state["employees"].get(employee_id)
         if emp is None or _is_removed(emp):
             return False
-        emp["deleted_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        emp["deleted_at"] = now_manila_iso()
         emp["inactive_reason"] = reason
         emp["inactive_notes"] = notes
         _push_notification(
@@ -1286,7 +1289,7 @@ def staff_time_in(user_id: str) -> dict | None:
         by_day = _state.setdefault("staff_punches", {}).setdefault(user_id, {})
         row = by_day.get(key) or _blank_punch()
         if not row.get("time_in"):
-            row["time_in"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            row["time_in"] = now_manila_iso()
             row["time_out"] = None
             row.setdefault("breaks", [])
             by_day[key] = row
@@ -1308,7 +1311,7 @@ def staff_start_break(user_id: str) -> dict | None | bool | str:
         breaks = row.setdefault("breaks", [])
         if breaks and not breaks[-1].get("end"):
             return "Already on break"
-        breaks.append({"start": datetime.now().astimezone().isoformat(timespec="seconds"), "end": None})
+        breaks.append({"start": now_manila_iso(), "end": None})
         _save()
         return _punch_fields(row)
 
@@ -1327,7 +1330,7 @@ def staff_end_break(user_id: str) -> dict | None | bool | str:
         breaks = row.get("breaks") or []
         if not breaks or breaks[-1].get("end"):
             return "Start a break first"
-        breaks[-1]["end"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        breaks[-1]["end"] = now_manila_iso()
         _save()
         return _punch_fields(row)
 
@@ -1347,7 +1350,7 @@ def staff_time_out(user_id: str) -> dict | None | bool:
             if close_open_punch(row, key, close_at=_auto_close_at(_employee_id_for_user(user_id), key)):
                 _save()
                 return _punch_fields(row)
-            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            now = now_manila_iso()
             breaks = row.get("breaks") or []
             if breaks and not breaks[-1].get("end"):
                 breaks[-1]["end"] = now
@@ -1400,16 +1403,17 @@ def time_in(employee_id: str) -> dict | None | str:
     with _lock:
         if employee_id not in _state["employees"]:
             return None
-        key = _today_key()
+        today = today_manila()
+        key = today.isoformat()
         by_day = _state.setdefault("punches", {}).setdefault(employee_id, {})
         row = by_day.get(key) or _blank_punch()
         if not row.get("time_in"):
-            row["time_in"] = datetime.now().astimezone().isoformat(timespec="seconds")
+            row["time_in"] = now_manila_iso()
             row["time_out"] = None
             row.setdefault("breaks", [])
             row["per_day_fee"] = float(_state["employees"][employee_id]["per_day_fee"])
             by_day[key] = row
-            _state["attendance"].setdefault(employee_id, set()).add(date.today())
+            _state["attendance"].setdefault(employee_id, set()).add(today)
             _save()
         return _employee_punch(employee_id, key, row)
 
@@ -1429,7 +1433,7 @@ def start_break(employee_id: str) -> dict | None | bool | str:
         breaks = row.setdefault("breaks", [])
         if breaks and not breaks[-1].get("end"):
             return "Already on break"
-        breaks.append({"start": datetime.now().astimezone().isoformat(timespec="seconds"), "end": None})
+        breaks.append({"start": now_manila_iso(), "end": None})
         _save()
         return _employee_punch(employee_id, _today_key(), row)
 
@@ -1449,7 +1453,7 @@ def end_break(employee_id: str) -> dict | None | bool | str:
         breaks = row.get("breaks") or []
         if not breaks or breaks[-1].get("end"):
             return "Start a break first"
-        breaks[-1]["end"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        breaks[-1]["end"] = now_manila_iso()
         _save()
         return _employee_punch(employee_id, _today_key(), row)
 
@@ -1471,7 +1475,7 @@ def time_out(employee_id: str) -> dict | None | bool:
                 row.setdefault("per_day_fee", float(_state["employees"][employee_id]["per_day_fee"]))
                 _save()
                 return _employee_punch(employee_id, key, row)
-            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            now = now_manila_iso()
             breaks = row.get("breaks") or []
             if breaks and not breaks[-1].get("end"):
                 breaks[-1]["end"] = now
@@ -1875,7 +1879,7 @@ def add_employee_request(
             "attachment_name": attachment_name,
             "attachment_data": attachment_data,
             "schedule": hours,
-            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "created_at": now_manila_iso(),
             "decided_at": "",
         }
         _state["employee_requests"].insert(0, item)
@@ -1899,7 +1903,7 @@ def set_employee_request_status(request_id: str, status: str, decision_note: str
             return False
         item["status"] = status
         item["decision_note"] = decision_note.strip()
-        item["decided_at"] = datetime.now().isoformat(timespec="seconds")
+        item["decided_at"] = now_manila_iso()
         employee = _state["employees"].get(item["employee_id"], {})
         name = employee.get("name", "Employee")
         detail = f" {decision_note.strip()}" if decision_note.strip() else ""
@@ -1978,7 +1982,7 @@ def add_hr_overtime(*, employee_ids: list[str], work_date: str, day_length: str,
         ]
         next_number = (max(numbers) if numbers else 0) + 1
         created = []
-        now = datetime.now().isoformat(timespec="seconds")
+        now = now_manila_iso()
         for employee_id in fresh:
             item = {
                 "id": f"ot-{next_number}",
@@ -2017,7 +2021,7 @@ def set_hr_overtime_status(request_id: str, employee_id: str, status: str, decis
             return False
         item["status"] = status
         item["decision_note"] = decision_note.strip()
-        item["decided_at"] = datetime.now().isoformat(timespec="seconds")
+        item["decided_at"] = now_manila_iso()
         employee = _state["employees"].get(employee_id, {})
         name = employee.get("name", "Employee")
         verb = "accepted" if status == "accepted" else "rejected"
@@ -2059,7 +2063,7 @@ def _notify_employment_edit(name: str, old_title: str, new_title: str, old_fee: 
 def record_audit(actor: dict, **fields) -> dict | None:
     """Append one record. There is no update or delete."""
     row = {
-        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "created_at": now_manila_iso(),
         "actor_id": str(actor.get("id") or ""),
         "actor_name": str(actor.get("name") or "").strip() or "Unknown",
         "actor_role": "admin" if actor.get("role") == "admin" else "employee",
@@ -2197,7 +2201,7 @@ def _push_notification(title: str, message: str, kind: str) -> None:
             "title": title,
             "message": message,
             "kind": kind,
-            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "created_at": now_manila_iso(),
             "read": False,
         },
     )

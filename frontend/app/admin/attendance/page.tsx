@@ -16,13 +16,9 @@ import {
   isLateTimeIn,
   isTimeInOpen,
   isTimeWindowClosed,
+  manilaIsoDate,
+  manilaYear,
 } from "@/lib/format";
-
-function isoDate(value: Date): string {
-  const month = String(value.getMonth() + 1).padStart(2, "0");
-  const day = String(value.getDate()).padStart(2, "0");
-  return `${value.getFullYear()}-${month}-${day}`;
-}
 
 function statusLabel(punch: { time_in?: string | null; time_out?: string | null; on_break?: boolean } | null): string {
   if (!punch?.time_in) return "Not timed in";
@@ -34,8 +30,8 @@ function statusLabel(punch: { time_in?: string | null; time_out?: string | null;
 export default function HrAttendancePage() {
   const { ready, user } = useRequireRole("admin");
   const [now, setNow] = useState(() => new Date());
-  const [year, setYear] = useState(() => new Date().getFullYear());
-  const [day, setDay] = useState(() => isoDate(new Date()));
+  const [year, setYear] = useState(() => manilaYear());
+  const [day, setDay] = useState(() => manilaIsoDate());
   const [punch, setPunch] = useState<TimePunch | null>(null);
   const [rows, setRows] = useState<AttendanceRow[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -90,14 +86,14 @@ export default function HrAttendancePage() {
         .catch((e: unknown) => active && setError(loadErrorMessage(e, "attendance")));
     }
     load();
-    const timer = day === isoDate(new Date()) ? window.setInterval(load, 5000) : null;
+    const timer = day === manilaIsoDate() ? window.setInterval(load, 5000) : null;
     return () => {
       active = false;
       if (timer !== null) window.clearInterval(timer);
     };
   }, [ready, day, listTick]);
 
-  const years = Array.from({ length: 5 }, (_, index) => new Date().getFullYear() - index);
+  const years = Array.from({ length: 5 }, (_, index) => manilaYear() - index);
   const jobs = useMemo(
     () => [...new Set(rows.map((row) => row.position).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
     [rows],
@@ -136,7 +132,7 @@ export default function HrAttendancePage() {
               : await api.timeOut();
       setPunch(saved);
       if (action === "out") setConfirmOut(false);
-      if (day === isoDate(new Date())) {
+      if (day === manilaIsoDate()) {
         try {
           setRows(await api.teamAttendance(day));
         } catch {

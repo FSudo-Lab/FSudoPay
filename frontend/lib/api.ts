@@ -1,3 +1,5 @@
+import { manilaIsoDate, manilaYear } from "@/lib/format";
+
 /** Browser calls same-origin /backend/* (Next.js rewrite). Secrets stay on the FastAPI server. */
 const API_URL =
   typeof window === "undefined"
@@ -493,11 +495,6 @@ export const api = {
   markAllNotificationsRead: () => request<{ updated: number }>("/notifications/read-all", { method: "POST" }),
 };
 
-function todayIso() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-}
-
 function runWarmup(jobs: Array<() => Promise<unknown>>) {
   let index = 0;
   const next = () => {
@@ -525,14 +522,14 @@ export function warmupWorkspace(role: Role) {
       () => api.requests(),
       () => api.hrOvertime(),
       () => api.myTime(),
-      () => api.teamAttendance(todayIso()),
+      () => api.teamAttendance(manilaIsoDate()),
     ]);
     return;
   }
   runWarmup([
     () => api.months().then((months) => (months[0] ? api.mySalary(months[0]) : undefined)),
     () => api.myTime(),
-    () => api.timeHistory(new Date().getFullYear()),
+    () => api.timeHistory(manilaYear()),
     () => api.myRequests(),
     () => api.myHrOvertime(),
     () => api.mySalaries(),

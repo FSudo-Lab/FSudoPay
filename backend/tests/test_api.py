@@ -987,6 +987,7 @@ def test_approved_overtime_delays_auto_timeout(monkeypatch):
     )
     assert filed.status_code == 201, filed.text
     request_id = filed.json()["id"]
+    notifications_before = list(store._state.get("notifications", []))
     try:
         _freeze_manila(monkeypatch, 12, 0)
         assert client.post("/me/time-in", headers=employee).status_code == 200
@@ -1025,6 +1026,7 @@ def test_approved_overtime_delays_auto_timeout(monkeypatch):
         store._state["employee_requests"] = [
             row for row in store._state.get("employee_requests", []) if row.get("id") != request_id
         ]
+        store._state["notifications"] = notifications_before
 
 
 def test_profile_photo_and_password():
@@ -1987,3 +1989,67 @@ def _audit_for(person: str, action: str) -> dict:
     rows = client.get("/audit", params={"person": person, "action": action}, headers=admin).json()
     assert rows, action
     return rows[0]
+
+
+def test_manila_work_date_during_utc_previous_day(monkeypatch):
+    """7:55 AM Asia/Manila (11:55 PM previous day UTC) must save under the Manila date."""
+    from datetime import datetime, timezone
+    from app import clock
+    from app.services import payroll as payroll_service
+
+    # Dec 10, 07:55 Manila == Dec 9, 23:55 UTC
+    utc_instant = datetime(2026, 12, 9, 23, 55, 0, tzinfo=timezone.utc)
+    fixed_manila = clock.now_manila(utc_instant)
+    assert fixed_manila.isoformat(timespec="seconds") == "2026-12-10T07:55:00+08:00"
+    assert clock.today_manila(utc_instant) == date(2026, 12, 10)
+    assert clock.today_manila_iso(utc_instant) == "2026-12-10"
+
+    monkeypatch.setattr(clock, "now_manila", lambda now=None: clock.now_manila(now) if now is not None else fixed_manila)
+    monkeypatch.setattr(store, "today_manila", lambda now=None: fixed_manila.date())
+    monkeypatch.setattr(store, "today_manila_iso", lambda now=None: fixed_manila.date().isoformat())
+    monkeypatch.setattr(store, "now_manila_iso", lambda now=None: fixed_manila.isoformat(timespec="seconds"))
+    monkeypatch.setattr(payroll_service, "today_manila", lambda now=None: fixed_manila.date())
+
+    assert payroll_service.default_month() == "2026-12"
+    try:
+        saved = store.time_in("e-1")
+        assert isinstance(saved, dict)
+        assert saved["time_in"] == "2026-12-10T07:55:00+08:00"
+        assert "2026-12-10" in store._state.get("punches", {}).get("e-1", {})
+        assert "2026-12-09" not in store._state.get("punches", {}).get("e-1", {})
+        assert date(2026, 12, 10) in store._state["attendance"]["e-1"]
+    finally:
+        store._state.get("punches", {}).get("e-1", {}).pop("2026-12-10", None)
+        store._state.get("attendance", {}).get("e-1", set()).discard(date(2026, 12, 10))
+        store._save()
+
+
+def test_manila_midnight_and_year_boundaries(monkeypatch):
+    """Right after midnight, right before midnight, and New Year Manila land on the right day/month."""
+    from datetime import datetime, timezone
+    from app import clock
+    from app.services import payroll as payroll_service
+
+    just_after_midnight = datetime(2026, 12, 9, 16, 5, 0, tzinfo=timezone.utc)  # Dec 10 00:05 PHT
+    just_before_midnight = datetime(2026, 12, 10, 15, 55, 0, tzinfo=timezone.utc)  # Dec 10 23:55 PHT
+    new_year_manila = datetime(2026, 12, 31, 16, 30, 0, tzinfo=timezone.utc)  # Jan 1 2027 00:30 PHT
+
+    assert clock.today_manila_iso(just_after_midnight) == "2026-12-10"
+    assert clock.today_manila_iso(just_before_midnight) == "2026-12-10"
+    assert clock.today_manila_iso(new_year_manila) == "2027-01-01"
+
+    monkeypatch.setattr(payroll_service, "today_manila", lambda now=None: clock.today_manila(new_year_manila))
+    assert payroll_service.default_month() == "2027-01"
+
+
+def test_punch_date_mismatch_detects_utc_misdated_records():
+    """Identify existing records whose work_date disagrees with time_in in Asia/Manila."""
+    from app import clock
+
+    # Saved under Dec 9 in UTC when it was actually Dec 10 07:55 AM Manila
+    assert clock.punch_date_mismatch("2026-12-09", {"time_in": "2026-12-09T23:55:00+00:00"}) is True
+    assert clock.punch_date_mismatch("2026-12-09", {"time_in": "2026-12-10T07:55:00+08:00"}) is True
+    # Correctly saved under Dec 10 Manila
+    assert clock.punch_date_mismatch("2026-12-10", {"time_in": "2026-12-10T07:55:00+08:00"}) is False
+    assert clock.punch_date_mismatch("2026-12-10", {"time_in": "2026-12-09T23:55:00+00:00"}) is False
+    assert clock.punch_date_mismatch("2026-12-10", {"time_in": None}) is False

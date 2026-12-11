@@ -8,7 +8,7 @@ import { Button, Card, LoadError, LoadingState, PageBanner, PhoneFacts, StatCard
 import { api, type PayrollDetail } from "@/lib/api";
 import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatMonth, formatMonthName, formatPeso } from "@/lib/format";
+import { formatMonth, formatMonthName, formatPeso, manilaYear } from "@/lib/format";
 
 // ── Smooth SVG path ───────────────────────────────────────────────────────────
 function smoothPath(pts: { x: number; y: number }[]): string {
@@ -259,7 +259,7 @@ export default function ReportsPage() {
         setMonths(listed);
         setAllData([...rows].reverse()); // oldest-first
         if (listed.length > 0) {
-          const year = new Date().getFullYear();
+          const year = manilaYear();
           const ym = listed.filter((month) => month.startsWith(`${year}-`));
           const rangeMonths = ym.length > 0 ? ym : listed;
           setFromMonth(rangeMonths[rangeMonths.length - 1]); // oldest in range

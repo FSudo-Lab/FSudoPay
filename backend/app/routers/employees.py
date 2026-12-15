@@ -399,6 +399,23 @@ def update_employee(
     return updated
 
 
+def _block_own_pay_change(user: dict, current: dict, body: EmployeeUpdate) -> None:
+    before: dict = {}
+    attempted: dict = {}
+    old_fee = round(float(current.get("per_day_fee") or 0), 2)
+    if body.per_day_fee is not None and round(float(body.per_day_fee), 2) != old_fee:
+        before["per_day_fee"] = old_fee
+        attempted["per_day_fee"] = round(float(body.per_day_fee), 2)
+    old_days = sorted({int(day) for day in current.get("work_days") or []})
+    if body.work_days is not None and sorted(set(body.work_days)) != old_days:
+        before["work_days"] = old_days
+        attempted["work_days"] = sorted(set(body.work_days))
+    if not attempted:
+        return
+    audit.own_salary_blocked(user, current, before, attempted)
+    raise HTTPException(403, store.OWN_SALARY_LOCKED)
+
+
 def _email_job_changes(before: dict, after: dict) -> None:
     old_title = str(before.get("position") or "").strip() or "—"
     new_title = str(after.get("position") or "").strip() or "—"

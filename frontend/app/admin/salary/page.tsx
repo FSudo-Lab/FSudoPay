@@ -109,7 +109,7 @@ export default function AdminSalary() {
   async function saveSettings(kind: "overtime" | "holidays") {
     const hourly = Number(hourlyRate);
     if (kind === "overtime" && (!Number.isFinite(hourly) || hourly <= 0 || hourly > 10000)) {
-      setError("Per hour must be a peso amount greater than 0.");
+      setError("Enter a rate per hour greater than ₱0.");
       return;
     }
     setSaving(true);
@@ -228,35 +228,57 @@ export default function AdminSalary() {
 
       {open === "overtime" && (
         <Modal title="Overtime rate" onClose={() => !saving && setOpen(null)}>
-          <div className="text-center">
+          <p className="-mt-3 text-center text-sm text-muted">Pay for work outside an employee&apos;s schedule.</p>
+
+          <div className="mt-6">
             <label htmlFor="ot-hour" className="text-sm font-medium text-heading">
-              Per hour
+              Rate per hour
             </label>
-            <div className="relative mx-auto mt-1.5 w-44">
-              <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 text-sm text-muted">₱</span>
+            <div className="relative mt-1.5">
+              <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 text-base font-medium text-muted">₱</span>
               <input
                 id="ot-hour"
                 inputMode="decimal"
                 value={hourlyRate}
+                aria-describedby="ot-hour-help"
                 onChange={(e) => setHourlyRate(feeDigits(e.target.value))}
                 onKeyDown={(e) => {
                   if (e.key === "-" || e.key === "e" || e.key === "E" || e.key === "+") e.preventDefault();
                 }}
-                className="w-full rounded-xl border border-line bg-white py-2.5 pr-4 pl-8 text-sm tabular-nums focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
+                className="w-full rounded-xl border border-line bg-white py-3 pr-20 pl-9 text-lg font-semibold text-heading tabular-nums focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/30"
               />
+              <span className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-4 text-sm text-muted">per hour</span>
             </div>
-            <p className="mt-1.5 text-sm text-muted">
-              A day outside the schedule, such as Saturday for a Monday to Friday employee, is this rate × 8 hours.
+            <p id="ot-hour-help" className="mt-2 text-sm text-muted">
+              {Number.isFinite(hourly) && hourly > 0
+                ? `A day outside the schedule pays 8 hours at this rate: ${formatPeso(hourly * 8)}.`
+                : "A day outside the schedule pays 8 hours at this rate."}
             </p>
-            <p className="mt-5 text-sm font-medium text-heading">Per day</p>
-            <p className="mt-1.5 text-sm text-heading">2 × daily fee</p>
-            <p className="mt-1.5 text-sm text-muted">A holiday is always double pay. This cannot be changed.</p>
           </div>
-          <div className="mt-6 flex justify-end gap-2">
-            <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(null)}>
+
+          <div className="mt-5 flex items-start gap-3 rounded-2xl border border-line bg-paper px-4 py-3.5">
+            <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-violet/10 text-violet" aria-hidden="true">
+              <CalendarDays className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <p className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm font-medium text-heading">
+                Holiday pay <span className="font-semibold">2 × daily fee</span>
+              </p>
+              <p className="mt-0.5 text-xs text-muted">A holiday is always double pay. This rate is fixed.</p>
+            </div>
+          </div>
+
+          {error && (
+            <div className="mt-4">
+              <ErrorNote message={error} />
+            </div>
+          )}
+
+          <div className="mt-7 grid grid-cols-2 gap-3">
+            <Button type="button" variant="outline" className="w-full justify-center" disabled={saving} onClick={() => setOpen(null)}>
               Cancel
             </Button>
-            <Button type="button" disabled={saving} onClick={() => void saveSettings("overtime")}>
+            <Button type="button" className="w-full justify-center" disabled={saving} onClick={() => void saveSettings("overtime")}>
               {saving ? "Saving…" : "Save rate"}
             </Button>
           </div>
@@ -471,7 +493,7 @@ function Modal({
           >
             <X className="size-4" />
           </button>
-          <h3 id="salary-modal-title" className="pr-10 text-center text-lg font-semibold text-heading">
+          <h3 id="salary-modal-title" className="px-10 text-center text-lg font-semibold text-heading">
             {title}
           </h3>
         </div>

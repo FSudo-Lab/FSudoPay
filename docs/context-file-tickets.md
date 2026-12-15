@@ -86,3 +86,125 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 
 - Run migration 025 in Supabase before deploying.
 - PM to confirm whether rest-day work should also need approved overtime.
+
+## T-031 — Added scope: rest-day time in needs approved overtime, holiday double-pay label
+
+- Priority: not set. Type: Bug. Role: Employee / HR.
+- Ticket branch: `bug/T-031-Lock-Payroll1`. Base: `development` at `1ea53c4` (after PR #37).
+- Scope note: this is not the Lock Payroll work. The developer chose to ship it on the T-031 branch instead of a new ticket. QA should test it as its own item.
+- Evidence: Employees could time in on a day outside their work days with no approval. HR overtime sent for a holiday did not say it pays double, so neither HR nor the employee saw it before deciding.
+
+### Implementation
+
+- Time in on a day that is not in the employee's `work_days` is refused (422) with "Today is not on your work schedule. File an overtime request for this day and wait for HR to approve it before you time in."
+- It opens for that date only when an approved overtime request from the employee has a schedule entry on that date, or the employee accepted HR's overtime request for that date. Pending and rejected requests do not open it. Other rest days stay closed.
+- HR accounts linked to an employee record follow the same rule. Accounts with no employee record have no schedule and are not limited.
+- Cloud mode: if approved overtime cannot be read, time in is allowed, so an approved person is not locked out.
+- HR overtime requests return `holiday: true` when `work_date` is a company holiday. HR sees a "Holiday · Double pay" note when picking the date, a "Pay: Double pay (holiday)" line on confirm and details, and the badge in the sent list. The employee sees the same badge and line before accepting or rejecting.
+- Pay rules are unchanged. Holidays already pay `holiday_day_rate` (2.0). Rest-day hours are still paid at the OT rate, now only on approved days.
+
+### Files changed
+
+- `backend/app/store.py` adds `REST_DAY_MESSAGE`, `rest_day_block` and `_covers_day`; `time_in_block` checks the schedule first.
+- `backend/app/routers/employees.py` adds `_with_holiday` and marks HR overtime rows on list, create and decide.
+- `backend/app/schemas.py` adds `holiday` to `HrOvertimeOut`.
+- `backend/tests/test_api.py` adds an autouse fixture so time-in tests pass on weekends, and tests for the rest-day block, approved request, accepted HR request and the holiday flag.
+- `frontend/lib/api.ts` adds `holiday` to `HrOvertimeRecord`.
+- `frontend/components/ui.tsx` adds `HolidayPayBadge`.
+- `frontend/app/admin/requests/page.tsx` shows the holiday note, pay line and badge.
+- `frontend/app/requests/page.tsx` shows the badge and pay line on requests from HR.
+
+### Verification
+
+- pytest: 67 passed. `tsc --noEmit` passed. `next build` was not run, to avoid overwriting the running dev server's `.next`.
+- Browser (1440×900 and 390×844, local JSON data on a separate copy, not Supabase): with Miguel Santos's work days set to exclude Tuesday, Time in showed the schedule message; after HR approved his overtime request for that day, Time in worked. A Dec 25 holiday showed the badge in HR's form, HR's sent list, and the employee's list and details. No page scrolled sideways on a phone.
+
+### Pending
+
+- PM: should a holiday that falls on a work day still allow time in without a request? It is allowed now.
+- PM: confirm that rest-day hours stay paid at the OT rate. This also answers the T-032 question on rest-day approval.
+- Run `next build` before merging.
+
+## T-031 — QA revision: paid payroll changed after the overtime rate changed
+
+- Priority: High (QA N2). Type: Bug. Role: HR.
+- Ticket branch: `bug/T-031-Lock-Payroll1`. Base: `development` at `1ea53c4`.
+- Evidence: Manual QA failed "Paid Payroll Snapshot". Miguel Santos's paid payroll amount changed after the overtime rate was updated. Salary edit blocking, new paid snapshots and unpaid recalculation passed.
+
+### Implementation
+
+- Cause: months marked paid before snapshots existed have `paid = true` and `snapshot = null`. `_apply_paid_snapshot` only applies a saved snapshot, so those months were recalculated with today's rates. In Supabase, older paid rows (for example `e-1` in Aug–Oct and Dec 2026) had a null snapshot. Cloud `set_paid` also retried without the snapshot if saving it failed, which could create more such rows.
+- `set_paid` in cloud mode no longer retries without the snapshot. If the snapshot cannot be saved, Mark Paid fails instead of saving a paid month that still moves.
+- New one-time script `python -m app.backfill_snapshots` lists paid months with no snapshot and the amount each would be frozen at. With `--apply` it saves those snapshots. It does not change the paid status, send email or add notifications, and it skips months that already have a snapshot.
+- The backfill freezes today's computed amount. Rate, schedule or holiday changes made after those months were paid must be undone first, or the changed amount gets frozen.
+
+### Files changed
+
+- `backend/app/store.py` adds `paid_without_snapshot` and `save_paid_snapshot`.
+- `backend/app/cloud_store.py` adds the same two for Supabase and removes the retry without the snapshot in `set_paid`.
+- `backend/app/services/payroll.py` adds `backfill_paid_snapshots`.
+- `backend/app/backfill_snapshots.py` is the command-line script (list by default, `--apply` to save).
+- `backend/tests/test_api.py` adds `test_backfill_freezes_paid_months_saved_before_snapshots`.
+
+### Verification
+
+- pytest: 68 passed. The new test marks a month paid with no snapshot, backfills it, raises the overtime rate, and checks the total, OT pay and OT rate stay the same. It also checks list mode saves nothing, no notification is added, and a second run skips the month.
+- Script run on a copy of the local JSON data: list mode showed 16 paid months and changed nothing; `--apply` saved 16; a second run said every paid month has a snapshot. It was not run against Supabase.
+
+### Pending
+
+- Before deploying: restore the overtime rate QA changed (and any other rate, schedule or holiday changes since those months were paid), then run `python -m app.backfill_snapshots`, check the listed amounts with HR, and run it with `--apply`. Needs approval because it writes to production.
+- QA to re-test Miguel Santos after the backfill.
+- `backend/data/fsudopay.json` (demo data) still has 16 paid months with no snapshot. They are fixed by running the script in local mode if wanted.
+
+## T-031 — Added scope: past pending requests are rejected, Close button on request details, overtime rate modal
+
+- Type: Bug / UI. Role: Employee / HR. Branch: `bug/T-031-Lock-Payroll1`.
+- Evidence: A request for Dec 11 still showed Pending on Dec 15 and could still be decided. Request details had no button at the bottom. The overtime rate modal had right-aligned buttons and hid its own errors behind it.
+
+### Implementation
+
+- `expire_past_requests` rejects requests still pending after their date: an employee request after its `end_date`, HR's overtime request after its `work_date`. It sets `decision_note` to "Expired: no decision before the requested date." and `decided_at`. It runs before listing and before deciding, so a late approve or accept gets 409. No notification is sent. In cloud mode a failure is logged and the list still loads.
+- The employee form only allows today or later, so a new request is never expired on creation.
+- Details modals with no pending action (HR's sent request, a decided employee request, the employee's own decided request, a decided request from HR) end with a filled Close button. The employee side labels the expiry note "Note", not "Your note".
+- Overtime rate modal: subtitle, full-width rate field with a live 8-hour example, holiday pay card, errors shown inside the modal, equal-width centered buttons. The shared salary modal title is truly centered (`px-10`).
+
+### Files changed
+
+- `backend/app/store.py` adds `EXPIRED_REQUEST_NOTE` and `expire_past_requests`, called from the request list and decision functions.
+- `backend/app/cloud_store.py` adds `expire_past_requests` for Supabase.
+- `backend/tests/test_api.py` adds `test_pending_requests_past_their_date_are_rejected`; `test_employee_request_is_saved_for_hr` now uses dates relative to today.
+- `frontend/app/admin/requests/page.tsx` and `frontend/app/requests/page.tsx` add the Close buttons and the note label.
+- `frontend/app/admin/salary/page.tsx` restyles the overtime rate modal.
+
+### Verification
+
+- pytest: 69 passed. `tsc --noEmit` passed.
+- Browser (1440×900, local JSON copy): a pending HR overtime request for Dec 11 showed Rejected on Dec 15, details showed the expiry note, Close closed the modal. Overtime rate modal checked at 1440×900 and 390×844, including the empty-rate error.
+
+### Pending
+
+- On the first request list after deploy, every pending request in Supabase whose date has passed becomes rejected. Tell HR before deploying.
+- Other modals still mix right-aligned and centered buttons and `rounded-2xl`/`rounded-3xl`. Not changed here.
+
+## T-031 — UI fix: one scrollbar in the Request overtime modal
+
+- Type: UI. Role: HR. Branch: `bug/T-031-Lock-Payroll1`.
+- Evidence: With a holiday selected, the Request overtime modal was taller than the screen and showed two scrollbars: one on the employee list and a long one along the side of the modal.
+
+### Implementation
+
+- The modal box still scrolls when it is taller than the screen, but its scrollbar is hidden with the same classes the admin dashboard modals use (`[scrollbar-width:none] [&::-webkit-scrollbar]:hidden`). Only the employee list keeps a visible scrollbar.
+- The holiday label was checked again on the user's app: picking Dec 25 shows "Holiday · Double pay" once Dec 25 is saved in Salary → Holidays. It was missing before only because Dec 25 was not saved.
+
+### Files changed
+
+- `frontend/app/admin/requests/page.tsx` hides the modal box scrollbar.
+
+### Verification
+
+- `tsc --noEmit` passed. Not yet checked in a browser.
+
+### Pending
+
+- Check in the browser that only the employee list shows a scrollbar and that Send request can still be reached by scrolling on a short screen.

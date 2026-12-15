@@ -62,6 +62,8 @@ export interface HrOvertimeRecord {
   decision_note: string;
   created_at: string;
   decided_at: string;
+  /** True when work_date is a company holiday, which pays double. */
+  holiday: boolean;
 }
 
 export interface NotificationItem {

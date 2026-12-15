@@ -3,7 +3,7 @@
 import { ChevronDown, Loader2, Paperclip, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, ErrorNote, LoadError, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
+import { Button, Card, ErrorNote, HolidayPayBadge, LoadError, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
 import { api, notifyNotificationsChanged, type EmployeeRequestRecord, type HrOvertimeRecord, type RequestHours } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -548,7 +548,15 @@ export default function RequestsPage() {
                 >
                   <PhoneFacts
                     items={[
-                      { label: "Date", value: formatRequestDay(row.work_date) },
+                      {
+                        label: "Date",
+                        value: (
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            {formatRequestDay(row.work_date)}
+                            {row.holiday && <HolidayPayBadge />}
+                          </span>
+                        ),
+                      },
                       { label: "Length", value: row.day_length === "half" ? "Half day" : "Whole day" },
                     ]}
                   />
@@ -576,7 +584,12 @@ export default function RequestsPage() {
                       }`}
                     >
                       <td className="px-6 py-4 font-semibold text-heading">Overtime</td>
-                      <td className="px-4 py-4 text-heading">{formatRequestDay(row.work_date)}</td>
+                      <td className="px-4 py-4 text-heading">
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          {formatRequestDay(row.work_date)}
+                          {row.holiday && <HolidayPayBadge />}
+                        </span>
+                      </td>
                       <td className="px-4 py-4 text-heading">{row.day_length === "half" ? "Half day" : "Whole day"}</td>
                       <td className="px-4 py-4">
                         <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${overtimeStatusClass(row.status)}`}>
@@ -693,9 +706,15 @@ export default function RequestsPage() {
                 {selectedMine.attachment.name}
               </a>
             )}
-            {selectedMine.status === "pending" && (
+            {selectedMine.status === "pending" ? (
               <div className="mt-6 flex justify-end">
                 <Button variant="outline" onClick={() => deleteRequest(selectedMine.id)}>Cancel request</Button>
+              </div>
+            ) : (
+              <div className="mt-6 flex justify-center">
+                <Button type="button" className="w-full justify-center sm:w-48" onClick={() => setSelectedMine(null)}>
+                  Close
+                </Button>
               </div>
             )}
           </div>
@@ -720,6 +739,7 @@ export default function RequestsPage() {
             <dl className="mt-5 space-y-3 rounded-xl border border-line bg-paper/70 px-4 py-3 text-sm">
               <SummaryLine label="Type" value="Overtime" />
               <SummaryLine label="Date" value={formatRequestDay(selectedHr.work_date)} />
+              {selectedHr.holiday && <SummaryLine label="Pay" value="Double pay (holiday)" />}
               <SummaryLine label="Length" value={selectedHr.day_length === "half" ? "Half day" : "Whole day"} />
               <SummaryLine label="Reason" value={selectedHr.reason || "No reason given"} />
               <SummaryLine label="Status" value={overtimeStatusLabel(selectedHr.status)} />
@@ -731,7 +751,10 @@ export default function RequestsPage() {
                 />
               )}
               {selectedHr.status === "rejected" && selectedHr.decision_note && (
-                <SummaryLine label="Your note" value={selectedHr.decision_note} />
+                <SummaryLine
+                  label={selectedHr.decision_note.startsWith("Expired:") ? "Note" : "Your note"}
+                  value={selectedHr.decision_note}
+                />
               )}
             </dl>
             {selectedHr.status === "pending" && (
@@ -762,6 +785,13 @@ export default function RequestsPage() {
                     </>
                   )}
                 </div>
+              </div>
+            )}
+            {selectedHr.status !== "pending" && (
+              <div className="mt-6 flex justify-center">
+                <Button type="button" className="w-full justify-center sm:w-48" onClick={closeHrDetails}>
+                  Close
+                </Button>
               </div>
             )}
           </div>

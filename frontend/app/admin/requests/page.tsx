@@ -2,7 +2,7 @@
 
 import { ChevronDown, Clock, Loader2, Search, Send, X } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
+import { Button, Card, ErrorNote, HolidayPayBadge, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
 import { api, notifyNotificationsChanged, type Employee, type EmployeeRequestRecord, type HrOvertimeRecord } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -52,6 +52,20 @@ export default function EmployeeRequests() {
   const [otSent, setOtSent] = useState(false);
   const [otTargets, setOtTargets] = useState<Employee[]>([]);
   const [otSkipped, setOtSkipped] = useState(0);
+  const [holidays, setHolidays] = useState<string[]>([]);
+  const otHoliday = otDate !== "" && holidays.includes(otDate);
+
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    api
+      .settings()
+      .then((settings) => active && setHolidays(settings.holidays))
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [ready]);
 
   useEffect(() => {
     if (!ready) return;
@@ -350,7 +364,19 @@ export default function EmployeeRequests() {
                       detail="Overtime"
                       badge={<span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${overtimeStatusClass(row.status)}`}>{overtimeStatusLabel(row.status)}</span>}
                     >
-                      <PhoneFacts items={[{ label: "Date", value: formatRequestDate(row.work_date) }]} />
+                      <PhoneFacts
+                        items={[
+                          {
+                            label: "Date",
+                            value: (
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                {formatRequestDate(row.work_date)}
+                                {row.holiday && <HolidayPayBadge />}
+                              </span>
+                            ),
+                          },
+                        ]}
+                      />
                       <Button variant="outline" className="mt-3 w-full" onClick={() => setSelectedSent(row)}>View details</Button>
                     </PhoneRecord>
                   ))}
@@ -371,7 +397,12 @@ export default function EmployeeRequests() {
                         <tr key={row.id} className="border-b border-line/70 last:border-0">
                           <td className="px-6 py-4 font-semibold text-heading">{row.name || "Employee"}</td>
                           <td className="px-4 py-4 text-heading">Overtime</td>
-                          <td className="px-4 py-4 text-heading">{formatRequestDate(row.work_date)}</td>
+                          <td className="px-4 py-4 text-heading">
+                            <span className="inline-flex flex-wrap items-center gap-1.5">
+                              {formatRequestDate(row.work_date)}
+                              {row.holiday && <HolidayPayBadge />}
+                            </span>
+                          </td>
                           <td className="px-4 py-4">
                             <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${overtimeStatusClass(row.status)}`}>
                               {overtimeStatusLabel(row.status)}
@@ -521,7 +552,7 @@ export default function EmployeeRequests() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="overtime-request-title"
-            className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-line bg-white p-6 shadow-xl"
+            className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-line bg-white p-6 shadow-xl [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="relative">
@@ -604,7 +635,12 @@ export default function EmployeeRequests() {
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
               <label className="block text-sm font-medium text-heading">
                 Work day
-                <input type="date" min={todayIso()} value={otDate} onChange={(event) => setOtDate(event.target.value)} className="mt-1.5 w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20" />
+                <input type="date" min={todayIso()} value={otDate} onChange={(event) => setOtDate(event.target.value)} aria-describedby={otHoliday ? "ot-holiday-note" : undefined} className="mt-1.5 w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20" />
+                {otHoliday && (
+                  <span id="ot-holiday-note" className="mt-2 flex flex-wrap items-center gap-1.5 text-xs font-normal text-muted">
+                    <HolidayPayBadge /> This day is a holiday.
+                  </span>
+                )}
               </label>
               <div>
                 <p className="text-sm font-medium text-heading">Length</p>
@@ -655,6 +691,7 @@ export default function EmployeeRequests() {
             <dl className="mt-5 space-y-3 rounded-xl border border-line bg-paper/70 px-4 py-3 text-sm">
               <SummaryLine label="Employees" value={otTargets.map((employee) => employee.name).join(", ")} />
               <SummaryLine label="Date" value={formatRequestDay(otDate)} />
+              {otHoliday && <SummaryLine label="Pay" value="Double pay (holiday)" />}
               <SummaryLine
                 label="Length"
                 value={
@@ -728,6 +765,7 @@ export default function EmployeeRequests() {
               <SummaryLine label="Employee" value={selectedSent.name || "Employee"} />
               <SummaryLine label="Type" value="Overtime" />
               <SummaryLine label="Date" value={formatRequestDay(selectedSent.work_date)} />
+              {selectedSent.holiday && <SummaryLine label="Pay" value="Double pay (holiday)" />}
               <SummaryLine label="Length" value={selectedSent.day_length === "half" ? "Half day" : "Whole day"} />
               <SummaryLine label="Reason" value={selectedSent.reason || "No reason given"} />
               <SummaryLine label="Status" value={overtimeStatusLabel(selectedSent.status)} />
@@ -742,6 +780,11 @@ export default function EmployeeRequests() {
                 <SummaryLine label="Note" value={selectedSent.decision_note} />
               )}
             </dl>
+            <div className="mt-6 flex justify-center">
+              <Button type="button" className="w-full justify-center sm:w-48" onClick={() => setSelectedSent(null)}>
+                Close
+              </Button>
+            </div>
           </div>
         </div>
       )}
@@ -877,6 +920,13 @@ export default function EmployeeRequests() {
                     </>
                   )}
                 </div>
+              </div>
+            )}
+            {selected.status !== "pending" && (
+              <div className="mt-6 flex justify-center">
+                <Button type="button" className="w-full justify-center sm:w-48" onClick={closeDetails}>
+                  Close
+                </Button>
               </div>
             )}
           </div>

@@ -25,8 +25,11 @@ from .clock import (
     TIME_IN_OPENS_MESSAGE,
     TIME_WINDOW_CLOSED_MESSAGE,
     approved_overtime_close,
+    approved_overtime_windows,
     close_open_punch,
+    parse_punch_time,
     punch_complete,
+    time_in_closed,
     time_in_too_early,
     time_window_closed,
 )
@@ -136,6 +139,7 @@ def _apply(doc: dict) -> None:
                         if item.get("per_day_fee") not in (None, "")
                         else {}
                     ),
+                    **({"needs_review": True} if item.get("needs_review") else {}),
                 }
                 for day, item in days.items()
                 if isinstance(item, dict)
@@ -671,6 +675,7 @@ def _punch_fields(row: dict | None) -> dict:
         "on_break": on_break,
         "breaks": breaks,
         "earnings": None,
+        "needs_review": bool((row or {}).get("needs_review") and time_out),
     }
 
 
@@ -689,6 +694,7 @@ def _employee_punch(employee_id: str, work_date: date | str, row: dict | None) -
         ot_hourly_rate=float(_state["settings"]["ot_hourly_rate"]),
         rest_day=day.weekday() not in set(emp["work_days"]),
         holiday=day in _state["settings"]["holidays"],
+        ot_windows=approved_overtime_windows(day, _approved_overtime(employee_id)),
     )
     return fields
 
@@ -709,6 +715,7 @@ def _load_staff_punches(raw) -> dict:
                 "time_in": item.get("time_in") or None,
                 "time_out": item.get("time_out") or None,
                 "breaks": _clean_breaks(item.get("breaks")),
+                **({"needs_review": True} if item.get("needs_review") else {}),
             }
             for day, item in days.items()
             if isinstance(item, dict)
@@ -745,15 +752,41 @@ def _employee_id_for_user(user_id: str) -> str | None:
     return str(employee_id) if employee_id else None
 
 
+def _approved_overtime(employee_id: str | None) -> list[dict]:
+    if not employee_id:
+        return []
+    return [
+        item
+        for item in _state.get("employee_requests", [])
+        if item.get("employee_id") == employee_id
+        and item.get("type") == "overtime"
+        and item.get("status") == "approved"
+    ]
+
+
 def _auto_close_at(employee_id: str | None, work_date: date | str):
-    rows = []
-    if employee_id:
-        rows = [
-            item
-            for item in _state.get("employee_requests", [])
-            if item.get("employee_id") == employee_id
-        ]
-    return approved_overtime_close(work_date, rows)
+    return approved_overtime_close(work_date, _approved_overtime(employee_id))
+
+
+def time_in_closed_message(close_at: datetime) -> str:
+    label = close_at.strftime("%I:%M %p").lstrip("0")
+    return f"Time in is closed after {label} today. File an overtime request to work later."
+
+
+def time_in_block(employee_id: str | None) -> str | None:
+    """A message when today's automatic time-out has already passed, else None."""
+    today = _today_key()
+    if (cloud := _cloud()) is not None:
+        requests = cloud.approved_overtime_for(employee_id) if employee_id else []
+        if requests is None:
+            return None
+        close_at = approved_overtime_close(today, requests)
+    else:
+        with _lock:
+            close_at = _auto_close_at(employee_id, today)
+    if time_in_closed(today, close_at=close_at):
+        return time_in_closed_message(close_at)
+    return None
 
 
 def _auto_close_open_punches() -> None:
@@ -1382,6 +1415,45 @@ def team_attendance(work_date: str) -> list[dict]:
         return rows
 
 
+ATTENDANCE_PAID_MESSAGE = "This month's payroll is already paid, so its attendance can't be changed."
+
+
+def correct_time_out(employee_id: str, work_date: str, value: str) -> dict | None | str:
+    """HR sets the real time out on one employee day. None when the employee does not exist.
+
+    Returns {"before": old time out, "row": attendance row} or an error message.
+    """
+    from .clock import correct_time_out as apply_correction
+
+    if (cloud := _cloud()) is not None:
+        return _call_cloud(lambda eid: cloud.correct_time_out(eid, work_date, value), employee_id)
+    with _lock:
+        employee = _state["employees"].get(employee_id)
+        if employee is None:
+            return None
+        _auto_close_open_punches()
+        if _state["payments"].get((employee_id, work_date[:7]), False):
+            return ATTENDANCE_PAID_MESSAGE
+        row = _state.get("punches", {}).get(employee_id, {}).get(work_date)
+        before = (row or {}).get("time_out")
+        error = apply_correction(row, work_date, value)
+        if error:
+            return error
+        assert row is not None
+        row.setdefault("per_day_fee", float(employee["per_day_fee"]))
+        _save()
+        return {
+            "before": before,
+            "row": {
+                "employee_id": employee_id,
+                "name": employee["name"],
+                "position": employee["position"],
+                "work_date": work_date,
+                **_employee_punch(employee_id, work_date, row),
+            },
+        }
+
+
 def _call_cloud(method, employee_id: str):
     try:
         return method(employee_id)
@@ -1578,6 +1650,9 @@ def month_context(month: str) -> dict:
             "hourly": float(_state["settings"]["ot_hourly_rate"]),
             "holiday_rate": 2.0,
             "punches": punches,
+            "overtime": {
+                employee_id: _approved_overtime(employee_id) for employee_id in punches
+            },
             "snapshots": {
                 employee_id: snap
                 for (employee_id, snap_month), snap in _state.get("payroll_snapshots", {}).items()

@@ -134,6 +134,7 @@ class TimePunch(BaseModel):
     on_leave: bool = False
     breaks: list[BreakSpan] = Field(default_factory=list)
     earnings: float | None = None
+    needs_review: bool = False
 
 
 class TimeLog(TimePunch):
@@ -144,6 +145,10 @@ class AttendanceRow(TimeLog):
     employee_id: str
     name: str
     position: str = ""
+
+
+class TimeOutCorrection(BaseModel):
+    time_out: str = Field(pattern=r"^\d{2}:\d{2}$")
 
 
 class JobRoleOut(BaseModel):
@@ -334,6 +339,7 @@ class PayrollDay(BaseModel):
     time_out: str | None = None
     breaks: list[BreakSpan] = Field(default_factory=list)
     earnings: float | None = None
+    needs_review: bool = False
 
 
 class PayrollDetail(PayrollRow):

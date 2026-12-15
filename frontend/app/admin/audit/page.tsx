@@ -18,6 +18,7 @@ const ACTIONS = [
   { value: "payroll.paid", label: "Marked payroll as paid" },
   { value: "payroll.unpaid", label: "Marked payroll as unpaid" },
   { value: "payroll.total_changed", label: "Changed a payroll total" },
+  { value: "attendance.time_out_corrected", label: "Corrected a time out" },
   { value: "settings.updated", label: "Changed company settings" },
   { value: "request.filed", label: "Filed a request" },
   { value: "request.cancelled", label: "Cancelled a request" },

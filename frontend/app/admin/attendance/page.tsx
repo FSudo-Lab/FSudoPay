@@ -2,7 +2,7 @@
 
 import { ChevronDown, ChevronRight, Clock, Coffee, Loader2, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Button, Card, ErrorNote, LateBadge, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
+import { Button, Card, ErrorNote, LateBadge, LoadError, LoadingState, NeedsReviewBadge, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
 import { api, type AttendanceRow, type TimePunch } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -22,6 +22,20 @@ function isoDate(value: Date): string {
   const month = String(value.getMonth() + 1).padStart(2, "0");
   const day = String(value.getDate()).padStart(2, "0");
   return `${value.getFullYear()}-${month}-${day}`;
+}
+
+/** HH:MM in Philippine time, for the time input. */
+function manilaHourMinute(value: string | null | undefined): string {
+  if (!value) return "17:00";
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Manila",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date(value));
+  const hour = parts.find((part) => part.type === "hour")?.value ?? "17";
+  const minute = parts.find((part) => part.type === "minute")?.value ?? "00";
+  return `${hour === "24" ? "00" : hour}:${minute}`;
 }
 
 function statusLabel(punch: { time_in?: string | null; time_out?: string | null; on_break?: boolean } | null): string {
@@ -46,6 +60,55 @@ export default function HrAttendancePage() {
   const [query, setQuery] = useState("");
   const [job, setJob] = useState("all");
   const [listTick, setListTick] = useState(0);
+  const [fixing, setFixing] = useState<AttendanceRow | null>(null);
+  const [fixValue, setFixValue] = useState("17:00");
+  const [fixError, setFixError] = useState<string | null>(null);
+  const [fixSaving, setFixSaving] = useState(false);
+
+  function openFix(row: AttendanceRow) {
+    setFixing(row);
+    setFixValue(manilaHourMinute(row.time_out));
+    setFixError(null);
+  }
+
+  async function saveFix() {
+    if (!fixing) return;
+    setFixSaving(true);
+    setFixError(null);
+    try {
+      const saved = await api.correctTimeOut(fixing.employee_id, fixing.work_date, fixValue);
+      setRows((current) => current.map((row) => (row.employee_id === saved.employee_id ? saved : row)));
+      setFixing(null);
+      setListTick((n) => n + 1);
+    } catch (e: unknown) {
+      setFixError(errorMessage(e, "Could not save the time out."));
+    } finally {
+      setFixSaving(false);
+    }
+  }
+
+  function canFix(row: AttendanceRow): boolean {
+    return Boolean(row.time_in && row.time_out) && row.employee_id !== user?.employee_id;
+  }
+
+  function timeOutCell(row: AttendanceRow) {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-2">
+        <span className="tabular-nums">{formatClock(row.time_out)}</span>
+        {row.needs_review ? <NeedsReviewBadge /> : null}
+        {canFix(row) ? (
+          <button
+            type="button"
+            onClick={() => openFix(row)}
+            className="text-xs font-semibold text-violet underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+            aria-label={`Correct ${row.name}'s time out`}
+          >
+            {row.needs_review ? "Set time out" : "Edit"}
+          </button>
+        ) : null}
+      </span>
+    );
+  }
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000);
@@ -274,6 +337,41 @@ export default function HrAttendancePage() {
         </div>
       )}
 
+      {fixing && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-6" onClick={() => !fixSaving && setFixing(null)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="fix-timeout-title"
+            className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <p id="fix-timeout-title" className="text-lg font-semibold text-heading">Correct time out</p>
+            <p className="mt-2 text-sm text-muted">
+              {fixing.name} timed in at {formatClock(fixing.time_in)}.
+              {fixing.needs_review ? " The system timed this day out automatically." : ""} Set the time they actually
+              stopped working. Overtime after {formatRegularAutoOut()} is paid only if it was approved.
+            </p>
+            <label className="mt-4 block text-sm text-muted">
+              Time out
+              <input
+                type="time"
+                value={fixValue}
+                onChange={(event) => setFixValue(event.target.value)}
+                className="mt-1.5 block w-full rounded-full border border-line bg-white px-3 py-2 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+              />
+            </label>
+            {fixError && <p className="mt-2 text-sm text-red-600">{fixError}</p>}
+            <div className="mt-6 flex justify-end gap-2">
+              <Button variant="outline" disabled={fixSaving} onClick={() => setFixing(null)}>Cancel</Button>
+              <Button disabled={fixSaving || !/^\d{2}:\d{2}$/.test(fixValue)} onClick={() => void saveFix()}>
+                {fixSaving ? "Saving…" : "Save time out"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {error && rows.length > 0 && (
         <div className="mb-6">
           <ErrorNote message={error} />
@@ -378,7 +476,7 @@ export default function HrAttendancePage() {
                 <PhoneFacts
                   items={[
                     { label: "Time in", value: <>{formatClock(row.time_in)}{isLateTimeIn(row.time_in) ? <LateBadge /> : null}</> },
-                    { label: "Time out", value: formatClock(row.time_out) },
+                    { label: "Time out", value: timeOutCell(row) },
                     { label: "Worked", value: row.time_in ? formatWorked(row.time_in, row.time_out, row.breaks, now) : "—" },
                     {
                       label: "Breaks",
@@ -441,7 +539,7 @@ export default function HrAttendancePage() {
                         {isLateTimeIn(row.time_in) ? <LateBadge /> : null}
                       </span>
                     </td>
-                    <td className="px-4 py-3 whitespace-nowrap font-medium tabular-nums text-heading">{formatClock(row.time_out)}</td>
+                    <td className="px-4 py-3 font-medium text-heading">{timeOutCell(row)}</td>
                     <td className="px-4 py-3 text-heading">
                       {row.breaks.length === 0 ? (
                         <span className="text-muted">—</span>

@@ -8,10 +8,12 @@ Rules (from the project notes):
 - Example: ₱800/day, 9:00 AM–5:00 PM → 8 clock hours − 1 lunch = 7 paid hours → ₱700.
 - Example: ₱800/day, 1 hour on duty → ₱100. A 1-minute punch is a fraction of that, not a full day.
 - A rest day pays `ot_hourly_rate` per paid hour. Extra hours after 5:00 PM on a
-  regular workday also pay `ot_hourly_rate` per hour, until 10:00 PM.
+  regular workday pay `ot_hourly_rate` per hour, until 10:00 PM, but only
+  inside an approved overtime request for that day. Unapproved late hours are not paid.
 - A worked holiday pays the same hour fraction at `per_day_fee * holiday_day_rate`.
 - A day counts for pay only when the employee timed in and timed out
   (auto time-out at 5:00 PM, or at the end of an approved overtime request, still counts).
+  An auto time-out is flagged `needs_review` until HR corrects it.
 - Monthly salary = regular pay + OT pay + holiday pay.
 """
 
@@ -20,7 +22,16 @@ from __future__ import annotations
 from datetime import date
 
 from .. import store
-from ..clock import day_earnings, extra_ot_hours, punch_complete, punch_day_fee, regular_work_hours, shift_hours, FULL_DAY_HOURS
+from ..clock import (
+    FULL_DAY_HOURS,
+    approved_overtime_windows,
+    day_earnings,
+    extra_ot_hours,
+    punch_complete,
+    punch_day_fee,
+    regular_work_hours,
+    shift_hours,
+)
 
 OT_HOURS_PER_DAY = 8
 
@@ -43,6 +54,10 @@ def compute_month(employee: dict, month: str, context: dict | None = None) -> di
     paid = bool(context["paid"].get(employee["id"], False))
     punches = (context.get("punches") or {}).get(employee["id"], {})
     work_days = set(employee["work_days"])
+    overtime = (context.get("overtime") or {}).get(employee["id"], [])
+
+    def _ot_windows(day: date) -> list:
+        return approved_overtime_windows(day, overtime)
 
     def _punch_for(day: date) -> dict | None:
         row = punches.get(day) or punches.get(day.isoformat())
@@ -60,7 +75,7 @@ def compute_month(employee: dict, month: str, context: dict | None = None) -> di
     current_fee = float(employee["per_day_fee"])
     for day in regular_dates:
         punch = _punch_for(day)
-        extra_hours += extra_ot_hours(punch, day)
+        extra_hours += extra_ot_hours(punch, day, _ot_windows(day))
         hours = regular_work_hours(punch, day)
         regular_hours += hours
         regular_pay += hours / FULL_DAY_HOURS * punch_day_fee(punch, current_fee)
@@ -109,7 +124,9 @@ def compute_month(employee: dict, month: str, context: dict | None = None) -> di
                     rest_day=rest_day and not holiday,
                     holiday=holiday,
                     holiday_rate=holiday_rate,
+                    ot_windows=_ot_windows(day),
                 ),
+                "needs_review": bool((punch or {}).get("needs_review")),
             }
         )
 

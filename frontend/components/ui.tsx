@@ -305,6 +305,17 @@ export function LateBadge() {
   );
 }
 
+export function NeedsReviewBadge() {
+  return (
+    <span
+      title="The system timed this day out automatically. HR should set the real time out."
+      className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-amber-700 ring-1 ring-amber-200/80 ring-inset"
+    >
+      Needs review
+    </span>
+  );
+}
+
 export function PageBanner({
   title,
   subtitle,

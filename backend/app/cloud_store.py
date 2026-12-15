@@ -8,11 +8,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import threading
 import time
 from datetime import date, datetime
 
 from supabase import Client, create_client
+
+logger = logging.getLogger(__name__)
 
 _TRANSIENT = {
     "ReadError",
@@ -67,6 +70,7 @@ def _punch_fields(row: dict | None) -> dict:
         "on_break": on_break,
         "breaks": breaks,
         "earnings": None,
+        "needs_review": bool(row and row.get("needs_review") and time_out),
     }
     if row and row.get("per_day_fee") not in (None, ""):
         try:
@@ -718,18 +722,18 @@ class CloudStore:
                 query = query.eq("employee_id", employee_id).limit(1)
             return query.execute().data or []
 
-        try:
-            return read("employee_id,time_in,time_out,breaks")
-        except Exception as exc:
-            if "breaks" not in str(exc):
-                raise
-            rows = read("employee_id,time_in,time_out")
-            for row in rows:
-                row["breaks"] = []
-            return rows
+        rows = read("*")
+        for row in rows:
+            row.setdefault("breaks", [])
+        return rows
 
-    def _approved_overtime_by_employee(self) -> dict[str, list]:
-        try:
+    def _approved_overtime_by_employee(self) -> dict[str, list] | None:
+        """Approved overtime requests by employee. None when they could not be read.
+
+        Callers must not auto time-out on None: closing at 5:00 PM would cut approved overtime short.
+        """
+
+        def load() -> dict[str, list]:
             rows = (
                 self.secret.table("employee_requests")
                 .select("employee_id, type, status, schedule")
@@ -739,12 +743,27 @@ class CloudStore:
                 .data
                 or []
             )
-        except Exception:
-            return {}
-        grouped: dict[str, list] = {}
-        for row in rows:
-            grouped.setdefault(str(row.get("employee_id") or ""), []).append(row)
-        return grouped
+            grouped: dict[str, list] = {}
+            for row in rows:
+                grouped.setdefault(str(row.get("employee_id") or ""), []).append(row)
+            return grouped
+
+        try:
+            return self._once("overtime", 15, load)
+        except Exception as exc:
+            logger.warning("Could not read approved overtime, so automatic time-outs are paused: %s", exc)
+            return None
+
+    def approved_overtime_for(self, employee_id: str) -> list | None:
+        grouped = self._approved_overtime_by_employee()
+        if grouped is None:
+            return None
+        return grouped.get(str(employee_id), [])
+
+    def _ot_windows(self, employee_id: str, day: date) -> list:
+        from .clock import approved_overtime_windows
+
+        return approved_overtime_windows(day, self.approved_overtime_for(employee_id) or [])
 
     def _user_employee_ids(self) -> dict[str, str]:
         try:
@@ -770,16 +789,27 @@ class CloudStore:
         close_at = approved_overtime_close(work_date, requests or [])
         if not close_open_punch(row, work_date, close_at=close_at):
             return
-        changes = {"time_out": row["time_out"], "breaks": row.get("breaks") or []}
+        changes = {"time_out": row["time_out"], "breaks": row.get("breaks") or [], "needs_review": True}
         ident = row.get(id_field)
-        self._run(
-            lambda: self.secret.table(table).update(changes).eq(id_field, ident).eq("work_date", work_date)
-        )
+        try:
+            self._run(
+                lambda: self.secret.table(table).update(changes).eq(id_field, ident).eq("work_date", work_date)
+            )
+        except Exception as exc:
+            if "needs_review" not in str(exc):
+                raise
+            # Database not updated with 025_attendance_needs_review.sql yet.
+            changes.pop("needs_review")
+            self._run(
+                lambda: self.secret.table(table).update(changes).eq(id_field, ident).eq("work_date", work_date)
+            )
         self._forget("month:")
 
     def _auto_close_today(self) -> None:
         today = date.today().isoformat()
         overtime = self._approved_overtime_by_employee()
+        if overtime is None:
+            return
         users = self._user_employee_ids()
         try:
             for row in self._attendance_rows():
@@ -844,6 +874,7 @@ class CloudStore:
             ot_hourly_rate=self.get_ot_hourly_rate(),
             rest_day=day.weekday() not in set(employee.get("work_days") or []),
             holiday=day in self.holiday_dates(),
+            ot_windows=self._ot_windows(employee_id, day),
         )
         return fields
 
@@ -866,14 +897,9 @@ class CloudStore:
                 or []
             )
 
-        try:
-            rows = read("work_date,time_in,time_out,breaks")
-        except Exception as exc:
-            if "breaks" not in str(exc):
-                raise
-            rows = read("work_date,time_in,time_out")
-            for row in rows:
-                row["breaks"] = []
+        rows = read("*")
+        for row in rows:
+            row.setdefault("breaks", [])
         return [
             {
                 "work_date": str(row.get("work_date") or "")[:10],
@@ -883,7 +909,7 @@ class CloudStore:
         ]
 
     def _staff_rows(self, user_id: str, work_date: str | None = None, year: int | None = None) -> list[dict]:
-        query = self.secret.table("staff_attendance").select("work_date,time_in,time_out,breaks").eq("user_id", user_id)
+        query = self.secret.table("staff_attendance").select("*").eq("user_id", user_id)
         if work_date is not None:
             query = query.eq("work_date", work_date).limit(1)
         if year is not None:
@@ -991,28 +1017,9 @@ class CloudStore:
         if work_date == date.today().isoformat():
             self._auto_close_today()
         people = self.secret.table("employees").select("id,name,position").order("name").execute().data or []
-        try:
-            rows = (
-                self.secret.table("attendance")
-                .select("employee_id,time_in,time_out,breaks")
-                .eq("work_date", work_date)
-                .execute()
-                .data
-                or []
-            )
-        except Exception as exc:
-            if "breaks" not in str(exc):
-                raise
-            rows = (
-                self.secret.table("attendance")
-                .select("employee_id,time_in,time_out")
-                .eq("work_date", work_date)
-                .execute()
-                .data
-                or []
-            )
-            for row in rows:
-                row["breaks"] = []
+        rows = self.secret.table("attendance").select("*").eq("work_date", work_date).execute().data or []
+        for row in rows:
+            row.setdefault("breaks", [])
         by_id = {row["employee_id"]: row for row in rows}
         return [
             {
@@ -1034,6 +1041,63 @@ class CloudStore:
         except Exception:
             row = None
         return self._with_earnings(employee_id, date.today().isoformat(), _punch_fields(row))
+
+    def correct_time_out(self, employee_id: str, work_date: str, value: str) -> dict | None | str:
+        from .clock import correct_time_out as apply_correction
+        from .store import ATTENDANCE_PAID_MESSAGE
+
+        employee = self.get_employee(employee_id)
+        if employee is None:
+            return None
+        if self.is_paid(employee_id, work_date[:7]):
+            return ATTENDANCE_PAID_MESSAGE
+        if work_date == date.today().isoformat():
+            self._auto_close_today()
+        rows = (
+            self.secret.table("attendance")
+            .select("*")
+            .eq("employee_id", employee_id)
+            .eq("work_date", work_date)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        row = rows[0] if rows else None
+        before = (row or {}).get("time_out")
+        error = apply_correction(row, work_date, value)
+        if error:
+            return error
+        assert row is not None
+        changes: dict = {"time_out": row["time_out"], "breaks": row["breaks"], "needs_review": False}
+        if row.get("per_day_fee") in (None, ""):
+            changes["per_day_fee"] = float(employee["per_day_fee"])
+        try:
+            self._run(
+                lambda: self.secret.table("attendance").update(changes).eq("employee_id", employee_id).eq(
+                    "work_date", work_date
+                )
+            )
+        except Exception as exc:
+            if "needs_review" not in str(exc):
+                raise
+            changes.pop("needs_review")
+            self._run(
+                lambda: self.secret.table("attendance").update(changes).eq("employee_id", employee_id).eq(
+                    "work_date", work_date
+                )
+            )
+        self._forget("month:")
+        return {
+            "before": str(before) if before else None,
+            "row": {
+                "employee_id": employee_id,
+                "name": employee["name"],
+                "position": employee.get("position") or "",
+                "work_date": work_date,
+                **self._with_earnings(employee_id, work_date, _punch_fields({**row, **changes})),
+            },
+        }
 
     def time_in(self, employee_id: str) -> dict | None:
         if self.get_employee(employee_id) is None:
@@ -1451,6 +1515,7 @@ class CloudStore:
             "punches": {
                 employee_id: dict(rows) for employee_id, rows in (raw.get("punches") or {}).items()
             },
+            "overtime": {employee_id: list(rows) for employee_id, rows in (raw.get("overtime") or {}).items()},
             "snapshots": {
                 employee_id: dict(snap)
                 for employee_id, snap in (raw.get("snapshots") or {}).items()
@@ -1464,7 +1529,7 @@ class CloudStore:
         try:
             attendance = (
                 self.secret.table("attendance")
-                .select("employee_id, work_date, time_in, time_out, breaks, per_day_fee")
+                .select("*")
                 .gte("work_date", start)
                 .lt("work_date", end)
                 .execute()
@@ -1520,6 +1585,8 @@ class CloudStore:
         days: dict[str, list[date]] = {}
         punches: dict[str, dict] = {}
         overtime = self._approved_overtime_by_employee()
+        if overtime is None:
+            raise CloudUnavailable("Could not read approved overtime. Try again in a moment.")
         for row in attendance:
             work_date = date.fromisoformat(str(row["work_date"])[:10])
             if row.get("time_in") or row.get("time_out"):
@@ -1544,6 +1611,7 @@ class CloudStore:
             "hourly": float(settings["ot_hourly_rate"]),
             "holiday_rate": 2.0,
             "punches": punches,
+            "overtime": overtime,
             "snapshots": {
                 row["employee_id"]: row["snapshot"]
                 for row in payments
@@ -1770,6 +1838,8 @@ class CloudStore:
             or []
         )
         item = updated[0] if updated else {**rows[0], "status": status, "decision_note": decision_note.strip(), "decided_at": decided_at}
+        self._forget("overtime")
+        self._forget("month:")
         employee = self.get_employee(item["employee_id"])
         name = employee["name"] if employee else "Employee"
         detail = f" {decision_note.strip()}" if decision_note.strip() else ""

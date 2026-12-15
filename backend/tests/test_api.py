@@ -12,8 +12,9 @@ _tmp_db = Path(tempfile.mkdtemp(prefix="fsudopay-test-")) / "fsudopay.json"
 shutil.copy(_backend / "data" / "fsudopay.json", _tmp_db)
 os.environ["FSUDOPAY_DATA"] = str(_tmp_db)
 
-from datetime import date, datetime  # noqa: E402
+from datetime import date, datetime, timedelta  # noqa: E402
 
+import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import clock, store  # noqa: E402
@@ -21,6 +22,14 @@ from app.main import app  # noqa: E402
 from app.services import payroll  # noqa: E402
 
 client = TestClient(app)
+
+_real_rest_day_block = store.rest_day_block
+
+
+@pytest.fixture(autouse=True)
+def _every_day_is_a_work_day(monkeypatch):
+    """Time-in tests use the real date. Keep them passing on weekends; rest-day tests opt back in."""
+    monkeypatch.setattr(store, "rest_day_block", lambda employee_id, day=None: None)
 
 
 def login(email: str, password: str = "demo1234") -> dict:
@@ -1464,14 +1473,19 @@ def test_validation():
 def test_employee_request_is_saved_for_hr():
     employee = login("employee@fsudopay.demo")
     admin = login("admin@fsudopay.demo")
+    base = date.today() + timedelta(days=30)
+
+    def on(days: int) -> str:
+        return (base + timedelta(days=days)).isoformat()
+
     assert client.get("/requests", headers=employee).status_code == 403
     assert client.get("/me/requests", headers=admin).status_code == 403
     created = client.post(
         "/me/requests",
         json={
             "type": "leave",
-            "start_date": "2026-12-10",
-            "end_date": "2026-12-14",
+            "start_date": on(0),
+            "end_date": on(4),
             "reason": "Vacation",
         },
         headers=employee,
@@ -1480,7 +1494,7 @@ def test_employee_request_is_saved_for_hr():
     body = created.json()
     assert body["name"] == "Miguel Santos"
     assert body["status"] == "pending"
-    assert body["end_date"] == "2026-12-14"
+    assert body["end_date"] == on(4)
     assert body["schedule"] == []
     mine = client.get("/me/requests", headers=employee)
     assert mine.status_code == 200, mine.text
@@ -1500,13 +1514,13 @@ def test_employee_request_is_saved_for_hr():
     assert client.delete(f"/me/requests/{body['id']}", headers=employee).status_code == 409
     again = client.post(
         "/me/requests",
-        json={"type": "overtime", "start_date": "2026-12-20", "end_date": "2026-12-19", "reason": "Release"},
+        json={"type": "overtime", "start_date": on(10), "end_date": on(9), "reason": "Release"},
         headers=employee,
     )
     assert again.status_code == 422
     overtime = client.post(
         "/me/requests",
-        json={"type": "overtime", "start_date": "2026-12-20", "end_date": "2026-12-20", "reason": "Release"},
+        json={"type": "overtime", "start_date": on(10), "end_date": on(10), "reason": "Release"},
         headers=employee,
     )
     assert overtime.status_code == 422
@@ -1514,13 +1528,13 @@ def test_employee_request_is_saved_for_hr():
         "/me/requests",
         json={
             "type": "overtime",
-            "start_date": "2026-12-02",
-            "end_date": "2026-12-04",
+            "start_date": on(20),
+            "end_date": on(22),
             "reason": "Release",
             "schedule": [
-                {"work_date": "2026-12-02", "time_from": "08:00", "time_to": "12:00"},
-                {"work_date": "2026-12-03", "time_from": "08:00", "time_to": "11:00"},
-                {"work_date": "2026-12-04", "time_from": "13:00", "time_to": "17:00"},
+                {"work_date": on(20), "time_from": "08:00", "time_to": "12:00"},
+                {"work_date": on(21), "time_from": "08:00", "time_to": "11:00"},
+                {"work_date": on(22), "time_from": "13:00", "time_to": "17:00"},
             ],
         },
         headers=employee,
@@ -2147,3 +2161,206 @@ def test_cloud_skips_auto_timeout_when_overtime_cannot_be_read():
     cloud._persist_auto_out = lambda *args, **kwargs: calls.append("close")
     cloud._auto_close_today()
     assert calls == []
+
+
+def _future_saturday(weeks_ahead: int) -> date:
+    today = date.today()
+    return today + timedelta(days=(5 - today.weekday()) % 7 + 7 * weeks_ahead)
+
+
+def test_time_in_blocked_on_rest_day(monkeypatch):
+    monkeypatch.setattr(store, "rest_day_block", _real_rest_day_block)
+    saturday = _future_saturday(3)
+    assert store.rest_day_block("e-1", saturday + timedelta(days=2)) is None
+    assert store.rest_day_block("e-1", saturday) == store.REST_DAY_MESSAGE
+    real_get_employee = store.get_employee
+    monkeypatch.setattr(
+        store,
+        "get_employee",
+        lambda employee_id: {"work_days": [0, 1, 2, 3, 4, 5]} if employee_id == "works-saturday" else real_get_employee(employee_id),
+    )
+    assert store.rest_day_block("works-saturday", saturday) is None
+    assert store.rest_day_block(None, saturday) is None
+
+    monkeypatch.setattr(store, "rest_day_block", lambda employee_id, day=None: _real_rest_day_block(employee_id, saturday))
+    monkeypatch.setattr(store, "time_in_too_early", lambda now=None: False)
+    monkeypatch.setattr(store, "time_window_closed", lambda now=None: False)
+    _freeze_manila(monkeypatch, 9, 0)
+    employee = login("employee@fsudopay.demo")
+    today = date.today().isoformat()
+    store._state.get("punches", {}).get("e-1", {}).pop(today, None)
+    try:
+        blocked = client.post("/me/time-in", headers=employee)
+        assert blocked.status_code == 422, blocked.text
+        assert "not on your work schedule" in blocked.json()["detail"]
+        assert not store._state.get("punches", {}).get("e-1", {}).get(today)
+    finally:
+        store._state.get("punches", {}).get("e-1", {}).pop(today, None)
+
+
+def test_approved_overtime_opens_time_in_on_that_rest_day_only(monkeypatch):
+    monkeypatch.setattr(store, "rest_day_block", _real_rest_day_block)
+    employee = login("employee@fsudopay.demo")
+    admin = login("admin@fsudopay.demo")
+    saturday = _future_saturday(4)
+    sunday = saturday + timedelta(days=1)
+    filed = client.post(
+        "/me/requests",
+        json={
+            "type": "overtime",
+            "start_date": saturday.isoformat(),
+            "end_date": sunday.isoformat(),
+            "reason": "Weekend release",
+            "schedule": [
+                {"work_date": saturday.isoformat(), "time_from": "08:00", "time_to": "17:00"},
+                {"work_date": sunday.isoformat(), "time_from": "08:00", "time_to": "12:00"},
+            ],
+        },
+        headers=employee,
+    )
+    assert filed.status_code == 201, filed.text
+    request_id = filed.json()["id"]
+    try:
+        assert store.rest_day_block("e-1", saturday) == store.REST_DAY_MESSAGE
+        approved = client.patch(f"/requests/{request_id}", json={"status": "approved"}, headers=admin)
+        assert approved.status_code == 200, approved.text
+        assert store.rest_day_block("e-1", saturday) is None
+        assert store.rest_day_block("e-1", sunday) is None
+        assert store.rest_day_block("e-1", saturday + timedelta(days=7)) == store.REST_DAY_MESSAGE
+    finally:
+        store._state["employee_requests"] = [row for row in store._state["employee_requests"] if row["id"] != request_id]
+
+
+def test_accepted_hr_overtime_opens_time_in_on_rest_day(monkeypatch):
+    monkeypatch.setattr(store, "rest_day_block", _real_rest_day_block)
+    employee = login("employee@fsudopay.demo")
+    admin = login("admin@fsudopay.demo")
+    saturday = _future_saturday(5)
+    sent = client.post(
+        "/overtime-requests",
+        json={"employee_ids": ["e-1"], "work_date": saturday.isoformat(), "day_length": "whole", "reason": "Inventory"},
+        headers=admin,
+    )
+    assert sent.status_code == 201, sent.text
+    request_id = sent.json()["created"][0]["id"]
+    try:
+        assert store.rest_day_block("e-1", saturday) == store.REST_DAY_MESSAGE
+        accepted = client.patch(f"/me/overtime-requests/{request_id}", json={"status": "accepted"}, headers=employee)
+        assert accepted.status_code == 200, accepted.text
+        assert store.rest_day_block("e-1", saturday) is None
+        assert store.rest_day_block("e-1", saturday + timedelta(days=7)) == store.REST_DAY_MESSAGE
+    finally:
+        store._state["hr_overtime_requests"] = [row for row in store._state["hr_overtime_requests"] if row["id"] != request_id]
+
+
+def test_hr_overtime_on_a_holiday_is_marked_for_both_sides():
+    employee = login("employee@fsudopay.demo")
+    admin = login("admin@fsudopay.demo")
+    holiday = _future_saturday(6) + timedelta(days=2)
+    regular = holiday + timedelta(days=1)
+    before = client.get("/settings", headers=admin).json()["holidays"]
+    saved = client.patch("/settings", json={"holidays": [*before, holiday.isoformat()]}, headers=admin)
+    assert saved.status_code == 200, saved.text
+    ids: list[str] = []
+    try:
+        for day in (holiday, regular):
+            sent = client.post(
+                "/overtime-requests",
+                json={"employee_ids": ["e-1"], "work_date": day.isoformat(), "day_length": "whole", "reason": "Cover"},
+                headers=admin,
+            )
+            assert sent.status_code == 201, sent.text
+            ids.append(sent.json()["created"][0]["id"])
+            assert sent.json()["created"][0]["holiday"] is (day == holiday)
+        for headers, path in ((admin, "/overtime-requests"), (employee, "/me/overtime-requests")):
+            rows = {row["id"]: row for row in client.get(path, headers=headers).json()}
+            assert rows[ids[0]]["holiday"] is True
+            assert rows[ids[1]]["holiday"] is False
+        accepted = client.patch(f"/me/overtime-requests/{ids[0]}", json={"status": "accepted"}, headers=employee)
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["holiday"] is True
+    finally:
+        client.patch("/settings", json={"holidays": before}, headers=admin)
+        store._state["hr_overtime_requests"] = [row for row in store._state["hr_overtime_requests"] if row["id"] not in ids]
+
+
+def test_backfill_freezes_paid_months_saved_before_snapshots():
+    admin = login("admin@fsudopay.demo")
+    month = "2026-10"
+    hourly = client.get("/settings", headers=admin).json()["ot_hourly_rate"]
+    day = "2026-10-03"  # a Saturday: rest-day hours are paid at the OT rate
+    store._state.setdefault("punches", {}).setdefault("e-1", {})[day] = {
+        "time_in": f"{day}T09:00:00+08:00",
+        "time_out": f"{day}T17:00:00+08:00",
+        "breaks": [],
+    }
+    was_paid = store._state["payments"].get(("e-1", month), False)
+    old_snapshot = store._state.get("payroll_snapshots", {}).pop(("e-1", month), None)
+    # Paid before snapshots existed: paid flag only, nothing frozen.
+    store._state["payments"][("e-1", month)] = True
+    try:
+        before = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        assert before["paid"] is True and before["ot_pay"] > 0
+        assert ("e-1", month) in store.paid_without_snapshot()
+
+        listed = payroll.backfill_paid_snapshots(apply=False)
+        assert any(row["employee_id"] == "e-1" and row["month"] == month for row in listed)
+        assert ("e-1", month) in store.paid_without_snapshot()
+
+        notes = len(store._state.get("notifications", []))
+        saved = payroll.backfill_paid_snapshots(apply=True)
+        assert any(row["employee_id"] == "e-1" and row["month"] == month for row in saved)
+        assert ("e-1", month) not in store.paid_without_snapshot()
+        assert len(store._state.get("notifications", [])) == notes
+        assert all((row["employee_id"], row["month"]) != ("e-1", month) for row in payroll.backfill_paid_snapshots(apply=True))
+
+        changed = client.patch("/settings", json={"ot_hourly_rate": hourly + 75}, headers=admin)
+        assert changed.status_code == 200, changed.text
+        after = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        assert after["paid"] is True
+        assert after["total_salary"] == before["total_salary"]
+        assert after["ot_pay"] == before["ot_pay"]
+        assert after["ot_hourly_rate"] == before["ot_hourly_rate"]
+    finally:
+        client.patch("/settings", json={"ot_hourly_rate": hourly}, headers=admin)
+        store._state.get("punches", {}).get("e-1", {}).pop(day, None)
+        store._state["payments"][("e-1", month)] = was_paid
+        store._state.get("payroll_snapshots", {}).pop(("e-1", month), None)
+        if old_snapshot is not None:
+            store._state["payroll_snapshots"][("e-1", month)] = old_snapshot
+
+
+def test_pending_requests_past_their_date_are_rejected():
+    employee = login("employee@fsudopay.demo")
+    admin = login("admin@fsudopay.demo")
+    today = date.today()
+    yesterday = (today - timedelta(days=1)).isoformat()
+    past_leave = {
+        "id": "r-expire-past", "employee_id": "e-1", "type": "leave", "start_date": yesterday, "end_date": yesterday,
+        "reason": "Old", "attachment_name": "", "attachment_data": "", "schedule": [], "status": "pending",
+        "decision_note": "", "created_at": f"{yesterday}T08:00:00", "decided_at": "",
+    }
+    running_leave = {**past_leave, "id": "r-expire-today", "end_date": today.isoformat(), "created_at": f"{yesterday}T08:01:00"}
+    past_overtime = {
+        "id": "ot-expire-past", "employee_id": "e-1", "work_date": yesterday, "day_length": "whole",
+        "reason": "Old", "status": "pending", "decision_note": "", "created_at": f"{yesterday}T08:00:00", "decided_at": "",
+    }
+    store._state["employee_requests"][:0] = [past_leave, running_leave]
+    store._state["hr_overtime_requests"].insert(0, past_overtime)
+    try:
+        rows = {row["id"]: row for row in client.get("/requests", headers=admin).json()}
+        assert rows["r-expire-past"]["status"] == "rejected"
+        assert rows["r-expire-past"]["decision_note"] == store.EXPIRED_REQUEST_NOTE
+        assert rows["r-expire-past"]["decided_at"]
+        assert rows["r-expire-today"]["status"] == "pending"
+        late = client.patch("/requests/r-expire-past", json={"status": "approved"}, headers=admin)
+        assert late.status_code == 409, late.text
+
+        sent = {row["id"]: row for row in client.get("/me/overtime-requests", headers=employee).json()}
+        assert sent["ot-expire-past"]["status"] == "rejected"
+        assert sent["ot-expire-past"]["decision_note"] == store.EXPIRED_REQUEST_NOTE
+        late_accept = client.patch("/me/overtime-requests/ot-expire-past", json={"status": "accepted"}, headers=employee)
+        assert late_accept.status_code == 409, late_accept.text
+    finally:
+        store._state["employee_requests"] = [r for r in store._state["employee_requests"] if not r["id"].startswith("r-expire-")]
+        store._state["hr_overtime_requests"] = [r for r in store._state["hr_overtime_requests"] if r["id"] != "ot-expire-past"]

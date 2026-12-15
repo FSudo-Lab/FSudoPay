@@ -252,6 +252,8 @@ class HrOvertimeOut(BaseModel):
     decision_note: str = ""
     created_at: str
     decided_at: str = ""
+    # True when work_date is a company holiday, which pays double.
+    holiday: bool = False
 
 
 class HrOvertimeStatusUpdate(BaseModel):

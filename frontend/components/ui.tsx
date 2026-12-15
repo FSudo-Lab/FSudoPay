@@ -316,6 +316,17 @@ export function NeedsReviewBadge() {
   );
 }
 
+export function HolidayPayBadge() {
+  return (
+    <span
+      title="This day is a company holiday. Work on it is paid double."
+      className="inline-flex items-center rounded-full bg-magenta/10 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide whitespace-nowrap text-violet ring-1 ring-magenta/25 ring-inset"
+    >
+      Holiday · Double pay
+    </span>
+  );
+}
+
 export function PageBanner({
   title,
   subtitle,

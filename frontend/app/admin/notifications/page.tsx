@@ -6,6 +6,7 @@ import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner } from "@/
 import { api, notifyNotificationsChanged, type NotificationItem } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
+import { MANILA_TIME_ZONE } from "@/lib/format";
 import {
   isSessionRequest,
   markAllSessionRequestsRead,
@@ -143,5 +144,5 @@ function mergeRequests(rows: NotificationItem[]) {
 function formatWhen(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString("en-PH", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+  return date.toLocaleString("en-PH", { timeZone: MANILA_TIME_ZONE, month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 }

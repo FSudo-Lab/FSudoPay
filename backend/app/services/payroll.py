@@ -31,6 +31,7 @@ from ..clock import (
     punch_day_fee,
     regular_work_hours,
     shift_hours,
+    today_manila,
 )
 
 OT_HOURS_PER_DAY = 8
@@ -206,5 +207,5 @@ def _apply_paid_snapshot(row: dict, context: dict, employee_id: str) -> dict:
 
 
 def default_month() -> str:
-    today = date.today()
+    today = today_manila()
     return f"{today.year:04d}-{today.month:02d}"

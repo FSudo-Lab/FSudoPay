@@ -7,7 +7,7 @@ import { Card, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, Pho
 import { api, type PayrollDetail } from "@/lib/api";
 import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatMonth, formatPeso, formatWorkedHours } from "@/lib/format";
+import { formatMonth, formatPeso, formatWorkedHours, manilaYear } from "@/lib/format";
 
 export default function SalaryDetails() {
   const { ready } = useRequireRole("employee");
@@ -45,7 +45,7 @@ export default function SalaryDetails() {
   // Load all months in the current year for the annual section.
   useEffect(() => {
     if (!ready || months.length === 0) return;
-    const year = new Date().getFullYear();
+    const year = manilaYear();
     const yearMonths = months.filter((m) => m.startsWith(`${year}-`));
     if (yearMonths.length === 0) return;
     Promise.all(yearMonths.map((m) => api.mySalary(m)))
@@ -62,7 +62,7 @@ export default function SalaryDetails() {
       ytd,
       projected,
       avgMonthly: Math.round(avgMonthly * 100) / 100,
-      year: new Date().getFullYear(),
+      year: manilaYear(),
       monthCount: yearData.length,
       rows: yearData,
     };

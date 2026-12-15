@@ -1,3 +1,47 @@
+export const MANILA_TIME_ZONE = "Asia/Manila";
+
+/** Calendar date & wall-clock parts in Philippine time (Asia/Manila). */
+export function manilaParts(date: Date = new Date()): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+} {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: MANILA_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const get = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const hour = get("hour");
+  return {
+    year: get("year"),
+    month: get("month"),
+    day: get("day"),
+    hour: hour === 24 ? 0 : hour,
+    minute: get("minute"),
+    second: get("second"),
+  };
+}
+
+/** Today's (or the given instant's) YYYY-MM-DD date in Philippine time (Asia/Manila). */
+export function manilaIsoDate(date: Date = new Date()): string {
+  const { year, month, day } = manilaParts(date);
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+/** Calendar year in Philippine time (Asia/Manila). */
+export function manilaYear(date: Date = new Date()): number {
+  return manilaParts(date).year;
+}
+
 const peso = new Intl.NumberFormat("en-PH", {
   style: "currency",
   currency: "PHP",
@@ -84,6 +128,7 @@ export function formatDateTime(value: string | null | undefined): string {
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return "—";
   return parsed.toLocaleString("en-PH", {
+    timeZone: MANILA_TIME_ZONE,
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -96,7 +141,11 @@ export function formatClock(value: string | null | undefined): string {
   if (!value) return "—";
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return "—";
-  return parsed.toLocaleTimeString("en-PH", { hour: "numeric", minute: "2-digit" });
+  return parsed.toLocaleTimeString("en-PH", {
+    timeZone: MANILA_TIME_ZONE,
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 /** Expected start is 8:00 AM. Time in through 8:05 AM is on time. */
@@ -113,21 +162,22 @@ export function isLateTimeIn(value: string | null | undefined): boolean {
   if (!value) return false;
   const punched = new Date(value);
   if (Number.isNaN(punched.getTime())) return false;
-  const limit = new Date(punched);
-  limit.setHours(WORK_START.hour, WORK_START.minute + LATE_GRACE_MINUTES, 0, 0);
-  return punched.getTime() > limit.getTime();
+  const { hour, minute, second } = manilaParts(punched);
+  const totalSeconds = hour * 3600 + minute * 60 + second;
+  const limitSeconds = WORK_START.hour * 3600 + (WORK_START.minute + LATE_GRACE_MINUTES) * 60;
+  return totalSeconds > limitSeconds;
 }
 
 export function timeInOpensAt(now: Date): Date {
-  const opens = new Date(now);
-  opens.setHours(TIME_IN_OPENS.hour, TIME_IN_OPENS.minute, 0, 0);
-  return opens;
+  const h = String(TIME_IN_OPENS.hour).padStart(2, "0");
+  const m = String(TIME_IN_OPENS.minute).padStart(2, "0");
+  return new Date(`${manilaIsoDate(now)}T${h}:${m}:00+08:00`);
 }
 
 export function timeOutClosesAt(now: Date): Date {
-  const closes = new Date(now);
-  closes.setHours(TIME_OUT_CLOSES.hour, TIME_OUT_CLOSES.minute, 0, 0);
-  return closes;
+  const h = String(TIME_OUT_CLOSES.hour).padStart(2, "0");
+  const m = String(TIME_OUT_CLOSES.minute).padStart(2, "0");
+  return new Date(`${manilaIsoDate(now)}T${h}:${m}:00+08:00`);
 }
 
 export function isTimeWindowClosed(now: Date): boolean {

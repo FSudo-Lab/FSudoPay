@@ -6,7 +6,7 @@ import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, PhoneFact
 import { api, type Employee } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatPeso } from "@/lib/format";
+import { formatPeso, manilaYear } from "@/lib/format";
 import { formatHolidayDate, holidaysForYear, holidayOn, type Holiday } from "@/lib/holidays";
 
 export default function AdminSalary() {
@@ -15,7 +15,7 @@ export default function AdminSalary() {
   const [hourlyRate, setHourlyRate] = useState("200");
   const [holidays, setHolidays] = useState<string[]>([]);
   const [pickedDate, setPickedDate] = useState("");
-  const [holidayYear, setHolidayYear] = useState(() => new Date().getFullYear());
+  const [holidayYear, setHolidayYear] = useState(() => manilaYear());
   const [error, setError] = useState<string | null>(null);
   const [peopleError, setPeopleError] = useState<string | null>(null);
   const [listTick, setListTick] = useState(0);
@@ -43,7 +43,7 @@ export default function AdminSalary() {
     [holidays],
   );
   const holidayYears = useMemo(() => {
-    const now = new Date().getFullYear();
+    const now = manilaYear();
     return [now - 1, now, now + 1, now + 2];
   }, []);
   const selectedThisYear = yearHolidays.filter((item) => holidays.includes(item.iso)).length;

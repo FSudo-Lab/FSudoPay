@@ -6,7 +6,7 @@ import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, PhoneFact
 import { api, notifyNotificationsChanged, type Employee, type EmployeeRequestRecord, type HrOvertimeRecord } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatDateTime, formatTimeOfDay } from "@/lib/format";
+import { formatDateTime, formatTimeOfDay, manilaIsoDate } from "@/lib/format";
 
 const TYPES = [
   { value: "leave", label: "Leave" },
@@ -949,8 +949,7 @@ function ApprovedCheck() {
 }
 
 function todayIso() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  return manilaIsoDate();
 }
 
 function formatRequestDay(iso: string) {

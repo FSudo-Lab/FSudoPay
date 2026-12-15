@@ -7,7 +7,7 @@ import { Card, LoadError, LoadingState, PageBanner, StatCard } from "@/component
 import { api, type PayrollDetail } from "@/lib/api";
 import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatMonth, formatPeso, formatWorkWeek, WEEKDAY_SHORT } from "@/lib/format";
+import { formatMonth, formatPeso, formatWorkWeek, manilaParts, WEEKDAY_SHORT } from "@/lib/format";
 import { holidayOn } from "@/lib/holidays";
 
 function isoFromParts(year: number, month: number, day: number): string {
@@ -43,8 +43,8 @@ export default function MySchedule() {
 
   // Upcoming holidays: next 90 days from today
   const upcomingHolidays = useMemo(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const { year: ty, month: tm, day: td } = manilaParts();
+    const today = new Date(ty, tm - 1, td);
     const result: { date: Date; name: string; type: string; daysUntil: number }[] = [];
     for (let offset = 0; offset <= 90; offset++) {
       const dt = new Date(today);
@@ -258,8 +258,8 @@ function MonthCalendar({ data }: { data: PayrollDetail }) {
     const firstWeekday = (new Date(y, m - 1, 1).getDay() + 6) % 7; // Monday = 0
     const regular = new Set(data.regular_dates);
     const ot = new Set(data.ot_dates);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const { year: ty, month: tm, day: td } = manilaParts();
+    const today = new Date(ty, tm - 1, td);
 
     const result: (FilledCell | null)[] = [];
     for (let i = 0; i < firstWeekday; i++) result.push(null); // empty cells

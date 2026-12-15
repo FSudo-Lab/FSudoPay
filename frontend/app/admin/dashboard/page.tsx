@@ -295,7 +295,7 @@ function formatAdded(value: string | undefined) {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
+  return date.toLocaleDateString("en-PH", { timeZone: MANILA, month: "long", day: "numeric", year: "numeric" });
 }
 
 function StatGhost({ accent = false }: { accent?: boolean }) {

@@ -599,6 +599,7 @@ def with_employment_status(employee: dict, on_leave: set[str] | None = None) -> 
 LAST_HUMAN_RESOURCES_MESSAGE = "Keep at least one Human Resources employee. That job is the admin account."
 HUMAN_RESOURCES_FEE_ONLY = "Only the per day fee can be changed for Human Resources."
 HUMAN_RESOURCES_KEEP_JOB = "The Human Resources job cannot be removed."
+HUMAN_RESOURCES_PROTECTED_NAME = "Human Resources is a protected job title."
 OWN_ACCOUNT_STAYS_ACTIVE = "You cannot set your own account as inactive."
 
 
@@ -1016,6 +1017,8 @@ def update_job_role(
             if renamed or days_changed:
                 return HUMAN_RESOURCES_FEE_ONLY
         if next_title and next_title.casefold() != old_title.casefold():
+            if is_human_resources_job(next_title):
+                return HUMAN_RESOURCES_PROTECTED_NAME
             if any(
                 str(row.get("title") or "").strip().casefold() == next_title.casefold() and row["id"] != role_id
                 for row in roles
@@ -1024,7 +1027,9 @@ def update_job_role(
             for emp in _state["employees"].values():
                 if str(emp.get("position") or "").strip().casefold() == old_title.casefold():
                     emp["position"] = next_title
-                    _sync_login_for_job(emp["id"], next_title)
+                    for user in _state["users"]:
+                        if user.get("employee_id") == emp["id"]:
+                            user["position"] = next_title
             role["title"] = next_title
         if per_day_fee is not None:
             role["per_day_fee"] = float(per_day_fee)

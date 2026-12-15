@@ -28,6 +28,7 @@ Run these files in the Supabase SQL Editor, in order:
 22. `migrations/023_drop_reports.sql` — drop saved `reports` and `report_lines`; the Reports screens use live payroll
 23. `migrations/024_payroll_snapshot.sql` — save the final amount and rates when a payroll is marked paid
 24. `migrations/025_attendance_needs_review.sql` — flag days closed by the automatic time-out for HR review
+25. `migrations/026_lockdown_roles_and_links.sql` — lock `profiles.role` and `profiles.employee_id`, enforce unique employee login link, force new sign-ups to `employee`, and demote stale admins
 
 See `SCHEMA.md` for the table audit. The browser does not talk to Supabase; only the API service role does.
 

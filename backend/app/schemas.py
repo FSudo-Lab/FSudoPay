@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 NEW_PASSWORD_HINT = (
     "Use at least 8 characters with 1 number, 1 special character, "
@@ -120,6 +120,8 @@ class PasswordResetComplete(BaseModel):
 
 
 class ProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(min_length=1, max_length=80)
     email: str = Field(min_length=3, max_length=120)
     location: str = Field(default="", max_length=160)

@@ -26,6 +26,7 @@ from ..schemas import (
     SettingsOut,
     SettingsUpdate,
     TimeLog,
+    TimeOutCorrection,
     TimePunch,
 )
 
@@ -92,6 +93,32 @@ def team_attendance(
         raise HTTPException(503, str(exc)) from exc
 
 
+@router.patch("/attendance/{employee_id}/{work_date}/time-out", response_model=AttendanceRow)
+def correct_time_out(
+    employee_id: str,
+    work_date: str,
+    body: TimeOutCorrection,
+    user: dict = Depends(auth.require_admin),
+) -> dict:
+    """HR sets the real time out on a day, for example after an automatic time-out."""
+    try:
+        date.fromisoformat(work_date)
+    except ValueError as exc:
+        raise HTTPException(422, "Use a date like 2026-12-15.") from exc
+    if user.get("employee_id") and str(user["employee_id"]) == employee_id:
+        raise HTTPException(403, "Another HR account has to correct your own time out.")
+    try:
+        result = store.correct_time_out(employee_id, work_date, body.time_out)
+    except store.TimeTrackingNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if result is None:
+        raise HTTPException(404, "Employee not found")
+    if isinstance(result, str):
+        raise HTTPException(409 if result == store.ATTENDANCE_PAID_MESSAGE else 422, result)
+    audit.time_out_corrected(user, result["row"], result["before"])
+    return result["row"]
+
+
 @router.get("/me/time/history", response_model=list[TimeLog])
 def my_time_history(
     year: int = Query(..., ge=2000, le=2100),
@@ -125,6 +152,9 @@ def clock_in(user: dict = Depends(auth.current_user)) -> dict:
         raise HTTPException(422, store.TIME_IN_OPENS_MESSAGE)
     if store.time_window_closed():
         raise HTTPException(422, store.TIME_WINDOW_CLOSED_MESSAGE)
+    blocked = store.time_in_block(str(employee_id) if employee_id else None)
+    if blocked:
+        raise HTTPException(422, blocked)
     return _with_leave(user, _saved_punch(_track(user, store.time_in, store.staff_time_in)))
 
 

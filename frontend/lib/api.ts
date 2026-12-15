@@ -139,6 +139,8 @@ export interface TimePunch {
   on_leave?: boolean;
   breaks: BreakSpan[];
   earnings?: number | null;
+  /** True when the system timed this day out automatically and HR has not corrected it. */
+  needs_review?: boolean;
 }
 
 export interface TimeLog extends TimePunch {
@@ -182,6 +184,7 @@ export interface PayrollDay {
   time_out: string | null;
   breaks: BreakSpan[];
   earnings: number | null;
+  needs_review?: boolean;
 }
 
 export interface PayrollDetail extends PayrollRow {
@@ -392,6 +395,11 @@ export const api = {
   myTime: () => request<TimePunch>("/me/time"),
   timeHistory: (year: number) => request<TimeLog[]>(`/me/time/history?year=${year}`),
   teamAttendance: (day: string) => request<AttendanceRow[]>(`/attendance?date=${day}`),
+  correctTimeOut: (employeeId: string, day: string, timeOut: string) =>
+    request<AttendanceRow>(`/attendance/${employeeId}/${day}/time-out`, {
+      method: "PATCH",
+      body: JSON.stringify({ time_out: timeOut }),
+    }),
   timeIn: () => request<TimePunch>("/me/time-in", { method: "POST" }),
   timeBreak: () => request<TimePunch>("/me/break", { method: "POST" }),
   timeBack: () => request<TimePunch>("/me/back", { method: "POST" }),

@@ -257,31 +257,59 @@ def test_salary_requires_time_in_and_time_out():
     assert tiny["regular_pay"] == round(emp["per_day_fee"] * 0.02 / 8, 2)
 
 
-def test_weekday_extra_ot_uses_hourly_rate():
-    emp = store.get_employee("e-1")
+def _approved_ot(day: str, time_from: str = "17:00", time_to: str = "22:00") -> dict:
+    return {
+        "type": "overtime",
+        "status": "approved",
+        "schedule": [{"work_date": day, "time_from": time_from, "time_to": time_to}],
+    }
+
+
+def _late_monday_context(emp: dict, overtime: list[dict]) -> dict:
     monday = date(2026, 1, 5)
-    assert monday.weekday() == 0
     punch = {
         "time_in": "2026-01-05T08:00:00+08:00",
         "time_out": "2026-01-05T19:00:00+08:00",
         "breaks": [],
     }
-    row = payroll.compute_month(
-        emp,
-        "2026-01",
-        {
-            "days": {emp["id"]: [monday]},
-            "holidays": set(),
-            "hourly": 200.0,
-            "holiday_rate": 2.0,
-            "paid": {},
-            "punches": {emp["id"]: {monday: punch}},
-        },
-    )
+    return {
+        "days": {emp["id"]: [monday]},
+        "holidays": set(),
+        "hourly": 200.0,
+        "holiday_rate": 2.0,
+        "paid": {},
+        "punches": {emp["id"]: {monday: punch}},
+        "overtime": {emp["id"]: overtime},
+    }
+
+
+def test_weekday_extra_ot_uses_hourly_rate():
+    emp = store.get_employee("e-1")
+    assert date(2026, 1, 5).weekday() == 0
+    row = payroll.compute_month(emp, "2026-01", _late_monday_context(emp, [_approved_ot("2026-01-05")]))
     assert row["extra_ot_hours"] == 2.0
     assert row["extra_ot_pay"] == 400.0
     assert row["ot_pay"] == 400.0
     assert row["regular_pay"] == round(emp["per_day_fee"], 2)
+
+
+def test_unapproved_late_hours_are_not_paid_as_overtime():
+    emp = store.get_employee("e-1")
+    pending = {**_approved_ot("2026-01-05"), "status": "pending"}
+    row = payroll.compute_month(emp, "2026-01", _late_monday_context(emp, [pending]))
+    assert row["extra_ot_hours"] == 0.0
+    assert row["extra_ot_pay"] == 0.0
+    assert row["regular_pay"] == round(emp["per_day_fee"], 2)
+    assert row["days"][0]["earnings"] == round(emp["per_day_fee"], 2)
+
+
+def test_overtime_pays_only_the_approved_hours():
+    emp = store.get_employee("e-1")
+    row = payroll.compute_month(emp, "2026-01", _late_monday_context(emp, [_approved_ot("2026-01-05", "17:00", "18:00")]))
+    assert row["extra_ot_hours"] == 1.0
+    assert row["extra_ot_pay"] == 200.0
+    other_day = payroll.compute_month(emp, "2026-01", _late_monday_context(emp, [_approved_ot("2026-01-06")]))
+    assert other_day["extra_ot_hours"] == 0.0
 
 
 def _punch(employee_id: str, day: str) -> None:
@@ -1987,3 +2015,135 @@ def _audit_for(person: str, action: str) -> dict:
     rows = client.get("/audit", params={"person": person, "action": action}, headers=admin).json()
     assert rows, action
     return rows[0]
+
+
+def test_auto_timeout_is_flagged_for_review(monkeypatch):
+    monkeypatch.setattr(store, "time_in_too_early", lambda now=None: False)
+    monkeypatch.setattr(store, "time_window_closed", lambda now=None: False)
+    employee = login("employee@fsudopay.demo")
+    admin = login("admin@fsudopay.demo")
+    today = date.today().isoformat()
+    store._state.get("punches", {}).get("e-1", {}).pop(today, None)
+    try:
+        _freeze_manila(monkeypatch, 12, 0)
+        assert client.post("/me/time-in", headers=employee).status_code == 200
+        open_row = client.get("/me/time", headers=employee).json()
+        assert open_row["needs_review"] is False
+        _freeze_manila(monkeypatch, 17, 5)
+        closed = client.get("/me/time", headers=employee).json()
+        assert "T17:00:00" in closed["time_out"]
+        assert closed["needs_review"] is True
+        team = client.get(f"/attendance?date={today}", headers=admin).json()
+        mine = next(row for row in team if row["employee_id"] == "e-1")
+        assert mine["needs_review"] is True
+        detail = client.get(f"/payroll/e-1?month={today[:7]}", headers=admin).json()
+        day = next(row for row in detail["days"] if row["work_date"] == today)
+        assert day["needs_review"] is True
+    finally:
+        store._state.get("punches", {}).get("e-1", {}).pop(today, None)
+
+
+def test_hr_corrects_auto_timeout_and_payroll_uses_it():
+    admin = login("admin@fsudopay.demo")
+    day = "2026-01-05"
+    store._state["payments"].pop(("e-2", "2026-01"), None)
+    store._state.setdefault("punches", {}).setdefault("e-2", {})[day] = {
+        "time_in": f"{day}T08:00:00+08:00",
+        "time_out": f"{day}T17:00:00+08:00",
+        "breaks": [{"start": f"{day}T18:00:00+08:00", "end": f"{day}T22:00:00+08:00"}],
+        "needs_review": True,
+    }
+    overtime = {
+        "id": "ot-test-032",
+        "employee_id": "e-2",
+        **_approved_ot(day, "17:00", "20:00"),
+    }
+    store._state["employee_requests"].append(overtime)
+    try:
+        before = client.get("/payroll/e-2?month=2026-01", headers=admin).json()
+        assert before["extra_ot_hours"] == 0.0
+        assert next(row for row in before["days"] if row["work_date"] == day)["needs_review"] is True
+
+        bad = client.patch(f"/attendance/e-2/{day}/time-out", json={"time_out": "07:00"}, headers=admin)
+        assert bad.status_code == 422, bad.text
+        late = client.patch(f"/attendance/e-2/{day}/time-out", json={"time_out": "22:30"}, headers=admin)
+        assert late.status_code == 422, late.text
+
+        fixed = client.patch(f"/attendance/e-2/{day}/time-out", json={"time_out": "21:00"}, headers=admin)
+        assert fixed.status_code == 200, fixed.text
+        assert "T21:00:00" in fixed.json()["time_out"]
+        assert fixed.json()["needs_review"] is False
+        assert fixed.json()["breaks"] == [{"start": f"{day}T18:00:00+08:00", "end": f"{day}T21:00:00+08:00"}]
+
+        after = client.get("/payroll/e-2?month=2026-01", headers=admin).json()
+        assert after["extra_ot_hours"] == 1.0  # 17:00-18:00; 18:00-20:00 was a break, 20:00-21:00 not approved
+        assert next(row for row in after["days"] if row["work_date"] == day)["needs_review"] is False
+
+        audit_rows = client.get("/audit?action=attendance.time_out_corrected", headers=admin)
+        assert audit_rows.status_code == 200, audit_rows.text
+        assert any(item.get("target_id") == f"e-2:{day}" for item in audit_rows.json())
+
+        store._state["payments"][("e-2", "2026-01")] = True
+        locked = client.patch(f"/attendance/e-2/{day}/time-out", json={"time_out": "18:00"}, headers=admin)
+        assert locked.status_code == 409, locked.text
+    finally:
+        store._state["payments"].pop(("e-2", "2026-01"), None)
+        store._state["punches"]["e-2"].pop(day, None)
+        store._state["employee_requests"] = [
+            row for row in store._state["employee_requests"] if row.get("id") != "ot-test-032"
+        ]
+
+
+def test_hr_cannot_correct_their_own_time_out():
+    admin = login("admin@fsudopay.demo")
+    user = next(row for row in store._state["users"] if row["email"] == "admin@fsudopay.demo")
+    previous = user.get("employee_id")
+    user["employee_id"] = "e-6"
+    try:
+        res = client.patch("/attendance/e-6/2026-01-05/time-out", json={"time_out": "17:00"}, headers=admin)
+        assert res.status_code == 403, res.text
+    finally:
+        user["employee_id"] = previous
+
+
+def test_employee_cannot_correct_time_out():
+    employee = login("employee@fsudopay.demo")
+    res = client.patch("/attendance/e-1/2026-01-05/time-out", json={"time_out": "17:00"}, headers=employee)
+    assert res.status_code == 403, res.text
+
+
+def test_time_in_closed_after_auto_timeout(monkeypatch):
+    monkeypatch.setattr(store, "time_in_too_early", lambda now=None: False)
+    monkeypatch.setattr(store, "time_window_closed", lambda now=None: False)
+    employee = login("employee@fsudopay.demo")
+    today = date.today().isoformat()
+    store._state.get("punches", {}).get("e-1", {}).pop(today, None)
+    try:
+        _freeze_manila(monkeypatch, 18, 0)
+        blocked = client.post("/me/time-in", headers=employee)
+        assert blocked.status_code == 422, blocked.text
+        assert "5:00 PM" in blocked.json()["detail"]
+        assert not store._state.get("punches", {}).get("e-1", {}).get(today)
+    finally:
+        store._state.get("punches", {}).get("e-1", {}).pop(today, None)
+
+
+def test_auto_timeout_never_before_time_in():
+    day = date(2026, 1, 5)
+    row = {"time_in": "2026-01-05T18:30:00+08:00", "time_out": None, "breaks": []}
+    after = datetime(2026, 1, 6, 1, 0, tzinfo=clock.MANILA)
+    assert clock.close_open_punch(row, day, now=after)
+    assert row["time_out"] == "2026-01-05T18:30:00+08:00"
+    assert row["needs_review"] is True
+
+
+def test_cloud_skips_auto_timeout_when_overtime_cannot_be_read():
+    from app.cloud_store import CloudStore
+
+    cloud = object.__new__(CloudStore)
+    calls = []
+    cloud._approved_overtime_by_employee = lambda: None
+    cloud._attendance_rows = lambda employee_id=None: calls.append("read") or []
+    cloud._persist_auto_out = lambda *args, **kwargs: calls.append("close")
+    cloud._auto_close_today()
+    assert calls == []

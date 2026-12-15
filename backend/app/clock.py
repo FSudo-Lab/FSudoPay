@@ -1,4 +1,4 @@
-"""Time-in window, 5:00 PM auto time-out, and after-hours OT hours."""
+"""Time-in window, 5:00 PM auto time-out, and approved after-hours OT hours."""
 
 from __future__ import annotations
 
@@ -80,23 +80,50 @@ def regular_auto_out_at(work_date: date) -> datetime:
     return workday_end_at(work_date)
 
 
-def approved_overtime_close(work_date: date | str, requests: list[dict] | None) -> datetime:
-    """5:00 PM, or the latest approved overtime end that day, and never after 10:00 PM."""
+def approved_overtime_windows(work_date: date | str, requests: list[dict] | None) -> list[tuple[datetime, datetime]]:
+    """Approved overtime hours that day, after 5:00 PM and before 10:00 PM, merged."""
     day = _as_date(work_date)
-    regular = regular_auto_out_at(day)
-    latest = auto_out_at(day)
-    end = regular
+    floor = regular_auto_out_at(day)
+    ceiling = auto_out_at(day)
     key = day.isoformat()
+    spans: list[tuple[datetime, datetime]] = []
     for item in requests or []:
         if str(item.get("type") or "") != "overtime" or str(item.get("status") or "") != "approved":
             continue
         for slot in item.get("schedule") or []:
             if not isinstance(slot, dict) or str(slot.get("work_date") or "")[:10] != key:
                 continue
-            clock = _clock_on(day, slot.get("time_to"))
-            if clock is not None and clock > end:
-                end = clock
-    return latest if end > latest else end
+            end = _clock_on(day, slot.get("time_to"))
+            if end is None:
+                continue
+            start = _clock_on(day, slot.get("time_from")) or floor
+            start = max(start, floor)
+            end = min(end, ceiling)
+            if end > start:
+                spans.append((start, end))
+    spans.sort()
+    merged: list[tuple[datetime, datetime]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def approved_overtime_close(work_date: date | str, requests: list[dict] | None) -> datetime:
+    """5:00 PM, or the latest approved overtime end that day, and never after 10:00 PM."""
+    day = _as_date(work_date)
+    windows = approved_overtime_windows(day, requests)
+    return windows[-1][1] if windows else regular_auto_out_at(day)
+
+
+def time_in_closed(work_date: date | str, now: datetime | None = None, close_at: datetime | None = None) -> bool:
+    """True once the auto time-out for today has passed. A time in then would end before it starts."""
+    day = _as_date(work_date)
+    local = now_manila(now)
+    deadline = close_at or regular_auto_out_at(day)
+    return local.date() == day and local >= deadline
 
 
 def _clock_on(day: date, value: object) -> datetime | None:
@@ -126,13 +153,18 @@ def close_open_punch(
     now: datetime | None = None,
     close_at: datetime | None = None,
 ) -> bool:
-    """Stamp the auto time-out when still timed in after it. Returns True if the row changed."""
+    """Stamp the auto time-out when still timed in after it, and flag it for HR review.
+
+    The stamp is never earlier than the time in. Returns True if the row changed.
+    """
     if not row or not row.get("time_in") or row.get("time_out"):
         return False
     day = _as_date(work_date)
     deadline = close_at or regular_auto_out_at(day)
     if not should_auto_out(work_date, now, deadline):
         return False
+    if parse_punch_time(str(row["time_in"])) > deadline:
+        deadline = parse_punch_time(str(row["time_in"]))
     stamp = deadline.isoformat(timespec="seconds")
     breaks = row.get("breaks")
     if isinstance(breaks, list) and breaks:
@@ -140,6 +172,7 @@ def close_open_punch(
         if isinstance(last, dict) and last.get("start") and not last.get("end"):
             last["end"] = stamp
     row["time_out"] = stamp
+    row["needs_review"] = True
     return True
 
 
@@ -241,12 +274,16 @@ def day_earnings(
     rest_day: bool,
     holiday: bool = False,
     holiday_rate: float = 2.0,
+    ot_windows: list[tuple[datetime, datetime]] | None = None,
 ) -> float | None:
-    """Pay for one completed day. None until time out is saved."""
+    """Pay for one completed day. None until time out is saved.
+
+    Hours after 5:00 PM on a workday or holiday are paid only inside approved overtime (`ot_windows`).
+    """
     if not punch_complete(punch):
         return None
     regular_h = regular_work_hours(punch, work_date)
-    extra_h = extra_ot_hours(punch, work_date)
+    extra_h = extra_ot_hours(punch, work_date, ot_windows)
     if holiday:
         return round(regular_h / FULL_DAY_HOURS * per_day_fee * holiday_rate + extra_h * ot_hourly_rate, 2)
     if rest_day:
@@ -254,23 +291,57 @@ def day_earnings(
     return round(regular_h / FULL_DAY_HOURS * per_day_fee + extra_h * ot_hourly_rate, 2)
 
 
-def extra_ot_hours(punch: dict | None, work_date: date) -> float:
-    """Paid overtime hours after 5:00 PM, capped at 10:00 PM. Breaks in that window are unpaid."""
-    if not punch or not punch.get("time_out"):
+def extra_ot_hours(
+    punch: dict | None,
+    work_date: date,
+    ot_windows: list[tuple[datetime, datetime]] | None = None,
+) -> float:
+    """Paid overtime hours after 5:00 PM, only inside approved overtime, capped at 10:00 PM.
+
+    Breaks in that time are unpaid. With no approved overtime that day, this is 0.
+    """
+    if not punch or not punch.get("time_out") or not ot_windows:
         return 0.0
     finish = min(parse_punch_time(str(punch["time_out"])), auto_out_at(work_date))
     start = workday_end_at(work_date)
     if punch.get("time_in"):
         start = max(start, parse_punch_time(str(punch["time_in"])))
-    if finish <= start:
-        return 0.0
-    seconds = (finish - start).total_seconds()
-    for item in punch.get("breaks") or []:
+    seconds = 0.0
+    for window_start, window_end in ot_windows:
+        seconds += interval_seconds(punch, max(start, window_start), min(finish, window_end))
+    return round(max(0.0, seconds) / 3600.0, 2)
+
+
+def correct_time_out(row: dict | None, work_date: date | str, value: str) -> str | None:
+    """HR sets the real time out (HH:MM, Philippine time) on one day.
+
+    Breaks after the new time out are trimmed and the review flag is cleared.
+    Returns an error message, or None when the row was changed.
+    """
+    if not row or not row.get("time_in"):
+        return "This day has no time in to correct."
+    if not row.get("time_out"):
+        return "This person is still timed in. Correct the time out after it is saved."
+    day = _as_date(work_date)
+    stamp = _clock_on(day, value)
+    if stamp is None:
+        return "Enter the time out as HH:MM."
+    if stamp > auto_out_at(day):
+        return "Time out cannot be later than 10:00 PM."
+    if stamp <= parse_punch_time(str(row["time_in"])):
+        return "Time out must be after the time in."
+    text = stamp.isoformat(timespec="seconds")
+    breaks = []
+    for item in row.get("breaks") or []:
         if not isinstance(item, dict) or not item.get("start"):
             continue
-        begin = parse_punch_time(str(item["start"]))
-        end = parse_punch_time(str(item["end"])) if item.get("end") else finish
-        overlap = (min(finish, end) - max(start, begin)).total_seconds()
-        if overlap > 0:
-            seconds -= overlap
-    return round(max(0.0, seconds) / 3600.0, 2)
+        if parse_punch_time(str(item["start"])) >= stamp:
+            continue
+        end = item.get("end")
+        if not end or parse_punch_time(str(end)) > stamp:
+            end = text
+        breaks.append({"start": str(item["start"]), "end": str(end)})
+    row["time_out"] = text
+    row["breaks"] = breaks
+    row["needs_review"] = False
+    return None

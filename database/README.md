@@ -27,6 +27,7 @@ Run these files in the Supabase SQL Editor, in order:
 21. `migrations/022_audit_log.sql` — audit log of employee, pay, request, and settings changes
 22. `migrations/023_drop_reports.sql` — drop saved `reports` and `report_lines`; the Reports screens use live payroll
 23. `migrations/024_payroll_snapshot.sql` — save the final amount and rates when a payroll is marked paid
+24. `migrations/025_attendance_needs_review.sql` — flag days closed by the automatic time-out for HR review
 
 See `SCHEMA.md` for the table audit. The browser does not talk to Supabase; only the API service role does.
 

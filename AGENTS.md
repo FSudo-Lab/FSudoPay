@@ -18,6 +18,11 @@ Payroll app for employees and admins, built by FSudoLab. Follow this file so eve
 - `frontend/lib/auth.tsx` — login session
 - `frontend/lib/format.ts` — pesos, months, weekdays
 
+## Ticket context
+
+- `docs/context-file-tickets.md` records every finished ticket (T-0NN): what was wrong, what changed, files, verification, and what is pending. Read it before starting a ticket, so new work matches earlier decisions.
+- After finishing a ticket, add a section there with the same headings, and link it from the PR description's **Context File** line.
+
 ## Stack
 
 - Frontend: Next.js 15, React 19, TypeScript (`strict`), Tailwind CSS 4. Import app code with `@/`.

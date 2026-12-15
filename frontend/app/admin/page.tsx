@@ -3,7 +3,7 @@
 import { ChevronDown, Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
-import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, Shimmer, StatCard, StatusBadge, SuccessCheck } from "@/components/ui";
+import { Button, Card, ErrorNote, LoadError, LoadingState, NeedsReviewBadge, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, Shimmer, StatCard, StatusBadge, SuccessCheck } from "@/components/ui";
 import { api, notifyNotificationsChanged, type BreakSpan, type PayrollDay, type PayrollDetail, type PayrollRow, type PayrollSummary } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -331,6 +331,11 @@ export default function AdminPayroll() {
               </div>
               <section className="rounded-2xl border border-line bg-paper/70 p-4">
                 <h3 className="text-center font-semibold text-heading">Attendance</h3>
+                {payDetail && (payDetail.days ?? []).some((row) => row.needs_review) ? (
+                  <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-center text-sm text-amber-800">
+                    Some days were timed out automatically. Check them on the Attendance page before marking this paid.
+                  </p>
+                ) : null}
                 {payDetail ? (
                   <DayTable days={payDetail.days ?? []} total={pendingPay.total_salary} />
                 ) : (
@@ -621,7 +626,7 @@ function DayTable({ days, total }: { days: PayrollDay[]; total: number }) {
           <PhoneFacts
             items={[
               { label: "Time in", value: formatClock(row.time_in) },
-              { label: "Time out", value: formatClock(row.time_out) },
+              { label: "Time out", value: <>{formatClock(row.time_out)}{row.needs_review ? <span className="ml-2"><NeedsReviewBadge /></span> : null}</> },
               { label: "Breaks", value: formatBreaks(row.breaks) },
               { label: "Earnings", value: row.earnings != null ? formatPeso(row.earnings) : "—" },
             ]}
@@ -649,7 +654,12 @@ function DayTable({ days, total }: { days: PayrollDay[]; total: number }) {
             <tr key={row.work_date} className="border-b border-line/60 last:border-0">
               <td className="py-2.5 pr-3 font-medium text-heading">{formatDay(row.work_date)}</td>
               <td className="py-2.5 pr-3 tabular-nums text-heading">{formatClock(row.time_in)}</td>
-              <td className="py-2.5 pr-3 tabular-nums text-heading">{formatClock(row.time_out)}</td>
+              <td className="py-2.5 pr-3 tabular-nums text-heading">
+                <span className="inline-flex items-center gap-2">
+                  {formatClock(row.time_out)}
+                  {row.needs_review ? <NeedsReviewBadge /> : null}
+                </span>
+              </td>
               <td className="py-2.5 pr-3 text-heading">{formatBreaks(row.breaks)}</td>
               <td className="py-2.5 text-right font-semibold tabular-nums text-heading">
                 {row.earnings != null ? formatPeso(row.earnings) : "—"}

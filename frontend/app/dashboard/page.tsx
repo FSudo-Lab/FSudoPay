@@ -9,7 +9,7 @@ import { Card, LoadError, LoadingState, PageBanner, StatCard, StatusBadge } from
 import { api, type PayrollDetail } from "@/lib/api";
 import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatMonth, formatPeso } from "@/lib/format";
+import { formatMonth, formatPeso, MANILA_TIME_ZONE } from "@/lib/format";
 
 function useClock() {
   const [now, setNow] = useState(() => new Date());
@@ -75,10 +75,21 @@ export default function EmployeeDashboard() {
       {/* Live date & time */}
       <div className="mb-6 flex flex-wrap items-baseline gap-3">
         <span className="text-lg font-medium text-muted">
-          {now.toLocaleDateString("en-PH", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
+          {now.toLocaleDateString("en-PH", {
+            timeZone: MANILA_TIME_ZONE,
+            weekday: "long",
+            year: "numeric",
+            month: "long",
+            day: "numeric",
+          })}
         </span>
         <span className="text-2xl font-bold tabular-nums text-heading">
-          {now.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+          {now.toLocaleTimeString("en-PH", {
+            timeZone: MANILA_TIME_ZONE,
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          })}
         </span>
       </div>
 

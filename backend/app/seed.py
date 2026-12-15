@@ -12,6 +12,8 @@ import random
 from datetime import date, timedelta
 from pathlib import Path
 
+from .clock import today_manila
+
 # Python weekday(): Monday = 0 ... Sunday = 6
 DEFAULT_WORK_DAYS = [0, 1, 2, 3, 4]  # Monday to Friday
 DEFAULT_OT_HOURLY_RATE = 200.0  # PHP per hour. An outside-schedule day is this rate × 8 hours.
@@ -79,7 +81,7 @@ def build_attendance(today: date | None = None) -> dict[str, set[date]]:
     Sunday (which the payroll service treats as OT when the day is not part of
     the employee's work week).
     """
-    today = today or date.today()
+    today = today or today_manila()
     attendance: dict[str, set[date]] = {}
     for emp in EMPLOYEES:
         rng = random.Random(emp["id"])  # same data every start
@@ -100,7 +102,7 @@ def build_attendance(today: date | None = None) -> dict[str, set[date]]:
 
 def build_paid_status(today: date | None = None) -> dict[tuple[str, str], bool]:
     """(employee_id, 'YYYY-MM') -> paid. Older months paid, current month unpaid."""
-    today = today or date.today()
+    today = today or today_manila()
     current = month_key(today)
     paid: dict[tuple[str, str], bool] = {}
     for emp in EMPLOYEES:
@@ -116,7 +118,7 @@ def build_paid_status(today: date | None = None) -> dict[tuple[str, str], bool]:
 
 def to_document(today: date | None = None) -> dict:
     """JSON-ready sample: accounts, employees, attendance, and payments."""
-    today = today or date.today()
+    today = today or today_manila()
     attendance = build_attendance(today)
     paid = build_paid_status(today)
     payments: dict[str, dict[str, bool]] = {}

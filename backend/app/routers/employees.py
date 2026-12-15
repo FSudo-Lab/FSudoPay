@@ -376,6 +376,8 @@ def update_employee(
     current = store.get_employee(employee_id)
     if current is None or str(current.get("deleted_at") or "").strip():
         raise HTTPException(404, "Employee not found")
+    if store.is_own_record(user, employee_id):
+        _block_own_pay_change(user, current, body)
     if (
         body.position is not None
         and store.is_human_resources_job(str(current.get("position") or ""))

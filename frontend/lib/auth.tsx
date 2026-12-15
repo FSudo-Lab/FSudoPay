@@ -52,6 +52,7 @@ const ROLE_CHECK_MS = 3000;
 type SessionNotice = "role" | "browser";
 
 export const ROLE_CHANGED_MESSAGE = "Your account role changed. Sign in again to continue.";
+export const OWN_SALARY_LOCKED = "You can't change your own salary. Ask another HR user to make this change.";
 export const BROWSER_SESSION_MESSAGE =
   "This browser can only keep one FSudoPay account signed in. Sign in again to continue.";
 

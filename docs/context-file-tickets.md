@@ -121,10 +121,9 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 
 - Backend: `pytest -q` — 69 passed (including 6 new T-036 tests covering all 6 acceptance criteria).
 - Frontend: `npx tsc --noEmit` and `npm run build` passed cleanly (25/25 routes).
-- Browser (desktop `1280×800` and mobile `390×844`, local dev servers): verified demo admin login, `/admin/dashboard`, and `/admin/attendance` load cleanly with zero console errors.
-- Supabase Dashboard check (`FSudoPay/FSudoLab` → Authentication → Sign In / Providers): confirmed "Allow new users to sign up" is currently **enabled** (read-only for the OJT account role).
+- Browser (desktop `1280×800` and mobile `390×844`, local dev servers): verified demo admin login, `/admin/dashboard`, and `/admin/employees` load cleanly with zero console errors.
+- Supabase (`FSudoPay/FSudoLab`): executed `026_lockdown_roles_and_links.sql` in SQL Editor (verified `profiles_protect_role_and_link` trigger and `profiles_employee_id_unique` index live in Postgres) and disabled **Allow new users to sign up** under `Authentication -> Sign In / Providers -> User Signups` (persisted after reload).
 
 ### Pending
 
-- Project owner / senior dev must disable **Allow new users to sign up** in Supabase Dashboard (`Authentication -> Sign In / Providers -> User Signups`) on production (toggle is read-only for non-owner roles).
-- Run `database/migrations/026_lockdown_roles_and_links.sql` in Supabase SQL Editor before or alongside deploying this PR.
+- None.

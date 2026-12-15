@@ -246,3 +246,44 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 
 - Confirm production server timezone with DevOps/QA (fix is safe whether server is UTC or `Asia/Manila`).
 - No existing Supabase rows need correction based on the read-only audit; PM sign-off only needed if a separate production project has older rows.
+
+## T-036 — Lock Down User Roles and Account Links
+
+- Priority: P1 - High (QA findings T-023a, N5, B2, B7, B6, B8). Type: Bug. Role: Employee / HR.
+- Ticket branch: `bug/T-036-Lock-Down-User-Roles-and-Account-Links`. Base: `development` at `5d6e657`.
+- Evidence: Six related authorization/account-link gaps were found in QA: (T-023a) `handle_new_user()` copied client-supplied `role` and `employee_id` from `raw_user_meta_data` and Supabase public sign-up was enabled; (N5) `profiles_update_own` locked `role` but not `employee_id`, `profiles.employee_id` had no unique constraint, and `ProfileUpdate` accepted extra fields; (B2) renaming a job to `"Human Resources"` was allowed if the HR job record was missing and promoted all employees on that job; (B7) stale admin roles could persist when moving away from HR; (B6) `CloudStore.user_from_access_token` cached the full user/role/active state for up to 45 seconds after deactivation; (B8) new accounts with `must_change_password=true` could bypass the onboarding screen and call HR/employee API routes directly.
+
+### Implementation
+
+- Added migration `database/migrations/026_lockdown_roles_and_links.sql`:
+  - `handle_new_user()` now always inserts `role = 'employee'` and `employee_id = null`, never trusting `raw_user_meta_data` for role or account link.
+  - `profiles_update_own` RLS policy and `protect_profile_role_and_link` `BEFORE UPDATE` trigger block non-admin/non-service updates to both `role` and `employee_id`.
+  - Partial unique index `profiles_employee_id_unique` guarantees one employee record can only be linked to one login.
+  - One-time cleanup demotes any stale `admin` profile whose linked employee job is no longer `Human Resources`.
+- `CloudStore._account()` now trusts only `public.profiles` for `role` and `employee_id` (never `user_metadata`), and `CloudStore.add_employee()` explicitly sets `profiles` via the service-role client after creating the Auth user.
+- `CloudStore.user_from_access_token()` caches only the immutable token identity (`token_auth:`) and always checks fresh `profiles.role` and `employees.deleted_at` (using a lightweight 1-row query in `_account_may_sign_in`), so deactivation (B6) and role demotion (B7) take effect on the very next request with zero stale cache window.
+- `ProfileUpdate` in `backend/app/schemas.py` sets `ConfigDict(extra="forbid")`, rejecting any attempt to pass `employee_id` or `role` to `PATCH /auth/profile` with `422`.
+- `store.update_job_role()` and `cloud_store.update_job_role()` reject renaming any job to `"Human Resources"` (`HUMAN_RESOURCES_PROTECTED_NAME`) even when the HR job record is missing, and never promote users to `admin` during a job rename.
+- Added `auth.current_user_allow_onboarding` for onboarding routes (`/auth/me`, `/auth/password`, `/auth/profile`, `/auth/photo`, `/auth/password/otp*`), while `auth.current_user` (and `require_admin`) rejects any account with `must_change_password=True` with `403`.
+
+### Files changed
+
+- `database/migrations/026_lockdown_roles_and_links.sql` — hardens `handle_new_user()`, locks `profiles.role` and `profiles.employee_id` via RLS + trigger, adds `profiles_employee_id_unique`, and demotes stale non-HR admins.
+- `database/README.md` and `database/SCHEMA.md` — document migration 026.
+- `backend/app/schemas.py` — sets `ConfigDict(extra="forbid")` on `ProfileUpdate`.
+- `backend/app/auth.py` and `backend/app/routers/auth.py` — adds `current_user_allow_onboarding` and blocks non-onboarding endpoints with `403` until `must_change_password` is cleared.
+- `backend/app/store.py` — adds `HUMAN_RESOURCES_PROTECTED_NAME`, rejects renaming any job to `"Human Resources"`, and prevents job renames from granting `admin`.
+- `backend/app/cloud_store.py` — mirrors job-rename protection, stops trusting `user_metadata` for `role`/`employee_id`, writes `profiles` explicitly in `add_employee`, and checks live `profiles.role` + `employees.deleted_at` on every authenticated request.
+- `backend/tests/test_api.py` — adds `login_onboarded` helper and 6 dedicated T-036 tests covering T-023a, N5, B2, B7, B6, and B8.
+- `docs/context-file-tickets.md` — adds the T-036 section.
+
+### Verification
+
+- Backend: `pytest -q` — 78 passed (including 6 new T-036 tests covering all 6 acceptance criteria).
+- Frontend: `npx tsc --noEmit` and `npm run build` passed cleanly (25/25 routes).
+- Browser (desktop `1280×800` and mobile `390×844`, local dev servers): verified demo admin login, `/admin/dashboard`, and `/admin/employees` load cleanly with zero console errors.
+- Supabase (`FSudoPay/FSudoLab`): executed `026_lockdown_roles_and_links.sql` in SQL Editor (verified `profiles_protect_role_and_link` trigger and `profiles_employee_id_unique` index live in Postgres) and disabled **Allow new users to sign up** under `Authentication -> Sign In / Providers -> User Signups` (persisted after reload).
+
+### Pending
+
+- None.

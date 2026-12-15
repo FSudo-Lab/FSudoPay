@@ -58,7 +58,11 @@ def verify_token(token: str) -> str | None:
         return None
 
 
-def current_user(authorization: str | None = Header(default=None)) -> dict:
+ONBOARDING_PASSWORD_MESSAGE = "Change your temporary password before using the app."
+
+
+def current_user_allow_onboarding(authorization: str | None = Header(default=None)) -> dict:
+    """Verify the caller's session and active status, allowing onboarding endpoints."""
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing token")
     token = authorization[7:].strip()
@@ -78,6 +82,12 @@ def current_user(authorization: str | None = Header(default=None)) -> dict:
         user = store.find_user_by_id(user_id) if user_id else None
     if user is None or not store.account_may_sign_in(user):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token")
+    return user
+
+
+def current_user(user: dict = Depends(current_user_allow_onboarding)) -> dict:
+    if user.get("must_change_password"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, ONBOARDING_PASSWORD_MESSAGE)
     return user
 
 

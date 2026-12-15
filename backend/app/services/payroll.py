@@ -193,6 +193,30 @@ def paid_snapshot(row: dict, work_days: list[int]) -> dict:
     return snap
 
 
+def backfill_paid_snapshots(*, apply: bool) -> list[dict]:
+    """Paid months with no snapshot, and the amount each would be frozen at (today's rates).
+
+    With apply=True the snapshot is saved, so later rate or schedule changes no longer move it.
+    The paid status is not touched and no notification or email is sent.
+    """
+    employees = {row["id"]: row for row in store.list_employees(include_deleted=True)}
+    contexts: dict[str, dict] = {}
+    results = []
+    for employee_id, month in store.paid_without_snapshot():
+        employee = employees.get(employee_id)
+        if employee is None:
+            results.append({"employee_id": employee_id, "month": month, "name": "", "total_salary": None})
+            continue
+        context = contexts.setdefault(month, store.month_context(month))
+        row = compute_month(employee, month, context)
+        if apply:
+            store.save_paid_snapshot(employee_id, month, paid_snapshot(row, employee.get("work_days") or []))
+        results.append(
+            {"employee_id": employee_id, "month": month, "name": employee["name"], "total_salary": row["total_salary"]}
+        )
+    return results
+
+
 def _apply_paid_snapshot(row: dict, context: dict, employee_id: str) -> dict:
     snap = (context.get("snapshots") or {}).get(employee_id)
     if not row.get("paid") or not isinstance(snap, dict):

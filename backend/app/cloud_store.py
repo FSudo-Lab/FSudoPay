@@ -1660,18 +1660,37 @@ class CloudStore:
         payload = {"employee_id": employee_id, "month": month, "paid": paid}
         if paid and isinstance(snapshot, dict):
             payload["snapshot"] = snapshot
-        try:
-            self.secret.table("payments").upsert(payload, on_conflict="employee_id,month").execute()
-        except Exception:
-            if "snapshot" not in payload:
-                raise
-            payload.pop("snapshot", None)
-            self.secret.table("payments").upsert(payload, on_conflict="employee_id,month").execute()
+        # No retry without the snapshot: a paid month with no snapshot would follow later rate changes.
+        self.secret.table("payments").upsert(payload, on_conflict="employee_id,month").execute()
         self._forget(f"month:{month}")
         if paid:
             person = self.get_employee(employee_id)
             name = person["name"] if person else employee_id
             self._notify("Salary marked as paid", f"{name}'s salary for {month} was marked as paid.", "payroll")
+
+    def paid_without_snapshot(self) -> list[tuple[str, str]]:
+        rows = (
+            self.secret.table("payments")
+            .select("employee_id, month")
+            .eq("paid", True)
+            .is_("snapshot", "null")
+            .execute()
+            .data
+            or []
+        )
+        return sorted((str(row["employee_id"]), str(row["month"])) for row in rows)
+
+    def save_paid_snapshot(self, employee_id: str, month: str, snapshot: dict) -> None:
+        (
+            self.secret.table("payments")
+            .update({"snapshot": snapshot})
+            .eq("employee_id", employee_id)
+            .eq("month", month)
+            .eq("paid", True)
+            .is_("snapshot", "null")
+            .execute()
+        )
+        self._forget(f"month:{month}")
 
     def set_month_total(self, employee_id: str, month: str, total_salary: float) -> dict | None:
         current = self.get_employee(employee_id)
@@ -1776,6 +1795,12 @@ class CloudStore:
         if pending:
             self.secret.table("notifications").update({"read": True}).eq("read", False).execute()
         return len(pending)
+
+    def expire_past_requests(self, today: str, note: str) -> None:
+        decided_at = now_manila_iso()
+        expired = {"status": "rejected", "decision_note": note, "decided_at": decided_at}
+        self.secret.table("employee_requests").update(expired).eq("status", "pending").lt("end_date", today).execute()
+        self.secret.table("hr_overtime_requests").update(expired).eq("status", "pending").lt("work_date", today).execute()
 
     def list_employee_requests(self, employee_id: str | None = None) -> list[dict]:
         query = self.secret.table("employee_requests").select("*").order("created_at", desc=True)

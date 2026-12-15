@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import secrets
 import threading
@@ -776,8 +777,60 @@ def time_in_closed_message(close_at: datetime) -> str:
     return f"Time in is closed after {label} today. File an overtime request to work later."
 
 
+REST_DAY_MESSAGE = (
+    "Today is not on your work schedule. File an overtime request for this day "
+    "and wait for HR to approve it before you time in."
+)
+
+
+def _covers_day(approved: list[dict], day_key: str) -> bool:
+    """True when an approved overtime request has a schedule entry on that day."""
+    return any(
+        str(item.get("work_date") or "")[:10] == day_key
+        for request in approved
+        for item in (request.get("schedule") or [])
+        if isinstance(item, dict)
+    )
+
+
+def rest_day_block(employee_id: str | None, day: date | None = None) -> str | None:
+    """A message when `day` is not one of the employee's work days, else None.
+
+    An approved overtime request for that day, or HR's overtime request the employee
+    accepted, opens time in for that day only. Accounts with no schedule are not limited.
+    """
+    if not employee_id:
+        return None
+    day = day or date.fromisoformat(_today_key())
+    employee = get_employee(employee_id)
+    work_days = (employee or {}).get("work_days") or []
+    if not work_days or day.weekday() in {int(value) for value in work_days}:
+        return None
+    key = day.isoformat()
+    if (cloud := _cloud()) is not None:
+        approved = cloud.approved_overtime_for(employee_id)
+        if approved is None:
+            # Overtime could not be read. Do not lock someone out who may be approved.
+            return None
+    else:
+        with _lock:
+            approved = _approved_overtime(employee_id)
+    if _covers_day(approved, key):
+        return None
+    try:
+        sent_by_hr = list_hr_overtime(employee_id)
+    except RequestsNotReady:
+        sent_by_hr = []
+    if any(row.get("work_date") == key and row.get("status") == "accepted" for row in sent_by_hr):
+        return None
+    return REST_DAY_MESSAGE
+
+
 def time_in_block(employee_id: str | None) -> str | None:
-    """A message when today's automatic time-out has already passed, else None."""
+    """A message when today is off the schedule or its automatic time-out has passed, else None."""
+    off_schedule = rest_day_block(employee_id)
+    if off_schedule:
+        return off_schedule
     today = _today_key()
     if (cloud := _cloud()) is not None:
         requests = cloud.approved_overtime_for(employee_id) if employee_id else []
@@ -1720,6 +1773,33 @@ def set_paid(employee_id: str, month: str, paid: bool, snapshot: dict | None = N
         _save()
 
 
+def paid_without_snapshot() -> list[tuple[str, str]]:
+    """Paid (employee_id, month) pairs with no saved snapshot.
+
+    These were marked paid before snapshots existed, so their amount still follows today's rates.
+    """
+    if (cloud := _cloud()) is not None:
+        return cloud.paid_without_snapshot()
+    with _lock:
+        snapshots = _state.get("payroll_snapshots", {})
+        return sorted(key for key, paid in _state["payments"].items() if paid and key not in snapshots)
+
+
+def save_paid_snapshot(employee_id: str, month: str, snapshot: dict) -> None:
+    """Freeze an already-paid month that has no snapshot. The paid status is not touched."""
+    if (cloud := _cloud()) is not None:
+        cloud.save_paid_snapshot(employee_id, month, snapshot)
+        return
+    with _lock:
+        if not _state["payments"].get((employee_id, month)):
+            return
+        snapshots = _state.setdefault("payroll_snapshots", {})
+        if (employee_id, month) in snapshots:
+            return
+        snapshots[(employee_id, month)] = snapshot
+        _save()
+
+
 def set_month_total(employee_id: str, month: str, total_salary: float) -> dict | None:
     """Save HR's edited total for one employee month, and notify."""
     if (cloud := _cloud()) is not None:
@@ -1898,7 +1978,40 @@ def _saved_schedule(raw) -> list[dict]:
     return rows
 
 
+EXPIRED_REQUEST_NOTE = "Expired: no decision before the requested date."
+
+
+def expire_past_requests(today: date | None = None) -> None:
+    """Reject requests still pending after their date, so they cannot be decided late.
+
+    An employee request expires after its end date; HR's overtime request after its work day.
+    """
+    key = (today or today_manila()).isoformat()
+    if (cloud := _cloud()) is not None:
+        try:
+            cloud.expire_past_requests(key, EXPIRED_REQUEST_NOTE)
+        except Exception as exc:  # A failed clean-up must not hide the list.
+            logging.getLogger(__name__).warning("Could not expire past requests: %s", exc)
+        return
+    with _lock:
+        now = now_manila_iso()
+        changed = False
+        for rows, date_field in (
+            (_state.get("employee_requests", []), "end_date"),
+            (_state.get("hr_overtime_requests", []), "work_date"),
+        ):
+            for item in rows:
+                if (item.get("status") or "pending") == "pending" and str(item.get(date_field) or "")[:10] < key:
+                    item["status"] = "rejected"
+                    item["decision_note"] = EXPIRED_REQUEST_NOTE
+                    item["decided_at"] = now
+                    changed = True
+        if changed:
+            _save()
+
+
 def list_employee_requests(employee_id: str | None = None) -> list[dict]:
+    expire_past_requests()
     if (cloud := _cloud()) is not None:
         return _cloud_requests(lambda: cloud.list_employee_requests(employee_id))
     with _lock:
@@ -1968,6 +2081,7 @@ def add_employee_request(
 
 
 def set_employee_request_status(request_id: str, status: str, decision_note: str = "") -> dict | None | bool:
+    expire_past_requests()
     if (cloud := _cloud()) is not None:
         return _cloud_requests(lambda: cloud.set_employee_request_status(request_id, status, decision_note))
     with _lock:
@@ -2019,6 +2133,7 @@ def _public_hr_overtime(item: dict) -> dict:
 
 
 def list_hr_overtime(employee_id: str | None = None) -> list[dict]:
+    expire_past_requests()
     if (cloud := _cloud()) is not None:
         return _cloud_overtime(lambda: cloud.list_hr_overtime(employee_id))
     with _lock:
@@ -2086,6 +2201,7 @@ def add_hr_overtime(*, employee_ids: list[str], work_date: str, day_length: str,
 
 
 def set_hr_overtime_status(request_id: str, employee_id: str, status: str, decision_note: str = "") -> dict | None | bool:
+    expire_past_requests()
     if (cloud := _cloud()) is not None:
         return _cloud_overtime(lambda: cloud.set_hr_overtime_status(request_id, employee_id, status, decision_note))
     with _lock:

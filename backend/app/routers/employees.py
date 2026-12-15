@@ -543,9 +543,15 @@ def update_request(request_id: str, body: EmployeeRequestStatusUpdate, user: dic
     return updated
 
 
+def _with_holiday(rows: list[dict]) -> list[dict]:
+    """Mark overtime that falls on a company holiday, so both sides see it pays double."""
+    holidays = {day.isoformat() for day in store.holiday_dates()}
+    return [{**row, "holiday": str(row.get("work_date") or "")[:10] in holidays} for row in rows]
+
+
 @router.get("/overtime-requests", response_model=list[HrOvertimeOut])
 def list_overtime_requests(_: dict = Depends(auth.require_admin)) -> list[dict]:
-    return _ready(store.list_hr_overtime)
+    return _with_holiday(_ready(store.list_hr_overtime))
 
 
 @router.post("/overtime-requests", response_model=HrOvertimeBatch, status_code=201)
@@ -570,12 +576,12 @@ def create_overtime_requests(body: HrOvertimeCreate, user: dict = Depends(auth.r
         raise HTTPException(409, "You already sent a request for this day.")
     for item in result["created"]:
         audit.overtime_sent(user, item)
-    return result
+    return {**result, "created": _with_holiday(result["created"])}
 
 
 @router.get("/me/overtime-requests", response_model=list[HrOvertimeOut])
 def my_overtime_requests(user: dict = Depends(auth.current_user)) -> list[dict]:
-    return _ready(lambda: store.list_hr_overtime(_employee_id(user)))
+    return _with_holiday(_ready(lambda: store.list_hr_overtime(_employee_id(user))))
 
 
 @router.patch("/me/overtime-requests/{request_id}", response_model=HrOvertimeOut)
@@ -595,7 +601,7 @@ def decide_my_overtime(request_id: str, body: HrOvertimeStatusUpdate, user: dict
     if updated is False:
         raise HTTPException(409, "This request has already been decided")
     audit.overtime_decided(user, updated)
-    return updated
+    return _with_holiday([updated])[0]
 
 
 @router.get("/settings", response_model=SettingsOut)

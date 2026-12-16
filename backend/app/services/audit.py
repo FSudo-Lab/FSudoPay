@@ -12,6 +12,7 @@ AUDIT_ACTIONS = {
     "payroll.unpaid",
     "payroll.total_changed",
     "attendance.time_out_corrected",
+    "attendance.time_out_reviewed",
     "salary.self_change_blocked",
     "settings.updated",
     "request.filed",
@@ -152,6 +153,23 @@ def time_out_corrected(user: dict, row: dict, before: str | None) -> None:
         subject_name=name,
         before={"work_date": work_date, "time_out": before},
         after={"work_date": work_date, "time_out": row.get("time_out")},
+    )
+
+
+def time_out_reviewed(user: dict, row: dict) -> None:
+    name = str(row.get("name") or "")
+    work_date = str(row.get("work_date") or "")
+    _write(
+        user,
+        action="attendance.time_out_reviewed",
+        summary=f"Marked {name}'s time out on {work_date} as reviewed.",
+        target_type="attendance",
+        target_id=f"{row.get('employee_id')}:{work_date}",
+        target_label=f"{name} {work_date}".strip(),
+        subject_employee_id=str(row.get("employee_id") or ""),
+        subject_name=name,
+        before={"work_date": work_date, "needs_review": True},
+        after={"work_date": work_date, "needs_review": False, "time_out": row.get("time_out")},
     )
 
 

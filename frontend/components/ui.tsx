@@ -103,7 +103,7 @@ export function Shimmer({ className = "", accent = false }: { className?: string
   return <div className={`${accent ? "shimmer-accent" : "shimmer"} rounded-lg ${className}`} aria-hidden />;
 }
 
-function SkeletonRows({ lines = 5, withAvatar = false }: { lines?: number; withAvatar?: boolean }) {
+export function SkeletonRows({ lines = 5, withAvatar = false }: { lines?: number; withAvatar?: boolean }) {
   return (
     <ul className="divide-y divide-line">
       {Array.from({ length: lines }, (_, index) => (
@@ -308,7 +308,7 @@ export function LateBadge() {
 export function NeedsReviewBadge() {
   return (
     <span
-      title="The system timed this day out automatically. HR should set the real time out."
+      title="The system timed this day out automatically. HR should set the real time out or mark it reviewed."
       className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-amber-700 ring-1 ring-amber-200/80 ring-inset"
     >
       Needs review

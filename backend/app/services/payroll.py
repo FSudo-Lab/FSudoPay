@@ -221,9 +221,16 @@ def _apply_paid_snapshot(row: dict, context: dict, employee_id: str) -> dict:
     snap = (context.get("snapshots") or {}).get(employee_id)
     if not row.get("paid") or not isinstance(snap, dict):
         return row
+    # The review flag is not pay: show today's flag, so a day HR marked reviewed after payment loses its badge.
+    reviewed_now = {str(day.get("work_date")): bool(day.get("needs_review")) for day in row.get("days") or []}
     for key in SNAPSHOT_FIELDS:
         if key in snap:
             row[key] = snap[key]
+    if isinstance(row.get("days"), list):
+        row["days"] = [
+            {**day, "needs_review": reviewed_now.get(str(day.get("work_date")), False)} if isinstance(day, dict) else day
+            for day in row["days"]
+        ]
     if "work_days" in snap:
         row["work_days"] = [int(day) for day in snap["work_days"]]
     row["paid"] = True

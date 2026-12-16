@@ -1,8 +1,8 @@
 "use client";
 
 import { ChevronDown, ChevronRight, Clock, Coffee, Loader2, Search } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { Button, Card, ErrorNote, LateBadge, LoadError, LoadingState, NeedsReviewBadge, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Button, Card, ErrorNote, LateBadge, LoadError, LoadingState, NeedsReviewBadge, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, SkeletonRows } from "@/components/ui";
 import { api, type AttendanceRow, type TimePunch } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -47,6 +47,9 @@ export default function HrAttendancePage() {
   const [day, setDay] = useState(() => manilaIsoDate());
   const [punch, setPunch] = useState<TimePunch | null>(null);
   const [rows, setRows] = useState<AttendanceRow[]>([]);
+  // The date the rows belong to. Until it matches `day`, the table shows a loader, not the old date's rows.
+  const [rowsDay, setRowsDay] = useState<string | null>(null);
+  const rowsDayRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [punchError, setPunchError] = useState<string | null>(null);
   const [punching, setPunching] = useState<null | "in" | "break" | "back" | "out">(null);
@@ -59,6 +62,7 @@ export default function HrAttendancePage() {
   const [fixValue, setFixValue] = useState("17:00");
   const [fixError, setFixError] = useState<string | null>(null);
   const [fixSaving, setFixSaving] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
 
   function openFix(row: AttendanceRow) {
     setFixing(row);
@@ -82,6 +86,24 @@ export default function HrAttendancePage() {
     }
   }
 
+  async function markReviewed() {
+    if (!fixing) return;
+    setFixSaving(true);
+    setReviewing(true);
+    setFixError(null);
+    try {
+      const saved = await api.markTimeOutReviewed(fixing.employee_id, fixing.work_date);
+      setRows((current) => current.map((row) => (row.employee_id === saved.employee_id ? saved : row)));
+      setFixing(null);
+      setListTick((n) => n + 1);
+    } catch (e: unknown) {
+      setFixError(errorMessage(e, "Could not mark this day as reviewed."));
+    } finally {
+      setReviewing(false);
+      setFixSaving(false);
+    }
+  }
+
   function canFix(row: AttendanceRow): boolean {
     return Boolean(row.time_in && row.time_out) && row.employee_id !== user?.employee_id;
   }
@@ -91,17 +113,25 @@ export default function HrAttendancePage() {
       <span className="inline-flex flex-wrap items-center gap-2">
         <span className="tabular-nums">{formatClock(row.time_out)}</span>
         {row.needs_review ? <NeedsReviewBadge /> : null}
-        {canFix(row) ? (
-          <button
-            type="button"
-            onClick={() => openFix(row)}
-            className="text-xs font-semibold text-violet underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
-            aria-label={`Correct ${row.name}'s time out`}
-          >
-            {row.needs_review ? "Set time out" : "Edit"}
-          </button>
-        ) : null}
       </span>
+    );
+  }
+
+  function reviewAction(row: AttendanceRow) {
+    if (!canFix(row)) return <span className="text-muted">—</span>;
+    return (
+      <button
+        type="button"
+        onClick={() => openFix(row)}
+        className={`inline-flex items-center justify-center rounded-full px-4 py-1.5 text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 ${
+          row.needs_review
+            ? "bg-navy text-white shadow-sm shadow-navy/20 hover:bg-navy-hover"
+            : "border border-line bg-white text-heading hover:border-violet/40 hover:text-violet"
+        }`}
+        aria-label={row.needs_review ? `Review ${row.name}'s time out` : `Edit ${row.name}'s time out`}
+      >
+        {row.needs_review ? "Review" : "Edit"}
+      </button>
     );
   }
 
@@ -143,9 +173,18 @@ export default function HrAttendancePage() {
         .then((next) => {
           if (!active) return;
           setRows(next);
+          rowsDayRef.current = day;
+          setRowsDay(day);
           setError(null);
         })
-        .catch((e: unknown) => active && setError(loadErrorMessage(e, "attendance")));
+        .catch((e: unknown) => {
+          if (!active) return;
+          setError(loadErrorMessage(e, "attendance"));
+          // A failed refresh keeps today's rows; a failed new date never shows the old date's rows.
+          if (rowsDayRef.current !== day) setRows([]);
+          rowsDayRef.current = day;
+          setRowsDay(day);
+        });
     }
     load();
     const timer = day === manilaIsoDate() ? window.setInterval(load, 5000) : null;
@@ -341,8 +380,8 @@ export default function HrAttendancePage() {
             className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl"
             onClick={(event) => event.stopPropagation()}
           >
-            <p id="fix-timeout-title" className="text-lg font-semibold text-heading">Correct time out</p>
-            <p className="mt-2 text-sm text-muted">
+            <p id="fix-timeout-title" className="text-center text-lg font-semibold text-heading">{fixing.needs_review ? "Review time out" : "Correct time out"}</p>
+            <p className="mt-2 text-center text-sm text-muted">
               {fixing.name} timed in at {formatClock(fixing.time_in)}.
               {fixing.needs_review ? " The system timed this day out automatically." : ""} Set the time they actually
               stopped working. Overtime after {formatRegularAutoOut()} is paid only if it was approved.
@@ -356,11 +395,22 @@ export default function HrAttendancePage() {
                 className="mt-1.5 block w-full rounded-full border border-line bg-white px-3 py-2 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
               />
             </label>
-            {fixError && <p className="mt-2 text-sm text-red-600">{fixError}</p>}
-            <div className="mt-6 flex justify-end gap-2">
+            {fixError && <p className="mt-2 text-center text-sm text-red-600">{fixError}</p>}
+            {fixing.needs_review && (
+              <div className="mt-5 rounded-xl border border-line bg-paper/70 p-4 text-center">
+                <p className="text-sm font-semibold text-heading">Time out is right, or the month is already paid?</p>
+                <p className="mt-1 text-sm text-muted">
+                  Mark it reviewed to clear the badge. The time out and pay stay the same.
+                </p>
+                <Button variant="outline" className="mt-3 w-full" disabled={fixSaving} onClick={() => void markReviewed()}>
+                  {reviewing ? "Saving…" : "Mark as reviewed"}
+                </Button>
+              </div>
+            )}
+            <div className="mt-6 flex justify-center gap-3">
               <Button variant="outline" disabled={fixSaving} onClick={() => setFixing(null)}>Cancel</Button>
               <Button disabled={fixSaving || !/^\d{2}:\d{2}$/.test(fixValue)} onClick={() => void saveFix()}>
-                {fixSaving ? "Saving…" : "Save time out"}
+                {fixSaving && !reviewing ? "Saving…" : "Save time out"}
               </Button>
             </div>
           </div>
@@ -434,7 +484,11 @@ export default function HrAttendancePage() {
         </div>
         <div className="mt-4 border-t border-line" />
 
-        {error && rows.length === 0 ? (
+        {rowsDay !== day ? (
+          <div className="mt-4" role="status" aria-label="Loading attendance">
+            <SkeletonRows lines={6} />
+          </div>
+        ) : error && rows.length === 0 ? (
           <LoadError message={error} onRetry={() => setListTick((n) => n + 1)} />
         ) : rows.length === 0 ? (
           <p className="mt-6 text-sm text-muted">No employees to show.</p>
@@ -473,6 +527,7 @@ export default function HrAttendancePage() {
                     { label: "Time in", value: <>{formatClock(row.time_in)}{isLateTimeIn(row.time_in) ? <LateBadge /> : null}</> },
                     { label: "Time out", value: timeOutCell(row) },
                     { label: "Worked", value: row.time_in ? formatWorked(row.time_in, row.time_out, row.breaks, now) : "—" },
+                    ...(canFix(row) ? [{ label: "Action", value: reviewAction(row) }] : []),
                     {
                       label: "Breaks",
                       value: row.breaks.length === 0
@@ -487,12 +542,13 @@ export default function HrAttendancePage() {
           <div className="mt-4 hidden overflow-x-auto md:block">
             <table className="w-full min-w-[68rem] table-fixed text-left text-sm">
               <colgroup>
-                <col className="w-[18%]" />
-                <col className="w-[14%]" />
+                <col className="w-[17%]" />
                 <col className="w-[12%]" />
                 <col className="w-[12%]" />
-                <col className="w-[30%]" />
                 <col className="w-[14%]" />
+                <col className="w-[24%]" />
+                <col className="w-[11%]" />
+                <col className="w-[10%]" />
               </colgroup>
               <thead>
                 <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
@@ -501,7 +557,8 @@ export default function HrAttendancePage() {
                   <th className="px-4 pb-3 font-semibold">Time in</th>
                   <th className="px-4 pb-3 font-semibold">Time out</th>
                   <th className="px-4 pb-3 font-semibold">Breaks</th>
-                  <th className="pl-4 pb-3 font-semibold">Worked</th>
+                  <th className="px-4 pb-3 font-semibold">Worked</th>
+                  <th className="pl-4 pb-3 text-center font-semibold">Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -550,10 +607,11 @@ export default function HrAttendancePage() {
                         </ul>
                       )}
                     </td>
-                    <td className="py-3 pl-4 font-semibold whitespace-nowrap tabular-nums text-heading">
+                    <td className="px-4 py-3 font-semibold whitespace-nowrap tabular-nums text-heading">
                       {row.time_in ? formatWorked(row.time_in, row.time_out, row.breaks, now) : "—"}
                       {row.on_break ? <span className="ml-1.5 font-semibold text-violet">Break</span> : null}
                     </td>
+                    <td className="py-3 pl-4 text-center">{reviewAction(row)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -1521,6 +1521,39 @@ def correct_time_out(employee_id: str, work_date: str, value: str) -> dict | Non
         }
 
 
+REVIEW_NOTHING_MESSAGE = "This day has no time out to review."
+ALREADY_REVIEWED_MESSAGE = "This day is already reviewed."
+
+
+def mark_time_out_reviewed(employee_id: str, work_date: str) -> dict | None | str:
+    """HR confirms an automatic time out was checked, keeping the time and pay as they are.
+
+    Allowed on a paid month, because nothing that is paid changes. None when the employee
+    does not exist; otherwise the attendance row or an error message.
+    """
+    if (cloud := _cloud()) is not None:
+        return _call_cloud(lambda eid: cloud.mark_time_out_reviewed(eid, work_date), employee_id)
+    with _lock:
+        employee = _state["employees"].get(employee_id)
+        if employee is None:
+            return None
+        _auto_close_open_punches()
+        row = _state.get("punches", {}).get(employee_id, {}).get(work_date)
+        if not row or not row.get("time_out"):
+            return REVIEW_NOTHING_MESSAGE
+        if not row.get("needs_review"):
+            return ALREADY_REVIEWED_MESSAGE
+        row["needs_review"] = False
+        _save()
+        return {
+            "employee_id": employee_id,
+            "name": employee["name"],
+            "position": employee["position"],
+            "work_date": work_date,
+            **_employee_punch(employee_id, work_date, row),
+        }
+
+
 def _call_cloud(method, employee_id: str):
     try:
         return method(employee_id)

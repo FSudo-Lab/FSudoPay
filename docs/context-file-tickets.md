@@ -326,3 +326,40 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 
 - PM: if the company has only one HR user, that person's pay can no longer be changed by anyone. Decide who approves HR salary changes.
 - PM: should HR be blocked from marking their own month as paid too?
+
+## T-032 — QA revision: Mark as reviewed for automatic time-outs
+
+- Priority: P1 - High. Type: Bug. Role: HR.
+- Branch: `bug/T-032-revision-auto-timeout`. Base: `development` at `fbf908b`.
+- Evidence: QA found that a day flagged Needs review stays flagged forever once the month is paid, because HR can no longer correct the time out. QA asked for a "Mark as reviewed" option.
+
+### Implementation
+
+- New HR action `POST /attendance/{employee_id}/{work_date}/reviewed` clears `needs_review` and keeps the time out, breaks and pay as they are. It is allowed on a paid month, because nothing that is paid changes. It is refused with 409 if the day is already reviewed, 422 if the day has no time out, and 403 on HR's own record or for an employee. It writes an `attendance.time_out_reviewed` audit record.
+- A paid month's breakdown shows today's review flag instead of the one saved in the snapshot, so the badge clears in Mark Paid too. Amounts still come from the snapshot.
+- HR attendance page: the time out cell shows only the time and the Needs review badge. A new Action column after Worked has a filled "Review" button for a flagged day and an outline "Edit" button for other finished days (also on the phone cards). Review opens "Review time out", which has the time out field plus a "Mark as reviewed" box ("Time out is right, or the month is already paid?"). Days that are not flagged open "Correct time out". The dialog's title, text and buttons are centered, like the other modals.
+- When HR picks another date, the time log shows a loading placeholder until that date's rows arrive. Before, the previous date's rows (and their Needs review badges) stayed on screen under the new date for a moment. If the new date fails to load, the error shows with no old rows. `SkeletonRows` in `ui.tsx` is now exported for this.
+
+### Files changed
+
+- `backend/app/store.py` adds `mark_time_out_reviewed`, `REVIEW_NOTHING_MESSAGE` and `ALREADY_REVIEWED_MESSAGE`.
+- `backend/app/cloud_store.py` adds `mark_time_out_reviewed` for Supabase.
+- `backend/app/routers/employees.py` adds the route.
+- `backend/app/services/audit.py` adds `attendance.time_out_reviewed`.
+- `backend/app/services/payroll.py` keeps today's review flag on a paid month's days.
+- `backend/tests/test_api.py` adds `test_hr_marks_auto_timeout_reviewed_even_after_payment` and `test_hr_cannot_mark_their_own_time_out_reviewed`.
+- `frontend/lib/api.ts` adds `api.markTimeOutReviewed`.
+- `frontend/app/admin/attendance/page.tsx` adds the Action column, the Mark as reviewed box, and centers the dialog.
+- `frontend/app/admin/audit/page.tsx` adds the "Marked a time out reviewed" filter.
+- `frontend/components/ui.tsx` updates the Needs review badge tooltip.
+
+### Verification
+
+- pytest: 78 passed, 3 failed. The 3 failures (`test_updating_job_emails_the_employee`, `test_updating_daily_rate_notifies_hr`, `test_hr_can_override_month_total`) also fail on `development` without this change; they expect a newer notification than "New employee added". Not part of this ticket.
+- `tsc --noEmit` passed.
+- Browser (1440×900, local JSON copy, admin@fsudopay.demo): on a paid October day with an automatic 5:00 PM time out, Save time out was refused with the paid message, Mark as reviewed cleared the badge, and payroll stayed paid with the same total and no flag on that day.
+
+### Pending
+
+- No migration needed; it uses the `needs_review` column from migration 025.
+- The 3 failing notification tests on `development` need a separate fix.

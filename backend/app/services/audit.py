@@ -43,6 +43,16 @@ def employee_added(user: dict, employee: dict) -> None:
 
 
 def employee_updated(user: dict, before: dict, after: dict) -> None:
+    for fields in _employee_update_fields(before, after):
+        _write(user, **fields)
+
+
+def employee_update_rows(user: dict, before: dict, after: dict) -> list[dict]:
+    """Audit rows for an employee edit, built before saving so they save in the same write."""
+    return [_row(user, **fields) for fields in _employee_update_fields(before, after)]
+
+
+def _employee_update_fields(before: dict, after: dict) -> list[dict]:
     old = _employee(before)
     new = _employee(after)
     if not old["email"]:
@@ -52,32 +62,36 @@ def employee_updated(user: dict, before: dict, after: dict) -> None:
     changed = _changed(old, new, _EMPLOYEE_FIELDS)
     employee_id = str(after.get("id") or before.get("id") or "")
     name = new["name"] or old["name"]
+    rows: list[dict] = []
     if changed is not None:
-        _write(
-            user,
-            action="employee.updated",
-            summary=f"Updated {name}.",
-            target_type="employee",
-            target_id=employee_id,
-            target_label=name,
-            subject_employee_id=employee_id,
-            subject_name=name,
-            before=changed[0],
-            after=changed[1],
+        rows.append(
+            {
+                "action": "employee.updated",
+                "summary": f"Updated {name}.",
+                "target_type": "employee",
+                "target_id": employee_id,
+                "target_label": name,
+                "subject_employee_id": employee_id,
+                "subject_name": name,
+                "before": changed[0],
+                "after": changed[1],
+            }
         )
     if old["role"] != new["role"]:
-        _write(
-            user,
-            action="employee.role_changed",
-            summary=f"Changed {name}'s account role.",
-            target_type="employee",
-            target_id=employee_id,
-            target_label=name,
-            subject_employee_id=employee_id,
-            subject_name=name,
-            before={"role": old["role"]},
-            after={"role": new["role"]},
+        rows.append(
+            {
+                "action": "employee.role_changed",
+                "summary": f"Changed {name}'s account role.",
+                "target_type": "employee",
+                "target_id": employee_id,
+                "target_label": name,
+                "subject_employee_id": employee_id,
+                "subject_name": name,
+                "before": {"role": old["role"]},
+                "after": {"role": new["role"]},
+            }
         )
+    return rows
 
 
 def employees_compared(user: dict, before_rows: list[dict], after_rows: list[dict]) -> None:
@@ -120,11 +134,11 @@ def employee_restored(user: dict, employee: dict) -> None:
     )
 
 
-def payroll_status(user: dict, employee: dict, month: str, paid: bool) -> None:
+def payroll_status_row(user: dict, employee: dict, month: str, paid: bool) -> dict:
     name = str(employee.get("name") or "")
     action = "payroll.paid" if paid else "payroll.unpaid"
     summary = f"Marked {name}'s {month} payroll as {'paid' if paid else 'unpaid'}."
-    _write(
+    return _row(
         user,
         action=action,
         summary=summary,
@@ -155,9 +169,9 @@ def time_out_corrected(user: dict, row: dict, before: str | None) -> None:
     )
 
 
-def payroll_total(user: dict, employee: dict, month: str, before_total: float | None, after_total: float) -> None:
+def payroll_total_row(user: dict, employee: dict, month: str, before_total: float | None, after_total: float) -> dict:
     name = str(employee.get("name") or "")
-    _write(
+    return _row(
         user,
         action="payroll.total_changed",
         summary=f"Changed {name}'s {month} payroll total.",
@@ -188,21 +202,23 @@ def own_salary_blocked(user: dict, employee: dict, before: dict, attempted: dict
     )
 
 
-def settings_changed(user: dict, before: dict, after: dict) -> None:
+def settings_rows(user: dict, before: dict, after: dict) -> list[dict]:
     changed = _changed(before, after, ("ot_hourly_rate", "holidays", "company_name"))
     if changed is None:
-        return
+        return []
     company = str(after.get("company_name") or before.get("company_name") or "Company")
-    _write(
-        user,
-        action="settings.updated",
-        summary="Updated company settings.",
-        target_type="settings",
-        target_id="company",
-        target_label=company,
-        before=changed[0],
-        after=changed[1],
-    )
+    return [
+        _row(
+            user,
+            action="settings.updated",
+            summary="Updated company settings.",
+            target_type="settings",
+            target_id="company",
+            target_label=company,
+            before=changed[0],
+            after=changed[1],
+        )
+    ]
 
 
 def request_filed(user: dict, item: dict) -> None:
@@ -292,6 +308,10 @@ def overtime_decided(user: dict, item: dict) -> None:
 
 def _write(user: dict, **fields) -> None:
     store.record_audit(user, **fields)
+
+
+def _row(user: dict, **fields) -> dict:
+    return store.audit_row(user, **fields)
 
 
 def _employee(employee: dict) -> dict:

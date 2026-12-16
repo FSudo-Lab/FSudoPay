@@ -33,6 +33,11 @@ _TRANSIENT = {
 
 SLOW_NETWORK = "The internet connection is slow. Please try again."
 
+# PostgREST returns at most this many rows per request unless a range is asked for.
+PAGE_SIZE = 1000
+AUTH_PAGE_SIZE = 1000
+MIGRATION_027 = "database/migrations/027_database_ids_and_audited_saves.sql"
+
 
 class CloudUnavailable(Exception):
     """Supabase did not answer. Windows often surfaces this as WinError 10060."""
@@ -42,6 +47,14 @@ def _transient(exc: BaseException) -> bool:
     name = type(exc).__name__
     text = str(exc)
     return name in _TRANSIENT or "10060" in text or "10035" in text or "timed out" in text.lower()
+
+
+def _missing_id_default(exc: BaseException) -> bool:
+    return str(getattr(exc, "code", "") or "") == "23502" or 'column "id"' in str(exc)
+
+
+def _rpc_missing(exc: BaseException) -> bool:
+    return str(getattr(exc, "code", "") or "") == "PGRST202" or "Could not find the function" in str(exc)
 
 
 def _clean_breaks(raw) -> list[dict]:
@@ -135,6 +148,65 @@ class CloudStore:
         with self._lock:
             for key in [key for key in self._cache if key.startswith(prefix)]:
                 del self._cache[key]
+
+    def _all(self, build) -> list[dict]:
+        """Every matching row, read page by page. `build` must return a fresh query ordered by a unique key."""
+        rows: list[dict] = []
+        start = 0
+        while True:
+            page = build().range(start, start + PAGE_SIZE - 1).execute().data or []
+            rows.extend(page)
+            if len(page) < PAGE_SIZE:
+                return rows
+            start += PAGE_SIZE
+
+    def _read_all(self, table: str, columns: str, *order: str) -> list[dict]:
+        """Every row of a table. `order` names columns that together are unique, so pages do not overlap."""
+
+        def build():
+            query = self.secret.table(table).select(columns)
+            for key in order:
+                query = query.order(key)
+            return query
+
+        return self._all(build)
+
+    def _auth_users(self) -> list:
+        users: list = []
+        page = 1
+        while True:
+            listed = self.secret.auth.admin.list_users(page=page, per_page=AUTH_PAGE_SIZE)
+            batch = listed if isinstance(listed, list) else getattr(listed, "users", []) or []
+            users.extend(batch)
+            if len(batch) < AUTH_PAGE_SIZE:
+                return users
+            page += 1
+
+    def _insert_new(self, table: str, prefix: str, row: dict) -> dict:
+        """Insert one row and let the database choose its id."""
+        try:
+            saved = self.secret.table(table).insert(row).execute().data or []
+        except Exception as exc:
+            if not _missing_id_default(exc):
+                raise
+            logger.warning("%s has no id default yet. Run %s.", table, MIGRATION_027)
+            saved = self.secret.table(table).insert({**row, "id": self._next_id(table, prefix)}).execute().data or []
+        if not saved:
+            raise RuntimeError(f"Saving to {table} returned no row.")
+        return saved[0]
+
+    def _next_id(self, table: str, prefix: str) -> str:
+        """Fallback before migration 027: the highest id across every row, not only the first page."""
+        rows = self._all(lambda: self.secret.table(table).select("id").order("id"))
+        numbers = [
+            int(str(row["id"])[len(prefix):])
+            for row in rows
+            if str(row.get("id") or "").startswith(prefix) and str(row["id"])[len(prefix):].isdigit()
+        ]
+        return f"{prefix}{(max(numbers) if numbers else 0) + 1}"
+
+    def _rpc(self, name: str, params: dict):
+        return self.secret.rpc(name, params).execute().data
 
     def sign_in(self, email: str, password: str) -> dict | None:
         try:
@@ -276,9 +348,7 @@ class CloudStore:
         name = name.strip()
         location = location.strip()
         if email != (user.get("email") or "").strip().lower():
-            listed = self.secret.auth.admin.list_users()
-            users = listed if isinstance(listed, list) else getattr(listed, "users", []) or []
-            if any((row.email or "").lower() == email and row.id != user["id"] for row in users):
+            if any((row.email or "").lower() == email and row.id != user["id"] for row in self._auth_users()):
                 return "That email is already used"
             self.secret.auth.admin.update_user_by_id(user["id"], {"email": email, "email_confirm": True})
         fields = {"name": name, "location": location}
@@ -326,9 +396,7 @@ class CloudStore:
 
     def find_auth_account(self, email: str) -> dict | None:
         email = email.strip().lower()
-        listed = self.secret.auth.admin.list_users()
-        users = listed if isinstance(listed, list) else getattr(listed, "users", []) or []
-        for row in users:
+        for row in self._auth_users():
             if (row.email or "").lower() != email:
                 continue
             meta = getattr(row, "user_metadata", None) or {}
@@ -374,19 +442,13 @@ class CloudStore:
 
     def _load_accounts(self) -> dict[str, dict]:
         try:
-            profiles = (
-                self.secret.table("profiles").select("id, employee_id, location, phone, photo, role").execute().data or []
-            )
+            profiles = self._read_all("profiles", "id, employee_id, location, phone, photo, role", "id")
         except Exception:
             try:
-                profiles = (
-                    self.secret.table("profiles").select("id, employee_id, location, phone").execute().data or []
-                )
+                profiles = self._read_all("profiles", "id, employee_id, location, phone", "id")
             except Exception:
-                profiles = self.secret.table("profiles").select("id, employee_id, location").execute().data or []
-        listed = self.secret.auth.admin.list_users()
-        users = listed if isinstance(listed, list) else getattr(listed, "users", []) or []
-        email_by_id = {user.id: user.email or "" for user in users}
+                profiles = self._read_all("profiles", "id, employee_id, location", "id")
+        email_by_id = {user.id: user.email or "" for user in self._auth_users()}
         return {
             row["employee_id"]: {
                 "email": email_by_id.get(row["id"], ""),
@@ -436,11 +498,11 @@ class CloudStore:
 
     def _employee_role_counts(self) -> dict[str, int]:
         try:
-            rows = self.secret.table("employees").select("position, deleted_at").execute().data or []
+            rows = self._read_all("employees", "position, deleted_at", "id")
         except Exception as exc:
             if "deleted_at" not in str(exc):
                 raise
-            rows = self.secret.table("employees").select("position").execute().data or []
+            rows = self._read_all("employees", "position", "id")
         counts: dict[str, int] = {}
         for row in rows:
             if str(row.get("deleted_at") or "").strip():
@@ -475,18 +537,18 @@ class CloudStore:
     def list_job_roles(self) -> list[dict]:
         try:
             try:
-                rows = self.secret.table("job_roles").select("id, title, per_day_fee, work_days").order("title").execute().data or []
+                rows = self._read_all("job_roles", "id, title, per_day_fee, work_days", "title", "id")
             except Exception as missing:
                 text = str(missing)
                 if "work_days" in text:
                     try:
-                        rows = self.secret.table("job_roles").select("id, title, per_day_fee").order("title").execute().data or []
+                        rows = self._read_all("job_roles", "id, title, per_day_fee", "title", "id")
                     except Exception as missing_fee:
                         if "per_day_fee" not in str(missing_fee):
                             raise
-                        rows = self.secret.table("job_roles").select("id, title").order("title").execute().data or []
+                        rows = self._read_all("job_roles", "id, title", "title", "id")
                 elif "per_day_fee" in text:
-                    rows = self.secret.table("job_roles").select("id, title").order("title").execute().data or []
+                    rows = self._read_all("job_roles", "id, title", "title", "id")
                 else:
                     raise
         except Exception as exc:
@@ -498,7 +560,7 @@ class CloudStore:
         usage = self._employee_role_counts()
         fees: dict[str, float] = {}
         try:
-            people = self.secret.table("employees").select("position, per_day_fee").execute().data or []
+            people = self._read_all("employees", "position, per_day_fee", "id")
         except Exception:
             people = []
         for person in people:
@@ -522,7 +584,7 @@ class CloudStore:
             match = next(
                 (
                     str(row.get("position") or "").strip()
-                    for row in self.secret.table("employees").select("position").execute().data or []
+                    for row in self._read_all("employees", "position", "id")
                     if str(row.get("position") or "").strip().casefold() == title
                 ),
                 title,
@@ -547,7 +609,7 @@ class CloudStore:
             return "Per day fee must be greater than 0."
         days = work_days if work_days else [0, 1, 2, 3, 4]
         try:
-            existing = self.secret.table("job_roles").select("id, title").execute().data or []
+            existing = self._all(lambda: self.secret.table("job_roles").select("id, title").order("id"))
         except Exception as exc:
             if "job_roles" in str(exc) and "does not exist" in str(exc):
                 from .store import RolesNotReady
@@ -556,24 +618,18 @@ class CloudStore:
             raise
         if any(str(row.get("title") or "").strip().casefold() == title.casefold() for row in existing):
             return "That job already exists."
-        numbers = [
-            int(str(row["id"])[3:])
-            for row in existing
-            if str(row.get("id", "")).startswith("jr-") and str(row["id"])[3:].isdigit()
-        ]
         role = {
-            "id": f"jr-{(max(numbers) if numbers else 0) + 1}",
             "title": title,
             "per_day_fee": float(per_day_fee),
             "work_days": days,
         }
         try:
-            self.secret.table("job_roles").insert(role).execute()
+            saved = self._insert_new("job_roles", "jr-", role)
         except Exception as exc:
             text = str(exc)
             if "work_days" in text:
                 role.pop("work_days", None)
-                self.secret.table("job_roles").insert(role).execute()
+                saved = self._insert_new("job_roles", "jr-", role)
             elif "per_day_fee" in text:
                 from .store import RolesNotReady
 
@@ -581,7 +637,7 @@ class CloudStore:
             else:
                 raise
         return {
-            "id": role["id"],
+            "id": str(saved["id"]),
             "title": title,
             "per_day_fee": float(per_day_fee),
             "work_days": days,
@@ -638,7 +694,7 @@ class CloudStore:
         if title and next_title.casefold() != old_title.casefold():
             if is_human_resources_job(next_title):
                 return HUMAN_RESOURCES_PROTECTED_NAME
-            existing = self.secret.table("job_roles").select("id, title").execute().data or []
+            existing = self._read_all("job_roles", "id, title", "id")
             if any(
                 str(row.get("title") or "").strip().casefold() == next_title.casefold() and str(row["id"]) != role_id
                 for row in existing
@@ -661,7 +717,7 @@ class CloudStore:
                     raise RolesNotReady("Job work days are not ready yet. Update the database first.") from exc
                 raise
         if title and next_title.casefold() != old_title.casefold():
-            people = self.secret.table("employees").select("id, position").execute().data or []
+            people = self._read_all("employees", "id, position", "id")
             for person in people:
                 if str(person.get("position") or "").strip().casefold() == old_title.casefold():
                     self.secret.table("employees").update({"position": next_title}).eq("id", person["id"]).execute()
@@ -702,7 +758,7 @@ class CloudStore:
     def active_human_resources_count(self) -> int:
         from .store import is_human_resources_job
 
-        rows = self.secret.table("employees").select("position, deleted_at").execute().data or []
+        rows = self._read_all("employees", "position, deleted_at", "id")
         return sum(
             1
             for row in rows
@@ -710,7 +766,7 @@ class CloudStore:
         )
 
     def list_employees(self, *, include_deleted: bool = False) -> list[dict]:
-        rows = self.secret.table("employees").select("*").order("id").execute().data or []
+        rows = self._read_all("employees", "*", "id")
         accounts = self._accounts_by_employee()
         punches = self._today_punches()
         listed = []
@@ -734,10 +790,12 @@ class CloudStore:
         today = today_manila_iso()
 
         def read(columns: str) -> list[dict]:
-            query = self.secret.table("attendance").select(columns).eq("work_date", today)
             if employee_id is not None:
-                query = query.eq("employee_id", employee_id).limit(1)
-            return query.execute().data or []
+                query = self.secret.table("attendance").select(columns).eq("work_date", today)
+                return query.eq("employee_id", employee_id).limit(1).execute().data or []
+            return self._all(
+                lambda: self.secret.table("attendance").select(columns).eq("work_date", today).order("employee_id")
+            )
 
         rows = read("*")
         for row in rows:
@@ -751,14 +809,12 @@ class CloudStore:
         """
 
         def load() -> dict[str, list]:
-            rows = (
-                self.secret.table("employee_requests")
+            rows = self._all(
+                lambda: self.secret.table("employee_requests")
                 .select("employee_id, type, status, schedule")
                 .eq("type", "overtime")
                 .eq("status", "approved")
-                .execute()
-                .data
-                or []
+                .order("id")
             )
             grouped: dict[str, list] = {}
             for row in rows:
@@ -784,7 +840,7 @@ class CloudStore:
 
     def _user_employee_ids(self) -> dict[str, str]:
         try:
-            rows = self.secret.table("profiles").select("id, employee_id").execute().data or []
+            rows = self._read_all("profiles", "id, employee_id", "id")
         except Exception:
             return {}
         return {
@@ -1033,8 +1089,10 @@ class CloudStore:
     def team_attendance(self, work_date: str) -> list[dict]:
         if work_date == today_manila_iso():
             self._auto_close_today()
-        people = self.secret.table("employees").select("id,name,position").order("name").execute().data or []
-        rows = self.secret.table("attendance").select("*").eq("work_date", work_date).execute().data or []
+        people = self._read_all("employees", "id,name,position", "name", "id")
+        rows = self._all(
+            lambda: self.secret.table("attendance").select("*").eq("work_date", work_date).order("employee_id")
+        )
         for row in rows:
             row.setdefault("breaks", [])
         by_id = {row["employee_id"]: row for row in rows}
@@ -1246,15 +1304,9 @@ class CloudStore:
         work_days: list[int],
     ) -> dict | None:
         email = email.strip().lower()
-        listed = self.secret.auth.admin.list_users()
-        users = listed if isinstance(listed, list) else getattr(listed, "users", []) or []
-        if any((user.email or "").lower() == email for user in users):
+        if any((user.email or "").lower() == email for user in self._auth_users()):
             return None
-        rows = self.secret.table("employees").select("id").execute().data or []
-        numbers = [int(row["id"][2:]) for row in rows if str(row["id"]).startswith("e-") and str(row["id"])[2:].isdigit()]
-        employee_id = f"e-{(max(numbers) if numbers else 0) + 1}"
         employee = {
-            "id": employee_id,
             "name": name.strip(),
             "position": position.strip(),
             "department": department.strip(),
@@ -1262,7 +1314,8 @@ class CloudStore:
             "work_days": sorted(set(work_days)),
             "created_at": now_manila_iso(),
         }
-        self.secret.table("employees").insert(employee).execute()
+        employee_id = str(self._insert_new("employees", "e-", employee)["id"])
+        employee["id"] = employee_id
         self.ensure_job_role(employee["position"], employee["per_day_fee"])
         role = self._role_for_position(employee["position"])
         try:
@@ -1387,6 +1440,7 @@ class CloudStore:
         work_days: list[int] | None,
         position: str | None = None,
         department: str | None = None,
+        audit: list[dict] | None = None,
     ) -> dict | None:
         current = self.get_employee(employee_id)
         if current is None or str(current.get("deleted_at") or "").strip():
@@ -1406,7 +1460,19 @@ class CloudStore:
         if department is not None:
             changes["department"] = department.strip()
         if changes:
-            self.secret.table("employees").update(changes).eq("id", employee_id).execute()
+            try:
+                saved = self._rpc(
+                    "update_employee_with_audit",
+                    {"p_employee_id": employee_id, "p_changes": changes, "p_audit": audit or []},
+                )
+                if saved is False:
+                    return None
+            except Exception as exc:
+                if not _rpc_missing(exc):
+                    raise
+                logger.warning("update_employee_with_audit is missing. Run %s.", MIGRATION_027)
+                self.secret.table("employees").update(changes).eq("id", employee_id).execute()
+                self._record_audit_rows(audit)
             if position is not None:
                 self._sync_login_for_job(employee_id, position.strip())
             self._forget("month:")
@@ -1430,13 +1496,11 @@ class CloudStore:
             "work_date, time_in, time_out",
         ):
             try:
-                attendance = (
-                    self.secret.table("attendance")
+                attendance = self._all(
+                    lambda columns=columns: self.secret.table("attendance")
                     .select(columns)
                     .eq("employee_id", employee_id)
-                    .execute()
-                    .data
-                    or []
+                    .order("work_date")
                 )
                 break
             except Exception:
@@ -1528,10 +1592,10 @@ class CloudStore:
         from .clock import punch_complete
 
         try:
-            rows = self.secret.table("attendance").select("work_date, time_in, time_out").execute().data or []
+            rows = self._read_all("attendance", "work_date, time_in, time_out", "employee_id", "work_date")
             months = {str(row["work_date"])[:7] for row in rows if punch_complete(row)}
         except Exception:
-            rows = self.secret.table("attendance").select("work_date").execute().data or []
+            rows = self._read_all("attendance", "work_date", "employee_id", "work_date")
             months = {str(row["work_date"])[:7] for row in rows}
         return sorted(months, reverse=True)
 
@@ -1557,37 +1621,24 @@ class CloudStore:
 
     def _load_month(self, month: str) -> dict:
         start, end = _month_bounds(month)
-        try:
-            attendance = (
-                self.secret.table("attendance")
-                .select("*")
+
+        def month_rows(columns: str) -> list[dict]:
+            return self._all(
+                lambda: self.secret.table("attendance")
+                .select(columns)
                 .gte("work_date", start)
                 .lt("work_date", end)
-                .execute()
-                .data
-                or []
+                .order("employee_id")
+                .order("work_date")
             )
+
+        try:
+            attendance = month_rows("*")
         except Exception:
             try:
-                attendance = (
-                    self.secret.table("attendance")
-                    .select("employee_id, work_date, time_in, time_out, breaks")
-                    .gte("work_date", start)
-                    .lt("work_date", end)
-                    .execute()
-                    .data
-                    or []
-                )
+                attendance = month_rows("employee_id, work_date, time_in, time_out, breaks")
             except Exception:
-                attendance = (
-                    self.secret.table("attendance")
-                    .select("employee_id, work_date")
-                    .gte("work_date", start)
-                    .lt("work_date", end)
-                    .execute()
-                    .data
-                    or []
-                )
+                attendance = month_rows("employee_id, work_date")
         try:
             payments = (
                 self.secret.table("payments")
@@ -1685,12 +1736,36 @@ class CloudStore:
         )
         return bool(rows and rows[0]["paid"])
 
-    def set_paid(self, employee_id: str, month: str, paid: bool, snapshot: dict | None = None) -> None:
-        payload = {"employee_id": employee_id, "month": month, "paid": paid}
-        if paid and isinstance(snapshot, dict):
-            payload["snapshot"] = snapshot
-        # No retry without the snapshot: a paid month with no snapshot would follow later rate changes.
-        self.secret.table("payments").upsert(payload, on_conflict="employee_id,month").execute()
+    def set_paid(
+        self,
+        employee_id: str,
+        month: str,
+        paid: bool,
+        snapshot: dict | None = None,
+        audit: list[dict] | None = None,
+    ) -> None:
+        keep = snapshot if paid and isinstance(snapshot, dict) else None
+        try:
+            self._rpc(
+                "set_paid_with_audit",
+                {
+                    "p_employee_id": employee_id,
+                    "p_month": month,
+                    "p_paid": paid,
+                    "p_snapshot": keep,
+                    "p_audit": audit or [],
+                },
+            )
+        except Exception as exc:
+            if not _rpc_missing(exc):
+                raise
+            logger.warning("set_paid_with_audit is missing. Run %s.", MIGRATION_027)
+            payload = {"employee_id": employee_id, "month": month, "paid": paid}
+            if keep is not None:
+                payload["snapshot"] = keep
+            # No retry without the snapshot: a paid month with no snapshot would follow later rate changes.
+            self.secret.table("payments").upsert(payload, on_conflict="employee_id,month").execute()
+            self._record_audit_rows(audit)
         self._forget(f"month:{month}")
         if paid:
             person = self.get_employee(employee_id)
@@ -1698,14 +1773,13 @@ class CloudStore:
             self._notify("Salary marked as paid", f"{name}'s salary for {month} was marked as paid.", "payroll")
 
     def paid_without_snapshot(self) -> list[tuple[str, str]]:
-        rows = (
-            self.secret.table("payments")
+        rows = self._all(
+            lambda: self.secret.table("payments")
             .select("employee_id, month")
             .eq("paid", True)
             .is_("snapshot", "null")
-            .execute()
-            .data
-            or []
+            .order("employee_id")
+            .order("month")
         )
         return sorted((str(row["employee_id"]), str(row["month"])) for row in rows)
 
@@ -1721,32 +1795,51 @@ class CloudStore:
         )
         self._forget(f"month:{month}")
 
-    def set_month_total(self, employee_id: str, month: str, total_salary: float) -> dict | None:
+    def set_month_total(
+        self,
+        employee_id: str,
+        month: str,
+        total_salary: float,
+        audit: list[dict] | None = None,
+    ) -> dict | None:
         current = self.get_employee(employee_id)
         if current is None:
             return None
         amount = round(float(total_salary), 2)
-        updated = (
-            self.secret.table("payments")
-            .update({"total_override": amount})
-            .eq("employee_id", employee_id)
-            .eq("month", month)
-            .eq("paid", False)
-            .execute()
-            .data
-            or []
-        )
-        if not updated:
-            if self.is_paid(employee_id, month):
-                return {"employee_id": employee_id, "month": month, "locked": True}
-            try:
-                self.secret.table("payments").insert(
-                    {"employee_id": employee_id, "month": month, "paid": False, "total_override": amount}
-                ).execute()
-            except Exception:
-                if self.is_paid(employee_id, month):
-                    return {"employee_id": employee_id, "month": month, "locked": True}
+        locked = {"employee_id": employee_id, "month": month, "locked": True}
+        try:
+            result = self._rpc(
+                "set_month_total_with_audit",
+                {"p_employee_id": employee_id, "p_month": month, "p_total": amount, "p_audit": audit or []},
+            )
+            if result == "locked":
+                return locked
+        except Exception as exc:
+            if not _rpc_missing(exc):
                 raise
+            logger.warning("set_month_total_with_audit is missing. Run %s.", MIGRATION_027)
+            updated = (
+                self.secret.table("payments")
+                .update({"total_override": amount})
+                .eq("employee_id", employee_id)
+                .eq("month", month)
+                .eq("paid", False)
+                .execute()
+                .data
+                or []
+            )
+            if not updated:
+                if self.is_paid(employee_id, month):
+                    return locked
+                try:
+                    self.secret.table("payments").insert(
+                        {"employee_id": employee_id, "month": month, "paid": False, "total_override": amount}
+                    ).execute()
+                except Exception:
+                    if self.is_paid(employee_id, month):
+                        return locked
+                    raise
+            self._record_audit_rows(audit)
         self._forget(f"month:{month}")
         self._notify(
             "Salary updated",
@@ -1762,7 +1855,7 @@ class CloudStore:
         return set(self._once("holidays", 60, self._load_holidays))
 
     def _load_holidays(self) -> set[date]:
-        rows = self.secret.table("holidays").select("holiday_date").execute().data or []
+        rows = self._read_all("holidays", "holiday_date", "holiday_date")
         return {date.fromisoformat(str(row["holiday_date"])[:10]) for row in rows}
 
     def list_holidays(self) -> list[str]:
@@ -1788,24 +1881,36 @@ class CloudStore:
         hourly: float | None = None,
         holidays: list[str] | None = None,
         company_name: str | None = None,
+        audit: list[dict] | None = None,
     ) -> dict:
         changes: dict = {"holiday_day_rate": 2.0}
         if hourly is not None:
             changes["ot_hourly_rate"] = hourly
         if company_name is not None:
             changes["company_name"] = company_name.strip()
-        self.secret.table("company_settings").update(changes).eq("id", True).execute()
-        if holidays is not None:
-            self.secret.table("holidays").delete().neq("holiday_date", "0001-01-01").execute()
-            if holidays:
-                self.secret.table("holidays").insert([{"holiday_date": day} for day in holidays]).execute()
+        days = sorted(set(holidays)) if holidays is not None else None
+        try:
+            self._rpc(
+                "save_settings_with_audit",
+                {"p_changes": changes, "p_holidays": days, "p_audit": audit or []},
+            )
+        except Exception as exc:
+            if not _rpc_missing(exc):
+                raise
+            logger.warning("save_settings_with_audit is missing. Run %s.", MIGRATION_027)
+            self.secret.table("company_settings").update(changes).eq("id", True).execute()
+            if days is not None:
+                self.secret.table("holidays").delete().neq("holiday_date", "0001-01-01").execute()
+                if days:
+                    self.secret.table("holidays").insert([{"holiday_date": day} for day in days]).execute()
+            self._record_audit_rows(audit)
         self._forget("settings")
         self._forget("holidays")
         self._forget("month:")
         return self.get_settings()
 
     def list_notifications(self) -> list[dict]:
-        rows = self.secret.table("notifications").select("*").order("created_at", desc=True).execute().data or []
+        rows = self._all(lambda: self.secret.table("notifications").select("*").order("created_at", desc=True).order("id"))
         return [self._notification(row) for row in rows]
 
     def mark_notification_read(self, notification_id: str) -> dict | None:
@@ -1820,7 +1925,7 @@ class CloudStore:
         return self._notification(rows[0]) if rows else None
 
     def mark_all_notifications_read(self) -> int:
-        pending = self.secret.table("notifications").select("id").eq("read", False).execute().data or []
+        pending = self._all(lambda: self.secret.table("notifications").select("id").eq("read", False).order("id"))
         if pending:
             self.secret.table("notifications").update({"read": True}).eq("read", False).execute()
         return len(pending)
@@ -1832,11 +1937,14 @@ class CloudStore:
         self.secret.table("hr_overtime_requests").update(expired).eq("status", "pending").lt("work_date", today).execute()
 
     def list_employee_requests(self, employee_id: str | None = None) -> list[dict]:
-        query = self.secret.table("employee_requests").select("*").order("created_at", desc=True)
-        if employee_id is not None:
-            query = query.eq("employee_id", employee_id)
-        rows = query.execute().data or []
-        names = {row["id"]: row["name"] for row in (self.secret.table("employees").select("id, name").execute().data or [])}
+        def build():
+            query = self.secret.table("employee_requests").select("*")
+            if employee_id is not None:
+                query = query.eq("employee_id", employee_id)
+            return query.order("created_at", desc=True).order("id")
+
+        rows = self._all(build)
+        names = {row["id"]: row["name"] for row in self._read_all("employees", "id, name", "id")}
         return [self._employee_request(row, names.get(row["employee_id"], "")) for row in rows]
 
     def add_employee_request(
@@ -1854,10 +1962,7 @@ class CloudStore:
         employee = self.get_employee(employee_id)
         if employee is None:
             return None
-        rows = self.secret.table("employee_requests").select("id").execute().data or []
-        numbers = [int(row["id"][2:]) for row in rows if str(row["id"]).startswith("r-") and str(row["id"])[2:].isdigit()]
         item = {
-            "id": f"r-{(max(numbers) if numbers else 0) + 1}",
             "employee_id": employee_id,
             "type": request_type,
             "start_date": start_date,
@@ -1870,7 +1975,7 @@ class CloudStore:
             "schedule": list(schedule or []),
             "created_at": now_manila_iso(),
         }
-        self.secret.table("employee_requests").insert(item).execute()
+        item["id"] = str(self._insert_new("employee_requests", "r-", item)["id"])
         self._notify(
             "Request filed",
             f"{employee['name']} requested {request_type} from {start_date} to {end_date}.",
@@ -1923,11 +2028,14 @@ class CloudStore:
         return True
 
     def list_hr_overtime(self, employee_id: str | None = None) -> list[dict]:
-        query = self.secret.table("hr_overtime_requests").select("*").order("created_at", desc=True)
-        if employee_id is not None:
-            query = query.eq("employee_id", employee_id)
-        rows = query.execute().data or []
-        names = {row["id"]: row["name"] for row in (self.secret.table("employees").select("id, name").execute().data or [])}
+        def build():
+            query = self.secret.table("hr_overtime_requests").select("*")
+            if employee_id is not None:
+                query = query.eq("employee_id", employee_id)
+            return query.order("created_at", desc=True).order("id")
+
+        rows = self._all(build)
+        names = {row["id"]: row["name"] for row in self._read_all("employees", "id, name", "id")}
         return [self._hr_overtime(row, names.get(row["employee_id"], "")) for row in rows]
 
     def add_hr_overtime(self, *, employee_ids: list[str], work_date: str, day_length: str, reason: str) -> dict:
@@ -1945,15 +2053,11 @@ class CloudStore:
         existing = {row["employee_id"] for row in existing_rows}
         skipped = [item for item in employee_ids if item in existing]
         fresh = [item for item in employee_ids if item not in existing]
-        id_rows = self.secret.table("hr_overtime_requests").select("id").execute().data or []
-        numbers = [int(row["id"][3:]) for row in id_rows if str(row["id"]).startswith("ot-") and str(row["id"])[3:].isdigit()]
-        next_number = (max(numbers) if numbers else 0) + 1
         created = []
         now = now_manila_iso()
         for employee_id in fresh:
             employee = self.get_employee(employee_id)
             item = {
-                "id": f"ot-{next_number}",
                 "employee_id": employee_id,
                 "work_date": work_date,
                 "day_length": day_length,
@@ -1962,8 +2066,7 @@ class CloudStore:
                 "decision_note": "",
                 "created_at": now,
             }
-            next_number += 1
-            self.secret.table("hr_overtime_requests").insert(item).execute()
+            item["id"] = str(self._insert_new("hr_overtime_requests", "ot-", item)["id"])
             created.append(self._hr_overtime(item, employee["name"] if employee else ""))
         if created:
             names = ", ".join(row["name"] or "Employee" for row in created)
@@ -2053,13 +2156,11 @@ class CloudStore:
     def _freeze_punch_rates(self, employee_id: str, fee: float) -> None:
         amount = round(float(fee), 2)
         try:
-            rows = (
-                self.secret.table("attendance")
+            rows = self._all(
+                lambda: self.secret.table("attendance")
                 .select("work_date, per_day_fee, time_in")
                 .eq("employee_id", employee_id)
-                .execute()
-                .data
-                or []
+                .order("work_date")
             )
         except Exception:
             return
@@ -2083,24 +2184,21 @@ class CloudStore:
             return
         self._notify("Employee updated", f"{name}'s {', and '.join(parts)}.", "employee")
 
+    def _record_audit_rows(self, rows: list[dict] | None) -> None:
+        for row in rows or []:
+            self.record_audit(row)
+
     def record_audit(self, row: dict) -> dict | None:
         try:
-            existing = self.secret.table("audit_log").select("id").execute().data or []
-            numbers = [
-                int(str(item["id"])[2:])
-                for item in existing
-                if str(item.get("id") or "").startswith("a-") and str(item["id"])[2:].isdigit()
-            ]
-            saved = dict(row)
-            saved["id"] = f"a-{(max(numbers) if numbers else 0) + 1}"
-            self.secret.table("audit_log").insert(saved).execute()
+            saved = self._insert_new("audit_log", "a-", dict(row))
         except Exception:
+            logger.exception("Audit record was not saved: %s %s", row.get("action"), row.get("target_id"))
             return None
-        return saved
+        return {**row, "id": str(saved["id"])}
 
     def list_audit(self) -> list[dict]:
         try:
-            rows = self.secret.table("audit_log").select("*").order("created_at", desc=True).execute().data or []
+            rows = self._all(lambda: self.secret.table("audit_log").select("*").order("created_at", desc=True).order("id"))
         except Exception as exc:
             text = str(exc).lower()
             if "audit_log" in text or "does not exist" in text:
@@ -2129,18 +2227,21 @@ class CloudStore:
         }
 
     def _notify(self, title: str, message: str, kind: str) -> None:
-        rows = self.secret.table("notifications").select("id").execute().data or []
-        numbers = [int(row["id"][2:]) for row in rows if str(row["id"]).startswith("n-") and str(row["id"])[2:].isdigit()]
-        self.secret.table("notifications").insert(
-            {
-                "id": f"n-{(max(numbers) if numbers else 0) + 1}",
-                "title": title,
-                "message": message,
-                "kind": kind,
-                "created_at": now_manila_iso(),
-                "read": False,
-            }
-        ).execute()
+        """A notification follows an action that is already saved, so a failure here is logged, not raised."""
+        try:
+            self._insert_new(
+                "notifications",
+                "n-",
+                {
+                    "title": title,
+                    "message": message,
+                    "kind": kind,
+                    "created_at": now_manila_iso(),
+                    "read": False,
+                },
+            )
+        except Exception:
+            logger.exception("Notification was not saved: %s", title)
 
     def _notification(self, row: dict) -> dict:
         return {

@@ -1,3 +1,4 @@
+import logging
 from datetime import date, timedelta
 from collections.abc import Callable
 
@@ -35,6 +36,7 @@ REQUEST_TYPES = {"leave", "overtime", "half-day"}
 REQUEST_STATUSES = {"approved", "rejected"}
 
 router = APIRouter(tags=["employees"])
+logger = logging.getLogger(__name__)
 
 
 def _people_for_audit() -> list[dict] | None:
@@ -386,17 +388,29 @@ def update_employee(
         and store.active_human_resources_count() <= 1
     ):
         raise HTTPException(409, store.LAST_HUMAN_RESOURCES_MESSAGE)
+    expected = dict(current)
+    if body.per_day_fee is not None:
+        expected["per_day_fee"] = body.per_day_fee
+    if body.work_days is not None:
+        expected["work_days"] = sorted(set(body.work_days))
+    if body.position is not None:
+        expected["position"] = body.position.strip()
+    if body.department is not None:
+        expected["department"] = body.department.strip()
     updated = store.update_employee(
         employee_id,
         per_day_fee=body.per_day_fee,
         work_days=body.work_days,
         position=body.position,
         department=body.department,
+        audit=audit.employee_update_rows(user, current, expected),
     )
     if updated is None:
         raise HTTPException(404, "Employee not found")
-    audit.employee_updated(user, current, updated)
-    _email_job_changes(current, updated)
+    try:
+        _email_job_changes(current, updated)
+    except Exception:
+        logger.exception("Job change email was not sent for %s", employee_id)
     return updated
 
 
@@ -639,9 +653,19 @@ def update_settings(body: SettingsUpdate, user: dict = Depends(auth.require_admi
             except ValueError:
                 raise HTTPException(422, "Holiday dates must look like YYYY-MM-DD")
     before = store.get_settings()
-    saved = store.save_rates(hourly=body.ot_hourly_rate, holidays=body.holidays, company_name=body.company_name)
-    audit.settings_changed(user, before, saved)
-    return saved
+    expected = dict(before)
+    if body.ot_hourly_rate is not None:
+        expected["ot_hourly_rate"] = body.ot_hourly_rate
+    if body.holidays is not None:
+        expected["holidays"] = sorted({date.fromisoformat(day).isoformat() for day in body.holidays})
+    if body.company_name is not None:
+        expected["company_name"] = body.company_name.strip()
+    return store.save_rates(
+        hourly=body.ot_hourly_rate,
+        holidays=body.holidays,
+        company_name=body.company_name,
+        audit=audit.settings_rows(user, before, expected),
+    )
 
 
 @router.get("/notifications", response_model=list[NotificationOut])

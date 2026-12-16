@@ -326,3 +326,43 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 
 - PM: if the company has only one HR user, that person's pay can no longer be changed by anyone. Decide who approves HR salary changes.
 - PM: should HR be blocked from marking their own month as paid too?
+
+## T-034 — Fix Saving Errors After About 1,000 Records
+
+- Priority: High (QA N12, N1, T-023b). Type: Bug. Role: Employee / HR.
+- Ticket branch: `bug/T-034---Fix-Saving-Errors-After-About-1,000-Records`. Base: `development` at `fbf908b` (after T-033, PR #41).
+- Evidence: New IDs were "highest ID + 1", read from a table query. Supabase returns at most 1,000 rows per request, so past 1,000 rows the real highest ID was missed and the new ID already existed. Two saves at the same moment could also pick the same ID. This hit notifications, requests, overtime, the audit log, job roles and employees. A failed notification after Mark Paid turned a saved payment into a server error, and audit records failed silently.
+
+### Implementation
+
+- Cause: every insert read the whole table to find the next ID, and whole-table reads stop at 1,000 rows (Auth `list_users` stops at 50 users per page).
+- Migration `027_database_ids_and_audited_saves.sql` gives `employees`, `job_roles`, `notifications`, `employee_requests`, `hr_overtime_requests` and `audit_log` an `id` default from a sequence (for example `'n-' || nextval('public.notifications_id_seq')`). Each sequence starts after the highest number already used. The API now inserts without an ID and reads back the one the database chose (`CloudStore._insert_new`). Two saves at once always get different IDs.
+- Before 027 runs, an insert with no ID default falls back to the highest ID across every row (paged) and logs a warning naming the migration, so nothing breaks in between.
+- A pay change and its audit record save in one database transaction, through new functions: `update_employee_with_audit` (daily fee, work week, position, department), `set_month_total_with_audit`, `set_paid_with_audit` (Mark Paid) and `save_settings_with_audit` (overtime rate, company name, holidays). If either part fails, neither is saved. The routers build the audit rows before saving (`audit.employee_update_rows`, `payroll_status_row`, `payroll_total_row`, `settings_rows`) and pass them to the store. In local JSON mode the rows are written in the same save. If a function is missing (027 not run), the old two-step save runs and the audit write is logged on failure.
+- Follow-up steps no longer turn a saved action into an error: a failed notification is logged (`Notification was not saved`), a failed standalone audit record is logged (`Audit record was not saved`), and the paid email and job change email are wrapped and logged.
+- Every Supabase read that can return a whole table now pages through all rows (`CloudStore._all`, `_read_all`), ordered by a unique key so pages do not overlap: notifications, audit log, requests, overtime, approved overtime, the month list (all attendance), month payroll attendance, an employee's full attendance history, team attendance, employees, profiles, job roles, holidays, unpaid snapshots. Auth users are paged too (`_auth_users`), so email checks and account lookups work past 50 users. Reads limited to one employee's year, one day, or one month of one employee are left as they are (well under 1,000).
+- Tests: three notification checks (`test_updating_job_emails_the_employee`, `test_updating_daily_rate_notifies_hr`, `test_hr_can_override_month_total`) assumed their notification was the newest. Tests that freeze the clock later in the day leave notifications with a later time, so these failed when the suite ran in the morning. They now look for the matching notification.
+
+### Files changed
+
+- `database/migrations/027_database_ids_and_audited_saves.sql` adds the sequences, ID defaults and the four `*_with_audit` functions (service role only).
+- `database/README.md` and `database/SCHEMA.md` document 027.
+- `backend/app/cloud_store.py` adds `_all`, `_read_all`, `_auth_users`, `_insert_new`, `_next_id`, `_rpc`; inserts without IDs; pages whole-table reads; saves pay changes through the functions; logs failed notifications and audit records.
+- `backend/app/store.py` adds `audit_row` and `_append_audit`; `update_employee`, `set_paid`, `set_month_total` and `save_rates` take `audit` rows and save them in the same write.
+- `backend/app/services/audit.py` adds row builders for employee edits, payroll status, payroll total and settings.
+- `backend/app/routers/employees.py` and `backend/app/routers/payroll.py` pass audit rows into the save and log failed emails after a save.
+- `backend/tests/test_cloud_store.py` (new) runs `CloudStore` against a fake Supabase that returns at most 1,000 rows per request, creates IDs like 027, rejects duplicate IDs, and runs the functions all-or-nothing.
+- `backend/tests/test_api.py` adds `test_mark_paid_succeeds_when_the_paid_email_step_fails` and `test_salary_change_keeps_its_audit_record_past_1000_audit_rows`, and fixes the three time-of-day notification checks.
+
+### Verification
+
+- pytest: 91 passed. `test_cloud_store.py` covers: new notifications, requests, overtime and audit records save with 1,050 rows already in each table; lists return all 1,050 rows and a month found only after row 1,000; 20 notifications saved at the same moment get 20 different IDs; before 027 the fallback still finds the highest ID; a failed notification is logged and Mark Paid still saves its payment and audit record; a salary change saves its audit record past 1,000 audit rows; when the audit insert fails, the salary change is not saved either; a total on a paid month saves nothing; before 027 pay changes still save with their audit record; a login email is found past the first page of 1,200 users.
+- The same `test_cloud_store.py` run against `development` at `fbf908b`: 10 of 10 failed (duplicate IDs, lists stopping at 1,000, users stopping at 50).
+- Migration 027 was run on a throwaway local Postgres (PGlite 0.6.3, Postgres in WebAssembly) after migrations 001–026, with stand-ins for Supabase's `anon`, `authenticated`, `service_role` roles and `auth` schema. With 1,050 rows already in each table, 45 of 45 checks passed: 027 runs, and runs again safely; new IDs continue after the highest number (`n-1051`, `r-1051`, `ot-1051`, `a-1051`, next `e-` and `jr-`); 200 rows in one insert get 200 different IDs; each `*_with_audit` function saves the change and its audit row; a failing audit row rolls back the salary change; an inactive employee and a paid month save nothing; Mark Paid keeps the snapshot and total override; holidays are replaced without duplicates; only `service_role` can run the functions and use the sequences; audit rows still cannot be changed. It has not been run on Supabase.
+- No UI changes, so no browser check. The local API (connected to the team Supabase, without 027) started and answered `/health`.
+
+### Pending
+
+- Run `027_database_ids_and_audited_saves.sql` in the Supabase SQL Editor when this is deployed, then check `select column_default from information_schema.columns where table_name = 'notifications' and column_name = 'id';` shows the sequence. Until it runs, the API uses the fallback paths and logs a warning.
+- Deploy the API and run 027 together. If the old API keeps inserting its own IDs after 027 runs, a later database-made ID can collide once.
+- QA: test with more than 1,000 rows of test data in notifications, requests, overtime and audit log on a test project, not production.

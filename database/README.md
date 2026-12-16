@@ -29,6 +29,7 @@ Run these files in the Supabase SQL Editor, in order:
 23. `migrations/024_payroll_snapshot.sql` — save the final amount and rates when a payroll is marked paid
 24. `migrations/025_attendance_needs_review.sql` — flag days closed by the automatic time-out for HR review
 25. `migrations/026_lockdown_roles_and_links.sql` — lock `profiles.role` and `profiles.employee_id`, enforce unique employee login link, force new sign-ups to `employee`, and demote stale admins
+26. `migrations/027_database_ids_and_audited_saves.sql` — the database creates IDs (`e-`, `jr-`, `n-`, `r-`, `ot-`, `a-`) from sequences, and pay changes save with their audit record in one transaction. Run it when the T-034 API is deployed
 
 See `SCHEMA.md` for the table audit. The browser does not talk to Supabase; only the API service role does.
 

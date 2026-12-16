@@ -1,3 +1,4 @@
+import logging
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -8,6 +9,7 @@ from ..services import audit, mail
 from ..services import payroll as payroll_service
 
 router = APIRouter(tags=["payroll"])
+logger = logging.getLogger(__name__)
 
 _MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
@@ -93,6 +95,7 @@ def set_paid(
     was_paid = store.is_paid(employee_id, month)
     if not body.paid and was_paid:
         raise HTTPException(409, "Paid payroll cannot be marked unpaid.")
+    rows = [audit.payroll_status_row(user, employee, month, body.paid)] if was_paid != body.paid else []
     fresh = None
     if body.paid and not was_paid:
         listed = next(
@@ -105,29 +108,37 @@ def set_paid(
             month,
             True,
             payroll_service.paid_snapshot(fresh, listed.get("work_days") or []),
+            audit=rows,
         )
     else:
-        store.set_paid(employee_id, month, body.paid)
-    if was_paid != body.paid:
-        audit.payroll_status(user, employee, month, body.paid)
+        store.set_paid(employee_id, month, body.paid, audit=rows)
     if body.paid:
-        listed = next(
-            (row for row in store.list_employees(include_deleted=True) if row["id"] == employee_id),
-            employee,
-        )
-        email = str(listed.get("email") or "").strip()
-        if email:
-            row = fresh or payroll_service.compute_month(listed, month, store.month_context(month))
-            mail.send_paid(
-                name=str(listed.get("name") or ""),
-                email=email,
-                month=month,
-                total_salary=float(row["total_salary"]),
-                days_worked=int(row["days_worked"]),
-                worked_hours=float(row["worked_hours"]),
-                company_name=str(store.get_settings().get("company_name") or "FSudoLab"),
-            )
+        try:
+            _send_paid_email(employee, month, fresh)
+        except Exception:
+            logger.exception("Paid email was not sent for %s %s", employee_id, month)
     return {"employee_id": employee_id, "month": month, "paid": body.paid}
+
+
+def _send_paid_email(employee: dict, month: str, fresh: dict | None) -> None:
+    """Runs after the payment is saved. A failure here must not turn a saved payment into an error."""
+    listed = next(
+        (row for row in store.list_employees(include_deleted=True) if row["id"] == employee["id"]),
+        employee,
+    )
+    email = str(listed.get("email") or "").strip()
+    if not email:
+        return
+    row = fresh or payroll_service.compute_month(listed, month, store.month_context(month))
+    mail.send_paid(
+        name=str(listed.get("name") or ""),
+        email=email,
+        month=month,
+        total_salary=float(row["total_salary"]),
+        days_worked=int(row["days_worked"]),
+        worked_hours=float(row["worked_hours"]),
+        company_name=str(store.get_settings().get("company_name") or "FSudoLab"),
+    )
 
 
 @router.patch("/payroll/{employee_id}/{month}/total")
@@ -150,13 +161,15 @@ def set_month_total(
             {"month": month, "total_salary": round(float(body.total_salary), 2)},
         )
         raise HTTPException(403, store.OWN_SALARY_LOCKED)
-    saved = store.set_month_total(employee_id, month, body.total_salary)
+    amount = round(float(body.total_salary), 2)
+    rows = []
+    if employee is not None and (previous is None or round(previous, 2) != amount):
+        rows = [audit.payroll_total_row(user, employee, month, previous, amount)]
+    saved = store.set_month_total(employee_id, month, body.total_salary, audit=rows)
     if saved is None:
         raise HTTPException(404, "Employee not found")
     if saved.get("locked"):
         raise HTTPException(409, "This payroll is already paid. The amount cannot be changed.")
-    if employee is not None and (previous is None or round(previous, 2) != round(float(saved["total_salary"]), 2)):
-        audit.payroll_total(user, employee, month, previous, float(saved["total_salary"]))
     return saved
 
 

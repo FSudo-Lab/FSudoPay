@@ -40,6 +40,11 @@ The Next.js app does not query Supabase. The FastAPI service role client is the 
 
 - Add `employees.deleted_at`, `inactive_reason`, and `inactive_notes`. Set as inactive no longer deletes the row, attendance, payments, or the Auth user.
 
+## 027 changes
+
+- `employees`, `job_roles`, `notifications`, `employee_requests`, `hr_overtime_requests` and `audit_log` get an `id` default from a sequence (`<table>_id_seq`), for example `'n-' || nextval('public.notifications_id_seq')`. Each sequence starts after the highest number already used. The API no longer reads a table to find the next ID.
+- Functions `update_employee_with_audit`, `set_month_total_with_audit`, `set_paid_with_audit` and `save_settings_with_audit` save a pay change and its `audit_log` rows in one transaction (`insert_audit_rows` writes the rows). Only `service_role` can run them.
+
 ## Types
 
 `frontend/lib/database.types.ts` is a snapshot of these tables. The UI still uses `frontend/lib/api.ts`. To refresh from a linked project:

@@ -39,6 +39,7 @@ from .clock import (
 )
 
 _lock = threading.Lock()
+logger = logging.getLogger(__name__)
 
 
 class TimeTrackingNotReady(Exception):
@@ -1265,7 +1266,9 @@ def update_employee(
     work_days: list[int] | None,
     position: str | None = None,
     department: str | None = None,
+    audit: list[dict] | None = None,
 ) -> dict | None:
+    """Save employment changes. `audit` rows are saved in the same write, so neither saves without the other."""
     if (cloud := _cloud()) is not None:
         return cloud.update_employee(
             employee_id,
@@ -1273,6 +1276,7 @@ def update_employee(
             work_days=work_days,
             position=position,
             department=department,
+            audit=audit,
         )
     with _lock:
         emp = _state["employees"].get(employee_id)
@@ -1293,6 +1297,7 @@ def update_employee(
             _sync_login_for_job(employee_id, emp["position"])
         if department is not None:
             emp["department"] = department.strip()
+        _append_audit(audit)
         _notify_employment_edit(emp["name"], previous_title, emp["position"], previous_fee, float(emp["per_day_fee"]))
         _save()
         return _public_employee(emp)
@@ -1798,14 +1803,21 @@ def unpaid_payroll_months(employee_id: str) -> list[str]:
     return unpaid
 
 
-def set_paid(employee_id: str, month: str, paid: bool, snapshot: dict | None = None) -> None:
+def set_paid(
+    employee_id: str,
+    month: str,
+    paid: bool,
+    snapshot: dict | None = None,
+    audit: list[dict] | None = None,
+) -> None:
     if (cloud := _cloud()) is not None:
-        cloud.set_paid(employee_id, month, paid, snapshot)
+        cloud.set_paid(employee_id, month, paid, snapshot, audit=audit)
         return
     with _lock:
         _state["payments"][(employee_id, month)] = paid
         if paid and isinstance(snapshot, dict):
             _state.setdefault("payroll_snapshots", {})[(employee_id, month)] = snapshot
+        _append_audit(audit)
         emp = _state["employees"].get(employee_id)
         name = emp["name"] if emp else employee_id
         if paid:
@@ -1844,10 +1856,15 @@ def save_paid_snapshot(employee_id: str, month: str, snapshot: dict) -> None:
         _save()
 
 
-def set_month_total(employee_id: str, month: str, total_salary: float) -> dict | None:
-    """Save HR's edited total for one employee month, and notify."""
+def set_month_total(
+    employee_id: str,
+    month: str,
+    total_salary: float,
+    audit: list[dict] | None = None,
+) -> dict | None:
+    """Save HR's edited total for one employee month with its audit rows, and notify."""
     if (cloud := _cloud()) is not None:
-        return cloud.set_month_total(employee_id, month, total_salary)
+        return cloud.set_month_total(employee_id, month, total_salary, audit=audit)
     with _lock:
         emp = _state["employees"].get(employee_id)
         if emp is None:
@@ -1856,6 +1873,7 @@ def set_month_total(employee_id: str, month: str, total_salary: float) -> dict |
             return {"employee_id": employee_id, "month": month, "locked": True}
         amount = round(float(total_salary), 2)
         _state.setdefault("salary_overrides", {})[(employee_id, month)] = amount
+        _append_audit(audit)
         _push_notification(
             "Salary updated",
             f"{emp['name']}'s total salary for {month} was changed to ₱{amount:,.2f}.",
@@ -1896,9 +1914,10 @@ def save_rates(
     hourly: float | None = None,
     holidays: list[str] | None = None,
     company_name: str | None = None,
+    audit: list[dict] | None = None,
 ) -> dict:
     if (cloud := _cloud()) is not None:
-        return cloud.save_rates(hourly=hourly, holidays=holidays, company_name=company_name)
+        return cloud.save_rates(hourly=hourly, holidays=holidays, company_name=company_name, audit=audit)
     with _lock:
         if hourly is not None:
             _state["settings"]["ot_hourly_rate"] = hourly
@@ -1907,6 +1926,7 @@ def save_rates(
             _state["settings"]["holidays"] = {date.fromisoformat(day) for day in holidays}
         if company_name is not None:
             _state["settings"]["company_name"] = company_name.strip()
+        _append_audit(audit)
         _save()
         return _settings_view()
 
@@ -2296,8 +2316,42 @@ def _notify_employment_edit(name: str, old_title: str, new_title: str, old_fee: 
 
 
 def record_audit(actor: dict, **fields) -> dict | None:
-    """Append one record. There is no update or delete."""
-    row = {
+    """Append one record on its own. There is no update or delete."""
+    row = audit_row(actor, **fields)
+    if (cloud := _cloud()) is not None:
+        try:
+            saved = cloud.record_audit(row)
+        except Exception:
+            logger.exception("Audit record was not saved: %s", row["action"])
+            return None
+        return saved
+    with _lock:
+        saved = _append_audit([row])[0]
+        _save()
+        return deepcopy(saved)
+
+
+def _append_audit(rows: list[dict] | None) -> list[dict]:
+    """Add audit rows to the local log. The caller holds the lock and saves."""
+    log = _state.setdefault("audit_log", [])
+    numbers = [
+        int(item["id"][2:])
+        for item in log
+        if str(item.get("id") or "").startswith("a-") and str(item["id"])[2:].isdigit()
+    ]
+    next_number = (max(numbers) if numbers else 0) + 1
+    added = []
+    for row in rows or []:
+        saved = {**row, "id": f"a-{next_number}"}
+        next_number += 1
+        log.append(saved)
+        added.append(saved)
+    return added
+
+
+def audit_row(actor: dict, **fields) -> dict:
+    """One audit record, ready to save. The id is added when it is saved."""
+    return {
         "created_at": now_manila_iso(),
         "actor_id": str(actor.get("id") or ""),
         "actor_name": str(actor.get("name") or "").strip() or "Unknown",
@@ -2312,23 +2366,6 @@ def record_audit(actor: dict, **fields) -> dict | None:
         "before": _scrub(fields.get("before")),
         "after": _scrub(fields.get("after")),
     }
-    if (cloud := _cloud()) is not None:
-        try:
-            saved = cloud.record_audit(row)
-        except Exception:
-            return None
-        return saved
-    with _lock:
-        rows = _state.setdefault("audit_log", [])
-        numbers = [
-            int(item["id"][2:])
-            for item in rows
-            if str(item.get("id") or "").startswith("a-") and str(item["id"])[2:].isdigit()
-        ]
-        row["id"] = f"a-{(max(numbers) if numbers else 0) + 1}"
-        rows.append(row)
-        _save()
-        return deepcopy(row)
 
 
 def list_audit(*, person: str = "", actor_role: str = "", action: str = "", on_date: str = "") -> list[dict]:

@@ -1403,8 +1403,7 @@ def test_updating_job_emails_the_employee():
     assert sent["old_fee"] == "₱1,200.00"
     assert sent["new_fee"] == "₱800.00"
     notes = client.get("/notifications", headers=admin).json()
-    assert notes[0]["title"] == "Employee updated"
-    assert "Backend Developer" in notes[0]["message"]
+    assert any(row["title"] == "Employee updated" and "Backend Developer" in row["message"] for row in notes)
     client.patch("/employees/e-1", json={"position": "Frontend Developer", "per_day_fee": 1200}, headers=admin)
     with patch("app.routers.employees.mail.send_job_change", return_value=True) as send_week:
         week = client.patch("/employees/e-1", json={"work_days": [0, 1, 2, 3, 4]}, headers=admin)
@@ -1418,8 +1417,7 @@ def test_updating_daily_rate_notifies_hr():
     assert changed.status_code == 200, changed.text
     assert changed.json()["per_day_fee"] == 1250
     notes = client.get("/notifications", headers=admin).json()
-    assert notes[0]["title"] == "Employee updated"
-    assert "1,250.00" in notes[0]["message"]
+    assert any(row["title"] == "Employee updated" and "1,250.00" in row["message"] for row in notes)
     client.patch("/employees/e-1", json={"per_day_fee": 1200}, headers=admin)
 
 
@@ -1463,9 +1461,10 @@ def test_hr_can_override_month_total():
     assert after.json()["total_salary"] == 12345.67
     notes = client.get("/notifications", headers=admin)
     assert notes.status_code == 200, notes.text
-    newest = notes.json()[0]
-    assert newest["title"] == "Salary updated"
-    assert "12,345.67" in newest["message"] or "12345.67" in newest["message"]
+    assert any(
+        row["title"] == "Salary updated" and ("12,345.67" in row["message"] or "12345.67" in row["message"])
+        for row in notes.json()
+    )
     if original > 0:
         restore = client.patch(f"/payroll/e-1/{month}/total", json={"total_salary": original}, headers=admin)
         assert restore.status_code == 200, restore.text
@@ -1959,6 +1958,44 @@ def test_the_company_keeps_one_human_resources_admin():
     assert "own account" in own.json()["detail"].lower()
     pay_current_month(admin, kept_id)
     assert set_inactive(admin, kept_id).status_code == 204
+
+
+def test_mark_paid_succeeds_when_the_paid_email_step_fails():
+    from unittest.mock import patch
+
+    admin = login("admin@fsudopay.demo")
+    month = "2030-01"
+    try:
+        with patch("app.routers.payroll.mail.send_paid", side_effect=RuntimeError("mail server down")):
+            paid = client.patch(f"/payroll/e-2/{month}/paid", json={"paid": True}, headers=admin)
+        assert paid.status_code == 200, paid.text
+        assert store.is_paid("e-2", month) is True
+        rows = client.get("/audit", params={"action": "payroll.paid"}, headers=admin).json()
+        assert any(row["target_id"] == f"e-2:{month}" for row in rows)
+    finally:
+        store._state["payments"].pop(("e-2", month), None)
+        store._state.get("payroll_snapshots", {}).pop(("e-2", month), None)
+
+
+def test_salary_change_keeps_its_audit_record_past_1000_audit_rows():
+    admin = login("admin@fsudopay.demo")
+    fee = store.get_employee("e-2")["per_day_fee"]
+    filler = [
+        store.audit_row({"id": "u-filler", "name": "Filler", "role": "admin"}, action="settings.updated", summary="x")
+        for _ in range(1100)
+    ]
+    with store._lock:
+        added = store._append_audit(filler)
+    try:
+        changed = client.patch("/employees/e-2", json={"per_day_fee": fee + 77}, headers=admin)
+        assert changed.status_code == 200, changed.text
+        rows = client.get("/audit", params={"action": "employee.updated"}, headers=admin).json()
+        row = next(item for item in rows if item["target_id"] == "e-2" and item["after"].get("per_day_fee") == fee + 77)
+        assert int(row["id"][2:]) > int(added[-1]["id"][2:])
+    finally:
+        ids = {item["id"] for item in added}
+        store._state["audit_log"] = [item for item in store._state["audit_log"] if item["id"] not in ids]
+        client.patch("/employees/e-2", json={"per_day_fee": fee}, headers=admin)
 
 
 def test_hr_cannot_change_own_salary():

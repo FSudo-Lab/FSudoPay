@@ -1961,6 +1961,58 @@ def test_the_company_keeps_one_human_resources_admin():
     assert set_inactive(admin, kept_id).status_code == 204
 
 
+def test_hr_cannot_change_own_salary():
+    admin = login("admin@fsudopay.demo")
+    ids = {}
+    for key, name in (("self", "Self Pay HR"), ("other", "Other Pay HR")):
+        made = client.post(
+            "/employees",
+            json={
+                "name": name,
+                "position": "Human Resources",
+                "per_day_fee": 800,
+                "email": f"{key}.pay.hr@gmail.com",
+                "password": "SecretPass1",
+                "work_days": [0, 1, 2, 3, 4],
+            },
+            headers=admin,
+        )
+        assert made.status_code == 201, made.text
+        ids[key] = made.json()["id"]
+    hannah = login_onboarded("self.pay.hr@gmail.com", "SecretPass1")
+    other_hr = login_onboarded("other.pay.hr@gmail.com", "SecretPass1")
+    own_id = ids["self"]
+    month = payroll.default_month()
+
+    fee = client.patch(f"/employees/{own_id}", json={"per_day_fee": 1500}, headers=hannah)
+    assert fee.status_code == 403, fee.text
+    assert fee.json()["detail"] == store.OWN_SALARY_LOCKED
+    week = client.patch(f"/employees/{own_id}", json={"work_days": [0, 1, 2, 3]}, headers=hannah)
+    assert week.status_code == 403, week.text
+    total = client.patch(f"/payroll/{own_id}/{month}/total", json={"total_salary": 99999}, headers=hannah)
+    assert total.status_code == 403, total.text
+    assert total.json()["detail"] == store.OWN_SALARY_LOCKED
+
+    kept = store.get_employee(own_id)
+    assert kept["per_day_fee"] == 800
+    assert kept["work_days"] == [0, 1, 2, 3, 4]
+    assert client.get(f"/payroll/{own_id}?month={month}", headers=admin).json()["total_salary"] != 99999
+
+    blocked = _audit_for("Self Pay HR", "salary.self_change_blocked")
+    assert blocked["actor_name"] == "Self Pay HR"
+    assert blocked["subject_employee_id"] == own_id
+    assert blocked["after"]["total_salary"] == 99999
+
+    same_fee = client.patch(f"/employees/{own_id}", json={"per_day_fee": 800}, headers=hannah)
+    assert same_fee.status_code == 200, same_fee.text
+
+    raised = client.patch(f"/employees/{own_id}", json={"per_day_fee": 1500}, headers=other_hr)
+    assert raised.status_code == 200, raised.text
+    assert raised.json()["per_day_fee"] == 1500
+    override = client.patch(f"/payroll/{own_id}/{month}/total", json={"total_salary": 1234}, headers=other_hr)
+    assert override.status_code == 200, override.text
+
+
 def test_paid_payroll_keeps_its_snapshot():
     admin = login("admin@fsudopay.demo")
     month = "2026-11"

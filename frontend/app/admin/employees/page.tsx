@@ -8,7 +8,7 @@ import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, PhoneRecord, PhoneRecords, SuccessCheck } from "@/components/ui";
 import { api, ApiError, notifyNotificationsChanged, type Employee, type JobRole, type PayrollDetail, type PayrollSummary } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
-import { useAuth, useRequireRole } from "@/lib/auth";
+import { OWN_SALARY_LOCKED, useAuth, useRequireRole } from "@/lib/auth";
 import { formatClock, formatMonth, formatPeso, formatWorkWeek, MANILA_TIME_ZONE, manilaIsoDate, WEEKDAY_LETTER, WEEKDAY_SHORT } from "@/lib/format";
 
 const controlClass =
@@ -1765,7 +1765,7 @@ function ProfilePanel({
               icon={<Briefcase className="size-4" />}
               title="Employment information"
               action={
-                editing || removed ? null : (
+                editing || removed || ownAccount ? null : (
                   <Button type="button" className="px-4 py-2" onClick={() => setEditing(true)}>
                     <Pencil className="size-4" />
                     Edit
@@ -1823,6 +1823,9 @@ function ProfilePanel({
                   <FactRow label="Position" value={shown(employee.position)} />
                   <FactRow label="Daily fee" value={`${formatPeso(employee.per_day_fee)} per day`} />
                   <FactRow label="Joined" value={formatJoined(employee.created_at)} />
+                  {ownAccount && (
+                    <p className="mt-2 text-xs text-muted">{OWN_SALARY_LOCKED}</p>
+                  )}
                 </>
               )}
             </InfoCard>
@@ -1857,9 +1860,10 @@ function ProfilePanel({
               type="button"
               aria-pressed={on}
                       aria-label={WEEKDAY_SHORT[day]}
+                      disabled={ownAccount}
                       onClick={() => toggleWorkDay(day)}
-              className={`size-9 rounded-full text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 ${
-                on ? "bg-navy text-white" : "bg-line/60 text-muted hover:text-violet"
+              className={`size-9 rounded-full text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 disabled:cursor-not-allowed ${
+                on ? "bg-navy text-white" : `bg-line/60 text-muted ${ownAccount ? "" : "hover:text-violet"}`
               }`}
             >
               {letter}
@@ -1868,7 +1872,8 @@ function ProfilePanel({
         })}
       </div>
               <p className="mt-2 text-xs text-muted">This is the work week used for salary. Other days are paid as overtime.</p>
-              {workWeekChanged && (
+              {ownAccount && <p className="mt-1 text-xs text-muted">{OWN_SALARY_LOCKED}</p>}
+              {workWeekChanged && !ownAccount && (
                 <Button className="mt-3" disabled={savingDays} onClick={saveWorkWeek}>
                   {savingDays ? "Saving…" : "Save work week"}
                 </Button>

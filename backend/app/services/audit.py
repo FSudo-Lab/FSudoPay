@@ -12,6 +12,7 @@ AUDIT_ACTIONS = {
     "payroll.unpaid",
     "payroll.total_changed",
     "attendance.time_out_corrected",
+    "salary.self_change_blocked",
     "settings.updated",
     "request.filed",
     "request.cancelled",
@@ -167,6 +168,23 @@ def payroll_total(user: dict, employee: dict, month: str, before_total: float | 
         subject_name=name,
         before=None if before_total is None else {"month": month, "total_salary": round(float(before_total), 2)},
         after={"month": month, "total_salary": round(float(after_total), 2)},
+    )
+
+
+def own_salary_blocked(user: dict, employee: dict, before: dict, attempted: dict) -> None:
+    name = str(employee.get("name") or user.get("name") or "")
+    employee_id = str(employee.get("id") or "")
+    _write(
+        user,
+        action="salary.self_change_blocked",
+        summary="Tried to change their own salary. The change was blocked.",
+        target_type="employee",
+        target_id=employee_id,
+        target_label=name,
+        subject_employee_id=employee_id,
+        subject_name=name,
+        before=before,
+        after=attempted,
     )
 
 

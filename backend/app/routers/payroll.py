@@ -142,6 +142,14 @@ def set_month_total(
     previous = None
     if employee is not None:
         previous = float(payroll_service.compute_month(employee, month, store.month_context(month))["total_salary"])
+    if employee is not None and store.is_own_record(user, employee_id):
+        audit.own_salary_blocked(
+            user,
+            employee,
+            {"month": month, "total_salary": None if previous is None else round(previous, 2)},
+            {"month": month, "total_salary": round(float(body.total_salary), 2)},
+        )
+        raise HTTPException(403, store.OWN_SALARY_LOCKED)
     saved = store.set_month_total(employee_id, month, body.total_salary)
     if saved is None:
         raise HTTPException(404, "Employee not found")

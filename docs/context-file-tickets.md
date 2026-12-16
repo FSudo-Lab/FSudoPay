@@ -287,3 +287,42 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 ### Pending
 
 - None.
+
+## T-033 — Block HR From Editing Their Own Salary
+
+- Priority: High (QA B1). Type: Bug. Role: HR.
+- Ticket branch: `bug/T-033---Block-HR-From-Editing-Their-Own-Salary`. Base: `development` at `1a71ade` (after PR #38), then merged with `development` at `bee226f` (after T-035 PR #39 and T-036 PR #40).
+- Evidence: An HR user could open their own employee record and raise their own daily rate (₱800 → ₱1,500), and the server saved it with no other approval.
+
+### Implementation
+
+- The server refuses (403) pay changes on the caller's own employee record with "You can't change your own salary. Ask another HR user to make this change." (`store.OWN_SALARY_LOCKED`). Hiding the button is not the only guard, so a direct API call is refused too.
+- Blocked on your own record: daily fee and work week in `PATCH /employees/{id}` (days outside the work week are paid as overtime), and the monthly total in `PATCH /payroll/{id}/{month}/total`. Sending the same daily fee or work week back is allowed, and a position-only change is still allowed.
+- Every blocked attempt writes a `salary.self_change_blocked` audit record with the old value and the value tried. The audit write is best effort, like the others.
+- Another HR user can still change that person's pay normally.
+- Not blocked, with reasons: HR accounts cannot file or accept requests or overtime (both need the employee role), so HR cannot approve their own extra pay. The overtime rate is a company-wide setting, not a per-record field. Marking your own month paid does not change the amount, so it was left alone.
+- UI: on your own profile the Employment information Edit button is hidden and the message shows; the work-week days are disabled with the message. On the payroll detail panel, Edit salary is replaced by the message for your own row.
+
+### Files changed
+
+- `backend/app/store.py` adds `OWN_SALARY_LOCKED` and `is_own_record`.
+- `backend/app/routers/employees.py` adds `_block_own_pay_change` to `PATCH /employees/{id}`.
+- `backend/app/routers/payroll.py` blocks the own-record total override.
+- `backend/app/services/audit.py` adds `salary.self_change_blocked` and `own_salary_blocked`.
+- `backend/tests/test_api.py` adds `test_hr_cannot_change_own_salary`.
+- `frontend/lib/auth.tsx` exports `OWN_SALARY_LOCKED`.
+- `frontend/app/admin/employees/page.tsx` hides Edit and disables the work week on your own record.
+- `frontend/app/admin/page.tsx` hides Edit salary on your own payroll row.
+- `frontend/app/admin/audit/page.tsx` adds the "Blocked own salary change" filter.
+
+### Verification
+
+- pytest after merging `bee226f`: 76 passed, 3 failed. The 3 failures (`test_updating_job_emails_the_employee`, `test_updating_daily_rate_notifies_hr`, `test_hr_can_override_month_total`) fail the same way on a clean `development` at `bee226f`: a "New employee added" notification sorts ahead of the one each test expects. They pass when run alone. Not caused by T-033.
+- `test_hr_cannot_change_own_salary` uses `login_onboarded` (T-036 blocks API calls until the temporary password is changed). It creates two HR employees and checks that own fee, work week and total override get 403 by direct request with nothing saved, the audit record is written, an unchanged fee still saves, and the second HR can change both.
+- `tsc --noEmit` passed. `next build` was not run.
+- Browser: checked by the developer on localhost (two HR accounts with employee records). The demo admin has no employee record, so the block never applies to it.
+
+### Pending
+
+- PM: if the company has only one HR user, that person's pay can no longer be changed by anyone. Decide who approves HR salary changes.
+- PM: should HR be blocked from marking their own month as paid too?

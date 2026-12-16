@@ -605,6 +605,12 @@ HUMAN_RESOURCES_FEE_ONLY = "Only the per day fee can be changed for Human Resour
 HUMAN_RESOURCES_KEEP_JOB = "The Human Resources job cannot be removed."
 HUMAN_RESOURCES_PROTECTED_NAME = "Human Resources is a protected job title."
 OWN_ACCOUNT_STAYS_ACTIVE = "You cannot set your own account as inactive."
+OWN_SALARY_LOCKED = "You can't change your own salary. Ask another HR user to make this change."
+
+
+def is_own_record(user: dict, employee_id: str) -> bool:
+    own = str(user.get("employee_id") or "").strip()
+    return bool(own) and own == str(employee_id).strip()
 
 
 def is_human_resources_job(position: str) -> bool:

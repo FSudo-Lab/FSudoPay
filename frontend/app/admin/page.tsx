@@ -6,7 +6,7 @@ import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, LoadError, LoadingState, NeedsReviewBadge, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, Shimmer, StatCard, StatusBadge, SuccessCheck } from "@/components/ui";
 import { api, notifyNotificationsChanged, type BreakSpan, type PayrollDay, type PayrollDetail, type PayrollRow, type PayrollSummary } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
-import { useRequireRole } from "@/lib/auth";
+import { OWN_SALARY_LOCKED, useAuth, useRequireRole } from "@/lib/auth";
 import { formatClock, formatMonth, formatPeso, formatWorkWeek, formatWorkedHours } from "@/lib/format";
 
 export default function AdminPayroll() {
@@ -406,6 +406,8 @@ function PayrollDetailPanel({
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const { user } = useAuth();
+  const ownRecord = Boolean(user?.employee_id) && user?.employee_id === detail?.employee_id;
 
   useEffect(() => {
     if (!detail) return;
@@ -525,6 +527,8 @@ function PayrollDetailPanel({
             <div className="flex justify-end gap-2">
               {detail.paid ? (
                 <p className="text-sm text-muted">This payroll is already paid. The amount cannot be changed.</p>
+              ) : ownRecord ? (
+                <p className="text-sm text-muted">{OWN_SALARY_LOCKED}</p>
               ) : editing ? (
                 <>
                   <Button variant="outline" disabled={saving} onClick={() => { setEditing(false); setTotal(String(detail.total_salary)); setEditError(null); }}>

@@ -122,6 +122,31 @@ def correct_time_out(
     return result["row"]
 
 
+@router.post("/attendance/{employee_id}/{work_date}/reviewed", response_model=AttendanceRow)
+def mark_time_out_reviewed(
+    employee_id: str,
+    work_date: str,
+    user: dict = Depends(auth.require_admin),
+) -> dict:
+    """HR confirms an automatic time out was checked. The time and pay stay the same, so a paid month is allowed."""
+    try:
+        date.fromisoformat(work_date)
+    except ValueError as exc:
+        raise HTTPException(422, "Use a date like 2026-12-15.") from exc
+    if user.get("employee_id") and str(user["employee_id"]) == employee_id:
+        raise HTTPException(403, "Another HR account has to review your own time out.")
+    try:
+        result = store.mark_time_out_reviewed(employee_id, work_date)
+    except store.TimeTrackingNotReady as exc:
+        raise HTTPException(503, str(exc)) from exc
+    if result is None:
+        raise HTTPException(404, "Employee not found")
+    if isinstance(result, str):
+        raise HTTPException(409 if result == store.ALREADY_REVIEWED_MESSAGE else 422, result)
+    audit.time_out_reviewed(user, result)
+    return result
+
+
 @router.get("/me/time/history", response_model=list[TimeLog])
 def my_time_history(
     year: int = Query(..., ge=2000, le=2100),

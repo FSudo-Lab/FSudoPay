@@ -399,6 +399,8 @@ export const api = {
   myTime: () => request<TimePunch>("/me/time"),
   timeHistory: (year: number) => request<TimeLog[]>(`/me/time/history?year=${year}`),
   teamAttendance: (day: string) => request<AttendanceRow[]>(`/attendance?date=${day}`),
+  markTimeOutReviewed: (employeeId: string, day: string) =>
+    request<AttendanceRow>(`/attendance/${employeeId}/${day}/reviewed`, { method: "POST" }),
   correctTimeOut: (employeeId: string, day: string, timeOut: string) =>
     request<AttendanceRow>(`/attendance/${employeeId}/${day}/time-out`, {
       method: "PATCH",

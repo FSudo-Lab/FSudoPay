@@ -327,10 +327,47 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 - PM: if the company has only one HR user, that person's pay can no longer be changed by anyone. Decide who approves HR salary changes.
 - PM: should HR be blocked from marking their own month as paid too?
 
+## T-032 — QA revision: Mark as reviewed for automatic time-outs
+
+- Priority: P1 - High. Type: Bug. Role: HR.
+- Branch: `bug/T-032-revision-auto-timeout`. Base: `development` at `fbf908b`.
+- Evidence: QA found that a day flagged Needs review stays flagged forever once the month is paid, because HR can no longer correct the time out. QA asked for a "Mark as reviewed" option.
+
+### Implementation
+
+- New HR action `POST /attendance/{employee_id}/{work_date}/reviewed` clears `needs_review` and keeps the time out, breaks and pay as they are. It is allowed on a paid month, because nothing that is paid changes. It is refused with 409 if the day is already reviewed, 422 if the day has no time out, and 403 on HR's own record or for an employee. It writes an `attendance.time_out_reviewed` audit record.
+- A paid month's breakdown shows today's review flag instead of the one saved in the snapshot, so the badge clears in Mark Paid too. Amounts still come from the snapshot.
+- HR attendance page: the time out cell shows only the time and the Needs review badge. A new Action column after Worked has a filled "Review" button for a flagged day and an outline "Edit" button for other finished days (also on the phone cards). Review opens "Review time out", which has the time out field plus a "Mark as reviewed" box ("Time out is right, or the month is already paid?"). Days that are not flagged open "Correct time out". The dialog's title, text and buttons are centered, like the other modals.
+- When HR picks another date, the time log shows a loading placeholder until that date's rows arrive. Before, the previous date's rows (and their Needs review badges) stayed on screen under the new date for a moment. If the new date fails to load, the error shows with no old rows. `SkeletonRows` in `ui.tsx` is now exported for this.
+
+### Files changed
+
+- `backend/app/store.py` adds `mark_time_out_reviewed`, `REVIEW_NOTHING_MESSAGE` and `ALREADY_REVIEWED_MESSAGE`.
+- `backend/app/cloud_store.py` adds `mark_time_out_reviewed` for Supabase.
+- `backend/app/routers/employees.py` adds the route.
+- `backend/app/services/audit.py` adds `attendance.time_out_reviewed`.
+- `backend/app/services/payroll.py` keeps today's review flag on a paid month's days.
+- `backend/tests/test_api.py` adds `test_hr_marks_auto_timeout_reviewed_even_after_payment` and `test_hr_cannot_mark_their_own_time_out_reviewed`.
+- `frontend/lib/api.ts` adds `api.markTimeOutReviewed`.
+- `frontend/app/admin/attendance/page.tsx` adds the Action column, the Mark as reviewed box, and centers the dialog.
+- `frontend/app/admin/audit/page.tsx` adds the "Marked a time out reviewed" filter.
+- `frontend/components/ui.tsx` updates the Needs review badge tooltip.
+
+### Verification
+
+- pytest: 78 passed, 3 failed. The 3 failures (`test_updating_job_emails_the_employee`, `test_updating_daily_rate_notifies_hr`, `test_hr_can_override_month_total`) also fail on `development` without this change; they expect a newer notification than "New employee added". Not part of this ticket.
+- `tsc --noEmit` passed.
+- Browser (1440×900, local JSON copy, admin@fsudopay.demo): on a paid October day with an automatic 5:00 PM time out, Save time out was refused with the paid message, Mark as reviewed cleared the badge, and payroll stayed paid with the same total and no flag on that day.
+
+### Pending
+
+- No migration needed; it uses the `needs_review` column from migration 025.
+- The 3 failing notification tests on `development` need a separate fix.
+
 ## T-034 — Fix Saving Errors After About 1,000 Records
 
 - Priority: High (QA N12, N1, T-023b). Type: Bug. Role: Employee / HR.
-- Ticket branch: `bug/T-034---Fix-Saving-Errors-After-About-1,000-Records`. Base: `development` at `fbf908b` (after T-033, PR #41).
+- Ticket branch: `bug/T-034---Fix-Saving-Errors-After-About-1,000-Records`. Base: `development` at `fbf908b` (after T-033, PR #41), then merged with `development` at `a1b2c85` (after the T-032 Mark as reviewed revision, PR #42).
 - Evidence: New IDs were "highest ID + 1", read from a table query. Supabase returns at most 1,000 rows per request, so past 1,000 rows the real highest ID was missed and the new ID already existed. Two saves at the same moment could also pick the same ID. This hit notifications, requests, overtime, the audit log, job roles and employees. A failed notification after Mark Paid turned a saved payment into a server error, and audit records failed silently.
 
 ### Implementation
@@ -356,7 +393,7 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 
 ### Verification
 
-- pytest: 91 passed. `test_cloud_store.py` covers: new notifications, requests, overtime and audit records save with 1,050 rows already in each table; lists return all 1,050 rows and a month found only after row 1,000; 20 notifications saved at the same moment get 20 different IDs; before 027 the fallback still finds the highest ID; a failed notification is logged and Mark Paid still saves its payment and audit record; a salary change saves its audit record past 1,000 audit rows; when the audit insert fails, the salary change is not saved either; a total on a paid month saves nothing; before 027 pay changes still save with their audit record; a login email is found past the first page of 1,200 users.
+- pytest: 91 passed on `fbf908b`, 93 passed after merging `a1b2c85`. `tsc --noEmit` passed. `test_cloud_store.py` covers: new notifications, requests, overtime and audit records save with 1,050 rows already in each table; lists return all 1,050 rows and a month found only after row 1,000; 20 notifications saved at the same moment get 20 different IDs; before 027 the fallback still finds the highest ID; a failed notification is logged and Mark Paid still saves its payment and audit record; a salary change saves its audit record past 1,000 audit rows; when the audit insert fails, the salary change is not saved either; a total on a paid month saves nothing; before 027 pay changes still save with their audit record; a login email is found past the first page of 1,200 users.
 - The same `test_cloud_store.py` run against `development` at `fbf908b`: 10 of 10 failed (duplicate IDs, lists stopping at 1,000, users stopping at 50).
 - Migration 027 was run on a throwaway local Postgres (PGlite 0.6.3, Postgres in WebAssembly) after migrations 001–026, with stand-ins for Supabase's `anon`, `authenticated`, `service_role` roles and `auth` schema. With 1,050 rows already in each table, 45 of 45 checks passed: 027 runs, and runs again safely; new IDs continue after the highest number (`n-1051`, `r-1051`, `ot-1051`, `a-1051`, next `e-` and `jr-`); 200 rows in one insert get 200 different IDs; each `*_with_audit` function saves the change and its audit row; a failing audit row rolls back the salary change; an inactive employee and a paid month save nothing; Mark Paid keeps the snapshot and total override; holidays are replaced without duplicates; only `service_role` can run the functions and use the sequences; audit rows still cannot be changed. It has not been run on Supabase.
 - No UI changes, so no browser check. The local API (connected to the team Supabase, without 027) started and answered `/health`.

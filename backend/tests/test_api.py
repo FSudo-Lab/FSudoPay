@@ -2211,6 +2211,66 @@ def test_hr_corrects_auto_timeout_and_payroll_uses_it():
         ]
 
 
+def test_hr_marks_auto_timeout_reviewed_even_after_payment():
+    admin = login("admin@fsudopay.demo")
+    day = "2026-01-06"
+    store._state["payments"].pop(("e-2", "2026-01"), None)
+    store._state.get("payroll_snapshots", {}).pop(("e-2", "2026-01"), None)
+    store._state.setdefault("punches", {}).setdefault("e-2", {})[day] = {
+        "time_in": f"{day}T08:00:00+08:00",
+        "time_out": f"{day}T17:00:00+08:00",
+        "breaks": [],
+        "needs_review": True,
+    }
+    try:
+        paid = client.patch("/payroll/e-2/2026-01/paid", json={"paid": True}, headers=admin)
+        assert paid.status_code == 200, paid.text
+        before = client.get("/payroll/e-2?month=2026-01", headers=admin).json()
+        assert next(row for row in before["days"] if row["work_date"] == day)["needs_review"] is True
+
+        # The time out can't be edited on a paid month, but it can be marked reviewed.
+        locked = client.patch(f"/attendance/e-2/{day}/time-out", json={"time_out": "18:00"}, headers=admin)
+        assert locked.status_code == 409, locked.text
+        reviewed = client.post(f"/attendance/e-2/{day}/reviewed", headers=admin)
+        assert reviewed.status_code == 200, reviewed.text
+        assert reviewed.json()["needs_review"] is False
+        assert "T17:00:00" in reviewed.json()["time_out"]
+
+        after = client.get("/payroll/e-2?month=2026-01", headers=admin).json()
+        assert after["total_salary"] == before["total_salary"]
+        assert after["ot_pay"] == before["ot_pay"]
+        assert next(row for row in after["days"] if row["work_date"] == day)["needs_review"] is False
+
+        again = client.post(f"/attendance/e-2/{day}/reviewed", headers=admin)
+        assert again.status_code == 409, again.text
+        empty = client.post("/attendance/e-2/2026-01-31/reviewed", headers=admin)
+        assert empty.status_code == 422, empty.text
+
+        audit_rows = client.get("/audit?action=attendance.time_out_reviewed", headers=admin)
+        assert audit_rows.status_code == 200, audit_rows.text
+        assert any(item.get("target_id") == f"e-2:{day}" for item in audit_rows.json())
+
+        employee = login("employee@fsudopay.demo")
+        refused = client.post(f"/attendance/e-2/{day}/reviewed", headers=employee)
+        assert refused.status_code == 403, refused.text
+    finally:
+        store._state["payments"].pop(("e-2", "2026-01"), None)
+        store._state.get("payroll_snapshots", {}).pop(("e-2", "2026-01"), None)
+        store._state["punches"]["e-2"].pop(day, None)
+
+
+def test_hr_cannot_mark_their_own_time_out_reviewed():
+    admin = login("admin@fsudopay.demo")
+    user = next(row for row in store._state["users"] if row["email"] == "admin@fsudopay.demo")
+    previous = user.get("employee_id")
+    user["employee_id"] = "e-6"
+    try:
+        res = client.post("/attendance/e-6/2026-01-05/reviewed", headers=admin)
+        assert res.status_code == 403, res.text
+    finally:
+        user["employee_id"] = previous
+
+
 def test_hr_cannot_correct_their_own_time_out():
     admin = login("admin@fsudopay.demo")
     user = next(row for row in store._state["users"] if row["email"] == "admin@fsudopay.demo")

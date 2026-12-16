@@ -1174,6 +1174,44 @@ class CloudStore:
             },
         }
 
+    def mark_time_out_reviewed(self, employee_id: str, work_date: str) -> dict | None | str:
+        from .store import ALREADY_REVIEWED_MESSAGE, REVIEW_NOTHING_MESSAGE
+
+        employee = self.get_employee(employee_id)
+        if employee is None:
+            return None
+        if work_date == today_manila_iso():
+            self._auto_close_today()
+        rows = (
+            self.secret.table("attendance")
+            .select("*")
+            .eq("employee_id", employee_id)
+            .eq("work_date", work_date)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        row = rows[0] if rows else None
+        if not row or not row.get("time_out"):
+            return REVIEW_NOTHING_MESSAGE
+        if not row.get("needs_review"):
+            return ALREADY_REVIEWED_MESSAGE
+        self._run(
+            lambda: self.secret.table("attendance")
+            .update({"needs_review": False})
+            .eq("employee_id", employee_id)
+            .eq("work_date", work_date)
+        )
+        self._forget("month:")
+        return {
+            "employee_id": employee_id,
+            "name": employee["name"],
+            "position": employee.get("position") or "",
+            "work_date": work_date,
+            **self._with_earnings(employee_id, work_date, _punch_fields({**row, "needs_review": False})),
+        }
+
     def time_in(self, employee_id: str) -> dict | None:
         if self.get_employee(employee_id) is None:
             return None

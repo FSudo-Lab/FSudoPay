@@ -209,10 +209,89 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 
 - Check in the browser that only the employee list shows a scrollbar and that Send request can still be reached by scrolling on a short screen.
 
+## T-035 — Use Philippine Time for Work Dates
+
+- Priority: P1 - High (QA finding N4). Type: Bug. Role: Employee / HR.
+- Ticket branch: `bug/T-035-Use-Philippine-Time-for-Work-Dates`. Base: `development` at `1a71ade`.
+- Evidence: Production runs on UTC (8 hours behind Philippine time). Early-morning time-ins (e.g. Dec 10 at 7:55 AM PHT = Dec 9 at 11:55 PM UTC) were saved under the previous day's `work_date` because `store.py`, `cloud_store.py`, `payroll.py`, `employees.py`, and frontend screens used `date.today()`, server-local `datetime.now()`, or browser-local `new Date()`.
+
+### Implementation
+
+- Extended the shared Philippine time module `backend/app/clock.py` to use `ZoneInfo("Asia/Manila")` with a fixed UTC+8 fallback when `tzdata` is absent, and added `today_manila`, `today_manila_iso`, `now_manila_iso`, and `punch_date_mismatch`.
+- Replaced all remaining `date.today()` and server-local `datetime.now()` calls across `store.py`, `cloud_store.py`, `routers/employees.py`, `services/payroll.py`, and `seed.py` (covering time-in/time-out, breaks, auto time-out, HR time-out correction, expiring past requests, leave checks, overtime validation, payroll default month, and timestamps).
+- Added shared `MANILA_TIME_ZONE`, `manilaParts`, `manilaIsoDate`, and `manilaYear` helpers in `frontend/lib/format.ts`, and updated `formatClock`, `formatDateTime`, `isLateTimeIn`, `timeInOpensAt`, and `timeOutClosesAt` to evaluate in `Asia/Manila`.
+- Updated frontend pages and API warmup (`lib/api.ts`, attendance, admin attendance, dashboards, employees absence calendar, notifications, requests, schedule/upcoming holidays, salary, reports, and profiles) so all on-screen dates, clocks, and date defaults match Philippine time.
+- Ran a read-only audit on the `FSudoPay/FSudoLab` Supabase database (`(time_in AT TIME ZONE 'Asia/Manila')::date <> work_date`) and confirmed 0 mismatched rows in `attendance` (495 total, 18 with `time_in`) and 0 in `staff_attendance`.
+
+### Files changed
+
+- `backend/app/clock.py` — uses `ZoneInfo("Asia/Manila")` with UTC+8 fallback; adds `today_manila`, `today_manila_iso`, `now_manila_iso`, and `punch_date_mismatch`.
+- `backend/app/store.py` and `backend/app/cloud_store.py` — route all work dates, punch/break/auto-out timestamps, expiring past requests, leave checks, and audit/notification timestamps through the `clock.py` Manila helpers.
+- `backend/app/routers/employees.py` — validates HR overtime `work_date` against `today_manila()`.
+- `backend/app/services/payroll.py` and `backend/app/seed.py` — compute `default_month()` and sample dates using `today_manila()`.
+- `backend/tests/test_api.py` — adds `test_manila_work_date_during_utc_previous_day`, `test_manila_midnight_and_year_boundaries`, and `test_punch_date_mismatch_detects_utc_misdated_records`.
+- `frontend/lib/format.ts` — adds `MANILA_TIME_ZONE`, `manilaParts`, `manilaIsoDate`, and `manilaYear`; evaluates clock formatting, late checks, and time-in/out windows in `Asia/Manila`.
+- `frontend/lib/api.ts` — uses `manilaIsoDate()` and `manilaYear()` in workspace warmup.
+- `frontend/app/attendance/page.tsx`, `frontend/app/admin/attendance/page.tsx`, `frontend/app/dashboard/page.tsx`, `frontend/app/admin/dashboard/page.tsx`, `frontend/app/admin/employees/page.tsx`, `frontend/app/admin/notifications/page.tsx`, `frontend/app/admin/requests/page.tsx`, `frontend/app/requests/page.tsx`, `frontend/app/my-schedule/page.tsx`, `frontend/app/admin/salary/page.tsx`, `frontend/app/salary-details/page.tsx`, `frontend/app/reports/page.tsx`, `frontend/app/profile/page.tsx`, and `frontend/app/admin/profile/page.tsx` — replace browser-local today/year/timestamp formatting with the shared `Asia/Manila` helpers.
+- `docs/context-file-tickets.md` — records T-035 context.
+
+### Verification
+
+- Backend: `pytest -q` under `TZ=UTC` (72 passed, including 3 new T-035 tests).
+- Frontend: `npx tsc --noEmit` and `npm run build` passed cleanly (25/25 routes).
+- Browser (desktop `1280×800` and mobile `390×844`, local dev servers): verified Philippine date/clock display and date defaults on `/admin/dashboard`, `/admin/attendance`, `/dashboard`, and `/attendance` with zero console errors.
+- Supabase read-only audit (`FSudoPay/FSudoLab`): 0 mismatched rows in `attendance` and `staff_attendance`.
+
+### Pending
+
+- Confirm production server timezone with DevOps/QA (fix is safe whether server is UTC or `Asia/Manila`).
+- No existing Supabase rows need correction based on the read-only audit; PM sign-off only needed if a separate production project has older rows.
+
+## T-036 — Lock Down User Roles and Account Links
+
+- Priority: P1 - High (QA findings T-023a, N5, B2, B7, B6, B8). Type: Bug. Role: Employee / HR.
+- Ticket branch: `bug/T-036-Lock-Down-User-Roles-and-Account-Links`. Base: `development` at `5d6e657`.
+- Evidence: Six related authorization/account-link gaps were found in QA: (T-023a) `handle_new_user()` copied client-supplied `role` and `employee_id` from `raw_user_meta_data` and Supabase public sign-up was enabled; (N5) `profiles_update_own` locked `role` but not `employee_id`, `profiles.employee_id` had no unique constraint, and `ProfileUpdate` accepted extra fields; (B2) renaming a job to `"Human Resources"` was allowed if the HR job record was missing and promoted all employees on that job; (B7) stale admin roles could persist when moving away from HR; (B6) `CloudStore.user_from_access_token` cached the full user/role/active state for up to 45 seconds after deactivation; (B8) new accounts with `must_change_password=true` could bypass the onboarding screen and call HR/employee API routes directly.
+
+### Implementation
+
+- Added migration `database/migrations/026_lockdown_roles_and_links.sql`:
+  - `handle_new_user()` now always inserts `role = 'employee'` and `employee_id = null`, never trusting `raw_user_meta_data` for role or account link.
+  - `profiles_update_own` RLS policy and `protect_profile_role_and_link` `BEFORE UPDATE` trigger block non-admin/non-service updates to both `role` and `employee_id`.
+  - Partial unique index `profiles_employee_id_unique` guarantees one employee record can only be linked to one login.
+  - One-time cleanup demotes any stale `admin` profile whose linked employee job is no longer `Human Resources`.
+- `CloudStore._account()` now trusts only `public.profiles` for `role` and `employee_id` (never `user_metadata`), and `CloudStore.add_employee()` explicitly sets `profiles` via the service-role client after creating the Auth user.
+- `CloudStore.user_from_access_token()` caches only the immutable token identity (`token_auth:`) and always checks fresh `profiles.role` and `employees.deleted_at` (using a lightweight 1-row query in `_account_may_sign_in`), so deactivation (B6) and role demotion (B7) take effect on the very next request with zero stale cache window.
+- `ProfileUpdate` in `backend/app/schemas.py` sets `ConfigDict(extra="forbid")`, rejecting any attempt to pass `employee_id` or `role` to `PATCH /auth/profile` with `422`.
+- `store.update_job_role()` and `cloud_store.update_job_role()` reject renaming any job to `"Human Resources"` (`HUMAN_RESOURCES_PROTECTED_NAME`) even when the HR job record is missing, and never promote users to `admin` during a job rename.
+- Added `auth.current_user_allow_onboarding` for onboarding routes (`/auth/me`, `/auth/password`, `/auth/profile`, `/auth/photo`, `/auth/password/otp*`), while `auth.current_user` (and `require_admin`) rejects any account with `must_change_password=True` with `403`.
+
+### Files changed
+
+- `database/migrations/026_lockdown_roles_and_links.sql` — hardens `handle_new_user()`, locks `profiles.role` and `profiles.employee_id` via RLS + trigger, adds `profiles_employee_id_unique`, and demotes stale non-HR admins.
+- `database/README.md` and `database/SCHEMA.md` — document migration 026.
+- `backend/app/schemas.py` — sets `ConfigDict(extra="forbid")` on `ProfileUpdate`.
+- `backend/app/auth.py` and `backend/app/routers/auth.py` — adds `current_user_allow_onboarding` and blocks non-onboarding endpoints with `403` until `must_change_password` is cleared.
+- `backend/app/store.py` — adds `HUMAN_RESOURCES_PROTECTED_NAME`, rejects renaming any job to `"Human Resources"`, and prevents job renames from granting `admin`.
+- `backend/app/cloud_store.py` — mirrors job-rename protection, stops trusting `user_metadata` for `role`/`employee_id`, writes `profiles` explicitly in `add_employee`, and checks live `profiles.role` + `employees.deleted_at` on every authenticated request.
+- `backend/tests/test_api.py` — adds `login_onboarded` helper and 6 dedicated T-036 tests covering T-023a, N5, B2, B7, B6, and B8.
+- `docs/context-file-tickets.md` — adds the T-036 section.
+
+### Verification
+
+- Backend: `pytest -q` — 78 passed (including 6 new T-036 tests covering all 6 acceptance criteria).
+- Frontend: `npx tsc --noEmit` and `npm run build` passed cleanly (25/25 routes).
+- Browser (desktop `1280×800` and mobile `390×844`, local dev servers): verified demo admin login, `/admin/dashboard`, and `/admin/employees` load cleanly with zero console errors.
+- Supabase (`FSudoPay/FSudoLab`): executed `026_lockdown_roles_and_links.sql` in SQL Editor (verified `profiles_protect_role_and_link` trigger and `profiles_employee_id_unique` index live in Postgres) and disabled **Allow new users to sign up** under `Authentication -> Sign In / Providers -> User Signups` (persisted after reload).
+
+### Pending
+
+- None.
+
 ## T-033 — Block HR From Editing Their Own Salary
 
 - Priority: High (QA B1). Type: Bug. Role: HR.
-- Ticket branch: `bug/T-033---Block-HR-From-Editing-Their-Own-Salary`. Base: `development` at `1a71ade` (after PR #38).
+- Ticket branch: `bug/T-033---Block-HR-From-Editing-Their-Own-Salary`. Base: `development` at `1a71ade` (after PR #38), then merged with `development` at `bee226f` (after T-035 PR #39 and T-036 PR #40).
 - Evidence: An HR user could open their own employee record and raise their own daily rate (₱800 → ₱1,500), and the server saved it with no other approval.
 
 ### Implementation
@@ -238,7 +317,8 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 
 ### Verification
 
-- pytest: 70 passed on this base. `test_hr_cannot_change_own_salary` creates two HR employees and checks that own fee, work week and total override get 403 by direct request with nothing saved, the audit record is written, an unchanged fee still saves, and the second HR can change both.
+- pytest after merging `bee226f`: 76 passed, 3 failed. The 3 failures (`test_updating_job_emails_the_employee`, `test_updating_daily_rate_notifies_hr`, `test_hr_can_override_month_total`) fail the same way on a clean `development` at `bee226f`: a "New employee added" notification sorts ahead of the one each test expects. They pass when run alone. Not caused by T-033.
+- `test_hr_cannot_change_own_salary` uses `login_onboarded` (T-036 blocks API calls until the temporary password is changed). It creates two HR employees and checks that own fee, work week and total override get 403 by direct request with nothing saved, the audit record is written, an unchanged fee still saves, and the second HR can change both.
 - `tsc --noEmit` passed. `next build` was not run.
 - Browser: checked by the developer on localhost (two HR accounts with employee records). The demo admin has no employee record, so the block never applies to it.
 

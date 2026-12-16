@@ -9,7 +9,7 @@ The Next.js app does not query Supabase. The FastAPI service role client is the 
 | Table | Used | Notes |
 | --- | --- | --- |
 | `employees` | yes | Payroll people, fees, work week. `deleted_at` set when HR removes them |
-| `profiles` | yes | Auth user, role, photo, phone, linked `employee_id` |
+| `profiles` | yes | Auth user, role, photo, phone, linked `employee_id` (unique, server-locked in 026) |
 | `attendance` | yes | Employee punches; `per_day_fee` locked per day; `needs_review` on automatic time-outs (025) |
 | `staff_attendance` | yes (code) | HR punches; created in 018 if missing |
 | `payments` | yes | Paid flag + optional `total_override` |

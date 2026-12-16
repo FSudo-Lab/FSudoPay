@@ -18,6 +18,9 @@ import {
   isLateTimeIn,
   isTimeInOpen,
   isTimeWindowClosed,
+  MANILA_TIME_ZONE,
+  manilaIsoDate,
+  manilaYear,
 } from "@/lib/format";
 
 function useClock() {
@@ -30,12 +33,6 @@ function useClock() {
     };
   }, []);
   return now;
-}
-
-function isoDate(value: Date): string {
-  const month = String(value.getMonth() + 1).padStart(2, "0");
-  const day = String(value.getDate()).padStart(2, "0");
-  return `${value.getFullYear()}-${month}-${day}`;
 }
 
 function shortDate(value: string): string {
@@ -74,9 +71,9 @@ function withToday(rows: TimeLog[], punch: TimePunch | null, today: string): Tim
 export default function AttendancePage() {
   const { ready } = useRequireRole("employee");
   const now = useClock();
-  const today = isoDate(now);
-  const [year, setYear] = useState(() => new Date().getFullYear());
-  const [day, setDay] = useState(() => isoDate(new Date()));
+  const today = manilaIsoDate(now);
+  const [year, setYear] = useState(() => manilaYear());
+  const [day, setDay] = useState(() => manilaIsoDate());
   const [punch, setPunch] = useState<TimePunch | null>(null);
   const [history, setHistory] = useState<TimeLog[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -128,7 +125,7 @@ export default function AttendancePage() {
 
   const records = useMemo(() => withToday(history, punch, today), [history, punch, today]);
   const selected = records.find((row) => row.work_date === day) ?? null;
-  const years = Array.from({ length: 5 }, (_, index) => new Date().getFullYear() - index);
+  const years = Array.from({ length: 5 }, (_, index) => manilaYear() - index);
   const tooEarly = !isTimeInOpen(now);
   const windowClosed = isTimeWindowClosed(now);
 
@@ -159,7 +156,7 @@ export default function AttendancePage() {
               : await api.timeOut();
       setPunch(saved);
       if (action === "out") setConfirmOut(false);
-      if (year === new Date().getFullYear()) {
+      if (year === manilaYear()) {
         setHistory(await api.timeHistory(year));
       }
     } catch (e) {
@@ -197,10 +194,21 @@ export default function AttendancePage() {
       <>
       <div className="mb-6 flex flex-wrap items-baseline gap-3">
         <span className="text-lg font-medium text-muted">
-          {now.toLocaleDateString("en-PH", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
+          {now.toLocaleDateString("en-PH", {
+            timeZone: MANILA_TIME_ZONE,
+            weekday: "long",
+            year: "numeric",
+            month: "long",
+            day: "numeric",
+          })}
         </span>
         <span className="text-2xl font-bold tabular-nums text-heading">
-          {now.toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+          {now.toLocaleTimeString("en-PH", {
+            timeZone: MANILA_TIME_ZONE,
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          })}
         </span>
       </div>
 

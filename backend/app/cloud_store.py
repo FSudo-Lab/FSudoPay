@@ -15,6 +15,8 @@ from datetime import date, datetime
 
 from supabase import Client, create_client
 
+from .clock import now_manila_iso, today_manila_iso
+
 logger = logging.getLogger(__name__)
 
 _TRANSIENT = {
@@ -158,33 +160,39 @@ class CloudStore:
 
     def user_from_access_token(self, token: str) -> dict | None:
         ttl = _token_ttl(token)
-        key = "user:" + hashlib.sha256(token.encode()).hexdigest()
+        key = "token_auth:" + hashlib.sha256(token.encode()).hexdigest()
         if ttl <= 0:
-            return self._user_from_access_token(token)
-        try:
-            user = self._once(key, ttl, lambda: self._load_user(token))
-        except LookupError:
+            identity = self._load_token_identity(token)
+        else:
+            try:
+                identity = self._once(key, ttl, lambda: self._require_token_identity(token))
+            except LookupError:
+                return None
+        if identity is None:
             return None
-        return dict(user)
-
-    def _load_user(self, token: str) -> dict:
-        user = self._user_from_access_token(token)
-        if user is None:
-            raise LookupError
+        user_id, email, metadata = identity
+        user = self._account(user_id, email, metadata)
+        if not self._account_may_sign_in(user):
+            return None
         return user
 
-    def _user_from_access_token(self, token: str) -> dict | None:
+    def _require_token_identity(self, token: str) -> tuple[str, str, dict]:
+        identity = self._load_token_identity(token)
+        if identity is None:
+            raise LookupError
+        return identity
+
+    def _load_token_identity(self, token: str) -> tuple[str, str, dict] | None:
         try:
             result = self.secret.auth.get_user(token)
-        except Exception:
+        except Exception as exc:
+            if _transient(exc):
+                raise CloudUnavailable(SLOW_NETWORK) from exc
             return None
         auth_user = result.user
         if auth_user is None:
             return None
-        user = self._account(auth_user.id, auth_user.email or "", auth_user.user_metadata or {})
-        if not self._account_may_sign_in(user):
-            return None
-        return user
+        return (str(auth_user.id), auth_user.email or "", dict(auth_user.user_metadata or {}))
 
     def _profile(self, user_id: str) -> dict:
         def load(columns: str):
@@ -217,8 +225,8 @@ class CloudStore:
             "id": user_id,
             "email": email,
             "name": row.get("name") or metadata.get("name") or email,
-            "role": row.get("role") or metadata.get("role") or "employee",
-            "employee_id": row.get("employee_id") or metadata.get("employee_id") or None,
+            "role": row.get("role") or "employee",
+            "employee_id": row.get("employee_id") or None,
             "position": row.get("position") or metadata.get("position") or "",
             "location": row.get("location") or "",
             "phone": row.get("phone") or "",
@@ -251,6 +259,7 @@ class CloudStore:
                 raise ProfileNotReady("Photo saving is not ready yet. Update the database first.") from exc
             raise
         self._forget("user:")
+        self._forget("token_auth:")
         self._forget("emails")
         updated = dict(user)
         updated["photo"] = photo
@@ -285,6 +294,7 @@ class CloudStore:
         if user.get("employee_id"):
             self.secret.table("employees").update({"name": name}).eq("id", user["employee_id"]).execute()
         self._forget("user:")
+        self._forget("token_auth:")
         self._forget("emails")
         updated = dict(user)
         updated["name"] = name
@@ -416,8 +426,13 @@ class CloudStore:
         employee_id = user.get("employee_id")
         if not employee_id:
             return True
-        employee = self.get_employee(str(employee_id))
-        return employee is not None and not str(employee.get("deleted_at") or "").strip()
+        rows = (
+            self._run(
+                lambda: self.secret.table("employees").select("id, deleted_at").eq("id", str(employee_id)).limit(1)
+            ).data
+            or []
+        )
+        return bool(rows) and not str(rows[0].get("deleted_at") or "").strip()
 
     def _employee_role_counts(self) -> dict[str, int]:
         try:
@@ -611,7 +626,7 @@ class CloudStore:
             return "Job not found"
         current = rows[0]
         old_title = str(current.get("title") or "").strip()
-        from .store import HUMAN_RESOURCES_FEE_ONLY, is_human_resources_job
+        from .store import HUMAN_RESOURCES_FEE_ONLY, HUMAN_RESOURCES_PROTECTED_NAME, is_human_resources_job
 
         if is_human_resources_job(old_title):
             renamed = bool(title and title.strip().casefold() != old_title.casefold())
@@ -621,6 +636,8 @@ class CloudStore:
                 return HUMAN_RESOURCES_FEE_ONLY
         next_title = title.strip() if title else old_title
         if title and next_title.casefold() != old_title.casefold():
+            if is_human_resources_job(next_title):
+                return HUMAN_RESOURCES_PROTECTED_NAME
             existing = self.secret.table("job_roles").select("id, title").execute().data or []
             if any(
                 str(row.get("title") or "").strip().casefold() == next_title.casefold() and str(row["id"]) != role_id
@@ -648,7 +665,7 @@ class CloudStore:
             for person in people:
                 if str(person.get("position") or "").strip().casefold() == old_title.casefold():
                     self.secret.table("employees").update({"position": next_title}).eq("id", person["id"]).execute()
-                    self._sync_login_for_job(str(person["id"]), next_title)
+                    self.secret.table("profiles").update({"position": next_title}).eq("employee_id", str(person["id"])).execute()
         merged = {**current, **changes, "title": next_title}
         return self._job_out(merged, self._employee_role_counts().get(next_title.casefold(), 0))
 
@@ -701,7 +718,7 @@ class CloudStore:
             if not include_deleted and str(row.get("deleted_at") or "").strip():
                 continue
             employee = self._employee(row, accounts.get(row["id"]))
-            employee.update(self._with_earnings(row["id"], date.today().isoformat(), _punch_fields(punches.get(row["id"]))))
+            employee.update(self._with_earnings(row["id"], today_manila_iso(), _punch_fields(punches.get(row["id"]))))
             listed.append(employee)
         return listed
 
@@ -714,7 +731,7 @@ class CloudStore:
         return employee
 
     def _attendance_rows(self, employee_id: str | None = None) -> list[dict]:
-        today = date.today().isoformat()
+        today = today_manila_iso()
 
         def read(columns: str) -> list[dict]:
             query = self.secret.table("attendance").select(columns).eq("work_date", today)
@@ -806,7 +823,7 @@ class CloudStore:
         self._forget("month:")
 
     def _auto_close_today(self) -> None:
-        today = date.today().isoformat()
+        today = today_manila_iso()
         overtime = self._approved_overtime_by_employee()
         if overtime is None:
             return
@@ -924,7 +941,7 @@ class CloudStore:
         if not self._staff_is_admin(user_id):
             return None
         self._auto_close_today()
-        rows = self._staff_rows(user_id, work_date=date.today().isoformat())
+        rows = self._staff_rows(user_id, work_date=today_manila_iso())
         return _punch_fields(rows[0] if rows else None)
 
     def staff_history(self, user_id: str, year: int) -> list[dict] | None:
@@ -936,8 +953,8 @@ class CloudStore:
     def staff_time_in(self, user_id: str) -> dict | None:
         if not self._staff_is_admin(user_id):
             return None
-        today = date.today().isoformat()
-        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        today = today_manila_iso()
+        now = now_manila_iso()
         current = self._staff_rows(user_id, work_date=today)
         if not current:
             self._run(
@@ -957,12 +974,12 @@ class CloudStore:
         if not self._staff_is_admin(user_id):
             return None
         self._auto_close_today()
-        today = date.today().isoformat()
+        today = today_manila_iso()
         current = self._staff_rows(user_id, work_date=today)
         if not current or not current[0].get("time_in"):
             return False
         if not current[0].get("time_out"):
-            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            now = now_manila_iso()
             breaks = _clean_breaks(current[0].get("breaks"))
             changes: dict = {"time_out": now}
             if breaks and not breaks[-1]["end"]:
@@ -976,7 +993,7 @@ class CloudStore:
     def staff_start_break(self, user_id: str) -> dict | None | bool | str:
         if not self._staff_is_admin(user_id):
             return None
-        today = date.today().isoformat()
+        today = today_manila_iso()
         current = self._staff_rows(user_id, work_date=today)
         if not current or not current[0].get("time_in"):
             return False
@@ -985,7 +1002,7 @@ class CloudStore:
         breaks = _clean_breaks(current[0].get("breaks"))
         if breaks and breaks[-1]["end"] is None:
             return "Already on break"
-        breaks.append({"start": datetime.now().astimezone().isoformat(timespec="seconds"), "end": None})
+        breaks.append({"start": now_manila_iso(), "end": None})
         self._run(
             lambda: self.secret.table("staff_attendance").update({"breaks": breaks}).eq("user_id", user_id).eq(
                 "work_date", today
@@ -996,7 +1013,7 @@ class CloudStore:
     def staff_end_break(self, user_id: str) -> dict | None | bool | str:
         if not self._staff_is_admin(user_id):
             return None
-        today = date.today().isoformat()
+        today = today_manila_iso()
         current = self._staff_rows(user_id, work_date=today)
         if not current or not current[0].get("time_in"):
             return False
@@ -1005,7 +1022,7 @@ class CloudStore:
         breaks = _clean_breaks(current[0].get("breaks"))
         if not breaks or breaks[-1]["end"]:
             return "Start a break first"
-        breaks[-1]["end"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        breaks[-1]["end"] = now_manila_iso()
         self._run(
             lambda: self.secret.table("staff_attendance").update({"breaks": breaks}).eq("user_id", user_id).eq(
                 "work_date", today
@@ -1014,7 +1031,7 @@ class CloudStore:
         return self.staff_today(user_id)
 
     def team_attendance(self, work_date: str) -> list[dict]:
-        if work_date == date.today().isoformat():
+        if work_date == today_manila_iso():
             self._auto_close_today()
         people = self.secret.table("employees").select("id,name,position").order("name").execute().data or []
         rows = self.secret.table("attendance").select("*").eq("work_date", work_date).execute().data or []
@@ -1040,7 +1057,7 @@ class CloudStore:
             row = self._attendance_today(employee_id)
         except Exception:
             row = None
-        return self._with_earnings(employee_id, date.today().isoformat(), _punch_fields(row))
+        return self._with_earnings(employee_id, today_manila_iso(), _punch_fields(row))
 
     def correct_time_out(self, employee_id: str, work_date: str, value: str) -> dict | None | str:
         from .clock import correct_time_out as apply_correction
@@ -1051,7 +1068,7 @@ class CloudStore:
             return None
         if self.is_paid(employee_id, work_date[:7]):
             return ATTENDANCE_PAID_MESSAGE
-        if work_date == date.today().isoformat():
+        if work_date == today_manila_iso():
             self._auto_close_today()
         rows = (
             self.secret.table("attendance")
@@ -1102,8 +1119,8 @@ class CloudStore:
     def time_in(self, employee_id: str) -> dict | None:
         if self.get_employee(employee_id) is None:
             return None
-        today = date.today().isoformat()
-        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        today = today_manila_iso()
+        now = now_manila_iso()
         current = self._attendance_today(employee_id)
         if current is None:
             payload = {"employee_id": employee_id, "work_date": today, "time_in": now}
@@ -1128,7 +1145,7 @@ class CloudStore:
         if current is None or not current.get("time_in"):
             return False
         if not current.get("time_out"):
-            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            now = now_manila_iso()
             breaks = _clean_breaks(current.get("breaks"))
             changes: dict = {"time_out": now}
             if breaks and not breaks[-1]["end"]:
@@ -1140,7 +1157,7 @@ class CloudStore:
                     changes["per_day_fee"] = float(employee["per_day_fee"])
             self._run(
                 lambda: self.secret.table("attendance").update(changes).eq("employee_id", employee_id).eq(
-                    "work_date", date.today().isoformat()
+                    "work_date", today_manila_iso()
                 )
             )
             self._forget("month:")
@@ -1157,11 +1174,11 @@ class CloudStore:
         breaks = _clean_breaks(current.get("breaks"))
         if breaks and breaks[-1]["end"] is None:
             return "Already on break"
-        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        now = now_manila_iso()
         breaks.append({"start": now, "end": None})
         self._run(
             lambda: self.secret.table("attendance").update({"breaks": breaks}).eq("employee_id", employee_id).eq(
-                "work_date", date.today().isoformat()
+                "work_date", today_manila_iso()
             )
         )
         return self.today_punch(employee_id)
@@ -1177,10 +1194,10 @@ class CloudStore:
         breaks = _clean_breaks(current.get("breaks"))
         if not breaks or breaks[-1]["end"]:
             return "Start a break first"
-        breaks[-1]["end"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        breaks[-1]["end"] = now_manila_iso()
         self._run(
             lambda: self.secret.table("attendance").update({"breaks": breaks}).eq("employee_id", employee_id).eq(
-                "work_date", date.today().isoformat()
+                "work_date", today_manila_iso()
             )
         )
         return self.today_punch(employee_id)
@@ -1199,6 +1216,7 @@ class CloudStore:
         for row in rows:
             self._write_job_metadata(str(row["id"]), title, role, employee_id)
         self._forget("user:")
+        self._forget("token_auth:")
         self._forget("emails")
 
     def _write_job_metadata(self, user_id: str, position: str, role: str, employee_id: str) -> None:
@@ -1242,19 +1260,20 @@ class CloudStore:
             "department": department.strip(),
             "per_day_fee": per_day_fee,
             "work_days": sorted(set(work_days)),
-            "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "created_at": now_manila_iso(),
         }
         self.secret.table("employees").insert(employee).execute()
         self.ensure_job_role(employee["position"], employee["per_day_fee"])
+        role = self._role_for_position(employee["position"])
         try:
-            self.secret.auth.admin.create_user(
+            created_auth = self.secret.auth.admin.create_user(
                 {
                     "email": email,
                     "password": password,
                     "email_confirm": True,
                     "user_metadata": {
                         "name": employee["name"],
-                        "role": self._role_for_position(employee["position"]),
+                        "role": role,
                         "position": employee["position"],
                         "employee_id": employee_id,
                         "must_change_password": True,
@@ -1265,6 +1284,16 @@ class CloudStore:
         except Exception:
             self.secret.table("employees").delete().eq("id", employee_id).execute()
             return None
+        auth_user = getattr(created_auth, "user", None)
+        if auth_user is not None and getattr(auth_user, "id", None):
+            self.secret.table("profiles").update(
+                {
+                    "name": employee["name"],
+                    "role": role,
+                    "employee_id": employee_id,
+                    "position": employee["position"],
+                }
+            ).eq("id", str(auth_user.id)).execute()
         self._sync_login_for_job(employee_id, employee["position"])
         self._forget("emails")
         self._forget("month:")
@@ -1292,7 +1321,7 @@ class CloudStore:
         if not rows or str(rows[0].get("deleted_at") or "").strip():
             return False
         payload = {
-            "deleted_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "deleted_at": now_manila_iso(),
             "inactive_reason": reason,
             "inactive_notes": notes,
         }
@@ -1310,6 +1339,7 @@ class CloudStore:
                 raise
         self._forget("emails")
         self._forget("user:")
+        self._forget("token_auth:")
         self._forget("month:")
         self._notify("Employee set as inactive", f"{rows[0]['name']} was set as inactive ({reason}).", "employee")
         return True
@@ -1344,6 +1374,7 @@ class CloudStore:
                 raise
         self._forget("emails")
         self._forget("user:")
+        self._forget("token_auth:")
         self._forget("month:")
         self._notify("Employee set as active", f"{rows[0]['name']} was set as active again.", "employee")
         return True
@@ -1795,7 +1826,7 @@ class CloudStore:
         return len(pending)
 
     def expire_past_requests(self, today: str, note: str) -> None:
-        decided_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        decided_at = now_manila_iso()
         expired = {"status": "rejected", "decision_note": note, "decided_at": decided_at}
         self.secret.table("employee_requests").update(expired).eq("status", "pending").lt("end_date", today).execute()
         self.secret.table("hr_overtime_requests").update(expired).eq("status", "pending").lt("work_date", today).execute()
@@ -1837,7 +1868,7 @@ class CloudStore:
             "attachment_name": attachment_name,
             "attachment_data": attachment_data,
             "schedule": list(schedule or []),
-            "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "created_at": now_manila_iso(),
         }
         self.secret.table("employee_requests").insert(item).execute()
         self._notify(
@@ -1853,7 +1884,7 @@ class CloudStore:
             return None
         if rows[0].get("status") != "pending":
             return False
-        decided_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        decided_at = now_manila_iso()
         updated = (
             self.secret.table("employee_requests")
             .update({"status": status, "decision_note": decision_note.strip(), "decided_at": decided_at})
@@ -1918,7 +1949,7 @@ class CloudStore:
         numbers = [int(row["id"][3:]) for row in id_rows if str(row["id"]).startswith("ot-") and str(row["id"])[3:].isdigit()]
         next_number = (max(numbers) if numbers else 0) + 1
         created = []
-        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        now = now_manila_iso()
         for employee_id in fresh:
             employee = self.get_employee(employee_id)
             item = {
@@ -1954,7 +1985,7 @@ class CloudStore:
             return None
         if (rows[0].get("status") or "pending") != "pending":
             return False
-        decided_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        decided_at = now_manila_iso()
         updated = (
             self.secret.table("hr_overtime_requests")
             .update({"status": status, "decision_note": decision_note.strip(), "decided_at": decided_at})
@@ -2106,7 +2137,7 @@ class CloudStore:
                 "title": title,
                 "message": message,
                 "kind": kind,
-                "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "created_at": now_manila_iso(),
                 "read": False,
             }
         ).execute()

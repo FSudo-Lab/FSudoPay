@@ -95,12 +95,12 @@ def login(body: LoginRequest) -> dict:
 
 
 @router.get("/me", response_model=UserOut)
-def me(user: dict = Depends(auth.current_user)) -> dict:
+def me(user: dict = Depends(auth.current_user_allow_onboarding)) -> dict:
     return auth.public_user(user)
 
 
 @router.patch("/photo", response_model=UserOut)
-def update_photo(body: PhotoUpdate, user: dict = Depends(auth.current_user)) -> dict:
+def update_photo(body: PhotoUpdate, user: dict = Depends(auth.current_user_allow_onboarding)) -> dict:
     photo = body.photo.strip()
     if photo and not photo.startswith("data:image/"):
         raise HTTPException(422, "Choose an image file.")
@@ -119,7 +119,7 @@ def _gmail(email: str) -> bool:
 
 
 @router.patch("/profile", response_model=UserOut)
-def update_profile(body: ProfileUpdate, user: dict = Depends(auth.current_user)) -> dict:
+def update_profile(body: ProfileUpdate, user: dict = Depends(auth.current_user_allow_onboarding)) -> dict:
     name = body.name.strip()
     if not name:
         raise HTTPException(422, "Enter your name.")
@@ -161,7 +161,7 @@ def update_profile(body: ProfileUpdate, user: dict = Depends(auth.current_user))
 
 
 @router.post("/password", response_model=LoginResponse)
-def update_password(body: PasswordChange, user: dict = Depends(auth.current_user)) -> dict:
+def update_password(body: PasswordChange, user: dict = Depends(auth.current_user_allow_onboarding)) -> dict:
     if body.new_password == body.current_password:
         raise HTTPException(422, "Choose a different password.")
     error = store.change_password(user, body.current_password, body.new_password)
@@ -173,7 +173,7 @@ def update_password(body: PasswordChange, user: dict = Depends(auth.current_user
 
 
 @router.post("/password/otp")
-def send_password_otp(user: dict = Depends(auth.current_user)) -> dict:
+def send_password_otp(user: dict = Depends(auth.current_user_allow_onboarding)) -> dict:
     error = store.send_otp_for_user(user)
     if error and "twice per hour" in error:
         raise HTTPException(429, error)
@@ -183,7 +183,7 @@ def send_password_otp(user: dict = Depends(auth.current_user)) -> dict:
 
 
 @router.post("/password/otp/verify")
-def verify_password_otp(body: OtpCode, user: dict = Depends(auth.current_user)) -> dict:
+def verify_password_otp(body: OtpCode, user: dict = Depends(auth.current_user_allow_onboarding)) -> dict:
     error = store.check_password_otp(user["id"], body.code)
     if error:
         raise HTTPException(400, error)
@@ -191,7 +191,7 @@ def verify_password_otp(body: OtpCode, user: dict = Depends(auth.current_user)) 
 
 
 @router.post("/password/otp/reset", response_model=LoginResponse)
-def reset_password_with_otp(body: OtpPasswordReset, user: dict = Depends(auth.current_user)) -> dict:
+def reset_password_with_otp(body: OtpPasswordReset, user: dict = Depends(auth.current_user_allow_onboarding)) -> dict:
     error = store.check_password_otp(user["id"], body.code, consume=True)
     if error:
         raise HTTPException(400, error)

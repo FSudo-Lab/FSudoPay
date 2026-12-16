@@ -8,7 +8,7 @@ import { Button, Card, LoadError, LoadingState, PageBanner, StatCard } from "@/c
 import { api, type PayrollDetail } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { needsOnboarding, useAuth, useRequireRole } from "@/lib/auth";
-import { formatPeso } from "@/lib/format";
+import { formatPeso, MANILA_TIME_ZONE, manilaYear } from "@/lib/format";
 
 function InfoRow({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
   return (
@@ -31,7 +31,7 @@ function joinedLabel(value: string | undefined): string | null {
   if (!value) return null;
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return null;
-  return parsed.toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
+  return parsed.toLocaleDateString("en-PH", { timeZone: MANILA_TIME_ZONE, month: "long", day: "numeric", year: "numeric" });
 }
 
 function joinedMonth(value: string | undefined): string | null {
@@ -73,7 +73,7 @@ export default function ProfilePage() {
       setSummaryLoading(false);
       return;
     }
-    const year = new Date().getFullYear();
+    const year = manilaYear();
     api
       .mySalaries()
       .then((rows) => {
@@ -186,7 +186,7 @@ export default function ProfilePage() {
         ) : (
           <Card>
             <h3 className="mb-4 text-sm font-semibold uppercase tracking-[0.12em] text-muted">
-              {new Date().getFullYear()} Summary
+              {manilaYear()} Summary
             </h3>
             <div className="space-y-3">
               <div className="flex justify-between text-sm">

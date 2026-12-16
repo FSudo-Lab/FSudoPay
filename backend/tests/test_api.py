@@ -38,6 +38,17 @@ def login(email: str, password: str = "demo1234") -> dict:
     return {"Authorization": f"Bearer {res.json()['token']}"}
 
 
+def login_onboarded(email: str, temp_password: str = "demo1234", new_password: str = "Onboarded1!") -> dict:
+    headers = login(email, temp_password)
+    changed = client.post(
+        "/auth/password",
+        json={"current_password": temp_password, "new_password": new_password},
+        headers=headers,
+    )
+    assert changed.status_code == 200, changed.text
+    return {"Authorization": f"Bearer {changed.json()['token']}"}
+
+
 def pay_current_month(admin: dict, employee_id: str) -> None:
     month = payroll.default_month()
     res = client.patch(f"/payroll/{employee_id}/{month}/paid", json={"paid": True}, headers=admin)
@@ -553,6 +564,8 @@ def test_human_resources_job_is_an_admin_who_still_gets_paid(monkeypatch):
     assert body["role"] == "admin"
     assert body["employee_id"] == employee_id
     headers = {"Authorization": f"Bearer {signed.json()['token']}"}
+    assert client.get("/employees", headers=headers).status_code == 403
+    headers = login_onboarded("new.hr@gmail.com", "demo1234", "NewHrPass1!")
     assert client.get("/employees", headers=headers).status_code == 200
     clocked = client.post("/me/time-in", headers=headers)
     assert clocked.status_code == 200, clocked.text
@@ -578,7 +591,7 @@ def test_human_resources_job_is_an_admin_who_still_gets_paid(monkeypatch):
     assert associate.json()["role"] == "employee"
     staff = client.post("/auth/login", json={"email": "hr.staff@gmail.com", "password": "demo1234"})
     assert staff.json()["user"]["role"] == "employee"
-    staff_headers = {"Authorization": f"Bearer {staff.json()['token']}"}
+    staff_headers = login_onboarded("hr.staff@gmail.com", "demo1234", "HrStaffPass1!")
     assert client.get("/employees", headers=staff_headers).status_code == 403
 
     promoted = client.patch(
@@ -730,7 +743,7 @@ def test_payroll_lists_only_employees_who_timed_in(monkeypatch):
     month = payroll.default_month()
     before = client.get(f"/payroll?month={month}", headers=admin).json()["rows"]
     assert employee_id not in {row["employee_id"] for row in before}
-    worker = login("no.punch@gmail.com")
+    worker = login_onboarded("no.punch@gmail.com")
     assert client.post("/me/time-in", headers=worker).status_code == 200
     assert client.post("/me/time-out", headers=worker).status_code == 200
     after = client.get(f"/payroll?month={month}", headers=admin).json()["rows"]
@@ -865,7 +878,7 @@ def test_employee_time_in_and_out(monkeypatch):
     assert created.status_code == 201, created.text
     employee_id = created.json()["id"]
     assert created.json()["clock_status"] == "out"
-    headers = login("time.punch@gmail.com")
+    headers = login_onboarded("time.punch@gmail.com")
     assert client.post("/me/break", headers=headers).status_code == 409
     assert client.post("/me/time-out", headers=headers).status_code == 409
     hr_in = client.post("/me/time-in", headers=admin)
@@ -938,7 +951,7 @@ def test_time_in_blocked_while_on_leave(monkeypatch):
         headers=admin,
     )
     assert created.status_code == 201, created.text
-    headers = login("leave.punch@gmail.com")
+    headers = login_onboarded("leave.punch@gmail.com")
     today = date.today().isoformat()
     filed = client.post(
         "/me/requests",
@@ -1024,6 +1037,7 @@ def test_approved_overtime_delays_auto_timeout(monkeypatch):
     )
     assert filed.status_code == 201, filed.text
     request_id = filed.json()["id"]
+    notifications_before = list(store._state.get("notifications", []))
     try:
         _freeze_manila(monkeypatch, 12, 0)
         assert client.post("/me/time-in", headers=employee).status_code == 200
@@ -1062,6 +1076,7 @@ def test_approved_overtime_delays_auto_timeout(monkeypatch):
         store._state["employee_requests"] = [
             row for row in store._state.get("employee_requests", []) if row.get("id") != request_id
         ]
+        store._state["notifications"] = notifications_before
 
 
 def test_profile_photo_and_password():
@@ -1563,7 +1578,7 @@ def test_approved_leave_sets_on_leave_status_for_those_days():
     )
     assert hired.status_code == 201, hired.text
     employee_id = hired.json()["id"]
-    employee = login("leave.status@gmail.com")
+    employee = login_onboarded("leave.status@gmail.com")
     today = date.today().isoformat()
     created = client.post(
         "/me/requests",
@@ -1784,7 +1799,7 @@ def test_audit_log_records_changes_and_cannot_be_edited():
     assert fee["before"]["per_day_fee"] == 900
     assert fee["after"]["per_day_fee"] == 1100
 
-    hired = login("audit.subject@gmail.com", "SecretPass1")
+    hired = login_onboarded("audit.subject@gmail.com", "SecretPass1")
     filed = client.post(
         "/me/requests",
         json={"type": "leave", "start_date": "2027-03-01", "end_date": "2027-03-02", "reason": "Trip"},
@@ -1934,12 +1949,11 @@ def test_the_company_keeps_one_human_resources_admin():
     blocked = client.patch(f"/employees/{kept_id}", json={"position": "QA Engineer"}, headers=admin)
     assert blocked.status_code == 409, blocked.text
     assert "at least one" in blocked.json()["detail"].lower()
-    signed = client.post("/auth/login", json={"email": "guard.hr@gmail.com", "password": "SecretPass1"})
-    assert signed.status_code == 200, signed.text
+    signed_headers = login_onboarded("guard.hr@gmail.com", "SecretPass1", "GuardHrPass1!")
     own = client.post(
         f"/employees/{kept_id}/inactive",
         json={"reason": "Resigned", "notes": ""},
-        headers={"Authorization": f"Bearer {signed.json()['token']}"},
+        headers=signed_headers,
     )
     assert own.status_code == 409, own.text
     assert "own account" in own.json()["detail"].lower()
@@ -1965,8 +1979,8 @@ def test_hr_cannot_change_own_salary():
         )
         assert made.status_code == 201, made.text
         ids[key] = made.json()["id"]
-    hannah = login("self.pay.hr@gmail.com", "SecretPass1")
-    other_hr = login("other.pay.hr@gmail.com", "SecretPass1")
+    hannah = login_onboarded("self.pay.hr@gmail.com", "SecretPass1")
+    other_hr = login_onboarded("other.pay.hr@gmail.com", "SecretPass1")
     own_id = ids["self"]
     month = payroll.default_month()
 
@@ -2213,6 +2227,256 @@ def test_cloud_skips_auto_timeout_when_overtime_cannot_be_read():
     cloud._persist_auto_out = lambda *args, **kwargs: calls.append("close")
     cloud._auto_close_today()
     assert calls == []
+
+
+def test_t036_self_signup_metadata_cannot_grant_admin_or_link():
+    """T-023a: CloudStore._account ignores client-supplied role/employee_id metadata."""
+    from app.cloud_store import CloudStore
+
+    cloud = object.__new__(CloudStore)
+    cloud._profile = lambda uid: {"name": "Attacker", "role": "employee", "employee_id": None}
+    account = cloud._account(
+        "u-attacker",
+        "attacker@gmail.com",
+        {"role": "admin", "employee_id": "e-1", "name": "Attacker"},
+    )
+    assert account["role"] == "employee"
+    assert account["employee_id"] is None
+
+
+def test_t036_profile_update_rejects_employee_id_and_role():
+    """N5: An employee trying to change their own employee_id or role is rejected."""
+    employee = login("employee@fsudopay.demo")
+    bad_link = client.patch(
+        "/auth/profile",
+        json={"name": "Miguel Santos", "email": "employee@fsudopay.demo", "location": "", "employee_id": "e-2"},
+        headers=employee,
+    )
+    assert bad_link.status_code == 422, bad_link.text
+    bad_role = client.patch(
+        "/auth/profile",
+        json={"name": "Miguel Santos", "email": "employee@fsudopay.demo", "location": "", "role": "admin"},
+        headers=employee,
+    )
+    assert bad_role.status_code == 422, bad_role.text
+
+
+def test_t036_renaming_job_to_human_resources_blocked_even_when_hr_role_missing():
+    """B2: Renaming any job to Human Resources is rejected even if the HR job record is missing."""
+    admin = login("admin@fsudopay.demo")
+    clerk = client.post(
+        "/job-roles",
+        json={"title": "Office Clerk", "per_day_fee": 700, "work_days": [0, 1, 2, 3, 4]},
+        headers=admin,
+    )
+    assert clerk.status_code == 201, clerk.text
+    clerk_id = clerk.json()["id"]
+    saved_roles = list(store._state.get("job_roles", []))
+    try:
+        # Simulate the HR job record missing from job_roles
+        store._state["job_roles"] = [
+            row for row in store._state.get("job_roles", []) if not store.is_human_resources_job(str(row.get("title") or ""))
+        ]
+        renamed = client.patch(
+            f"/job-roles/{clerk_id}",
+            json={"title": "Human Resources"},
+            headers=admin,
+        )
+        assert renamed.status_code == 422, renamed.text
+        assert "protected" in renamed.json()["detail"].lower()
+    finally:
+        store._state["job_roles"] = saved_roles
+        client.delete(f"/job-roles/{clerk_id}", headers=admin)
+
+
+def test_t036_moving_hr_to_non_hr_removes_admin_access():
+    """B7: Moving an HR user to a non-HR job immediately removes their admin access."""
+    admin = login("admin@fsudopay.demo")
+    # Ensure at least two active HR employees so one can be moved away from HR
+    keeper = client.post(
+        "/employees",
+        json={
+            "name": "Keeper HR",
+            "position": "Human Resources",
+            "per_day_fee": 1000,
+            "email": "keeper.hr.t036@gmail.com",
+            "password": "TempPass1!",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert keeper.status_code == 201, keeper.text
+    mover = client.post(
+        "/employees",
+        json={
+            "name": "Mover HR",
+            "position": "Human Resources",
+            "per_day_fee": 1000,
+            "email": "mover.hr.t036@gmail.com",
+            "password": "TempPass1!",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert mover.status_code == 201, mover.text
+    mover_id = mover.json()["id"]
+    mover_headers = login_onboarded("mover.hr.t036@gmail.com", "TempPass1!", "MoverPass1!")
+    assert client.get("/employees", headers=mover_headers).status_code == 200
+
+    demoted = client.patch(f"/employees/{mover_id}", json={"position": "QA Engineer"}, headers=admin)
+    assert demoted.status_code == 200, demoted.text
+    assert demoted.json()["role"] == "employee"
+    # Existing token immediately loses admin access
+    assert client.get("/employees", headers=mover_headers).status_code == 403
+    assert client.get("/auth/me", headers=mover_headers).json()["role"] == "employee"
+
+
+def test_t036_deactivated_user_rejected_immediately_local_and_cloud():
+    """B6: A deactivated user's next request is rejected immediately (no 45s cache window)."""
+    import threading
+    from app.cloud_store import CloudStore
+
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Deactivate Fast",
+            "position": "QA Engineer",
+            "per_day_fee": 900,
+            "email": "deactivate.fast@gmail.com",
+            "password": "TempPass1!",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    emp_id = created.json()["id"]
+    emp_headers = login_onboarded("deactivate.fast@gmail.com", "TempPass1!", "FastPass1!")
+    assert client.get("/auth/me", headers=emp_headers).status_code == 200
+
+    assert set_inactive(admin, emp_id).status_code == 204
+    # Very next request with the existing token must be rejected immediately
+    assert client.get("/auth/me", headers=emp_headers).status_code == 401
+    assert client.get("/me/time", headers=emp_headers).status_code == 401
+
+    # Also verify CloudStore checks live active status even when token identity is cached
+    cloud = object.__new__(CloudStore)
+    cloud._lock = threading.Lock()
+    cloud._cache = {}
+    cloud._inflight = {}
+    active_flag = {"deleted": False}
+    cloud._load_token_identity = lambda tok: ("u-1", "u@gmail.com", {})
+    cloud._profile = lambda uid: {"name": "Cloud Emp", "role": "employee", "employee_id": "e-99"}
+    cloud._account_may_sign_in = lambda u: not active_flag["deleted"]
+
+    assert cloud.user_from_access_token("fake.jwt.token") is not None
+    active_flag["deleted"] = True
+    assert cloud.user_from_access_token("fake.jwt.token") is None
+
+
+def test_t036_new_hr_account_blocked_until_password_changed():
+    """B8: A new HR account cannot use any HR feature until it changes its temporary password."""
+    admin = login("admin@fsudopay.demo")
+    created = client.post(
+        "/employees",
+        json={
+            "name": "Onboarding HR",
+            "position": "Human Resources",
+            "per_day_fee": 1000,
+            "email": "onboarding.hr.t036@gmail.com",
+            "password": "TempPass1!",
+            "work_days": [0, 1, 2, 3, 4],
+        },
+        headers=admin,
+    )
+    assert created.status_code == 201, created.text
+    temp_headers = login("onboarding.hr.t036@gmail.com", "TempPass1!")
+
+    # Onboarding-safe routes still work
+    me = client.get("/auth/me", headers=temp_headers)
+    assert me.status_code == 200
+    assert me.json()["must_change_password"] is True
+
+    # All HR features are blocked until temporary password is changed
+    assert client.get("/employees", headers=temp_headers).status_code == 403
+    assert client.get("/payroll", headers=temp_headers).status_code == 403
+    assert client.get("/job-roles", headers=temp_headers).status_code == 403
+    assert client.get("/notifications", headers=temp_headers).status_code == 403
+
+    # After changing the temporary password, HR features unlock
+    changed = client.post(
+        "/auth/password",
+        json={"current_password": "TempPass1!", "new_password": "StrongNew1!"},
+        headers=temp_headers,
+    )
+    assert changed.status_code == 200, changed.text
+    unlocked = {"Authorization": f"Bearer {changed.json()['token']}"}
+    assert client.get("/employees", headers=unlocked).status_code == 200
+    assert client.get("/job-roles", headers=unlocked).status_code == 200
+
+
+def test_manila_work_date_during_utc_previous_day(monkeypatch):
+    """7:55 AM Asia/Manila (11:55 PM previous day UTC) must save under the Manila date."""
+    from datetime import datetime, timezone
+    from app import clock
+    from app.services import payroll as payroll_service
+
+    # Dec 10, 07:55 Manila == Dec 9, 23:55 UTC
+    utc_instant = datetime(2026, 12, 9, 23, 55, 0, tzinfo=timezone.utc)
+    fixed_manila = clock.now_manila(utc_instant)
+    assert fixed_manila.isoformat(timespec="seconds") == "2026-12-10T07:55:00+08:00"
+    assert clock.today_manila(utc_instant) == date(2026, 12, 10)
+    assert clock.today_manila_iso(utc_instant) == "2026-12-10"
+
+    monkeypatch.setattr(clock, "now_manila", lambda now=None: clock.now_manila(now) if now is not None else fixed_manila)
+    monkeypatch.setattr(store, "today_manila", lambda now=None: fixed_manila.date())
+    monkeypatch.setattr(store, "today_manila_iso", lambda now=None: fixed_manila.date().isoformat())
+    monkeypatch.setattr(store, "now_manila_iso", lambda now=None: fixed_manila.isoformat(timespec="seconds"))
+    monkeypatch.setattr(payroll_service, "today_manila", lambda now=None: fixed_manila.date())
+
+    assert payroll_service.default_month() == "2026-12"
+    try:
+        saved = store.time_in("e-1")
+        assert isinstance(saved, dict)
+        assert saved["time_in"] == "2026-12-10T07:55:00+08:00"
+        assert "2026-12-10" in store._state.get("punches", {}).get("e-1", {})
+        assert "2026-12-09" not in store._state.get("punches", {}).get("e-1", {})
+        assert date(2026, 12, 10) in store._state["attendance"]["e-1"]
+    finally:
+        store._state.get("punches", {}).get("e-1", {}).pop("2026-12-10", None)
+        store._state.get("attendance", {}).get("e-1", set()).discard(date(2026, 12, 10))
+        store._save()
+
+
+def test_manila_midnight_and_year_boundaries(monkeypatch):
+    """Right after midnight, right before midnight, and New Year Manila land on the right day/month."""
+    from datetime import datetime, timezone
+    from app import clock
+    from app.services import payroll as payroll_service
+
+    just_after_midnight = datetime(2026, 12, 9, 16, 5, 0, tzinfo=timezone.utc)  # Dec 10 00:05 PHT
+    just_before_midnight = datetime(2026, 12, 10, 15, 55, 0, tzinfo=timezone.utc)  # Dec 10 23:55 PHT
+    new_year_manila = datetime(2026, 12, 31, 16, 30, 0, tzinfo=timezone.utc)  # Jan 1 2027 00:30 PHT
+
+    assert clock.today_manila_iso(just_after_midnight) == "2026-12-10"
+    assert clock.today_manila_iso(just_before_midnight) == "2026-12-10"
+    assert clock.today_manila_iso(new_year_manila) == "2027-01-01"
+
+    monkeypatch.setattr(payroll_service, "today_manila", lambda now=None: clock.today_manila(new_year_manila))
+    assert payroll_service.default_month() == "2027-01"
+
+
+def test_punch_date_mismatch_detects_utc_misdated_records():
+    """Identify existing records whose work_date disagrees with time_in in Asia/Manila."""
+    from app import clock
+
+    # Saved under Dec 9 in UTC when it was actually Dec 10 07:55 AM Manila
+    assert clock.punch_date_mismatch("2026-12-09", {"time_in": "2026-12-09T23:55:00+00:00"}) is True
+    assert clock.punch_date_mismatch("2026-12-09", {"time_in": "2026-12-10T07:55:00+08:00"}) is True
+    # Correctly saved under Dec 10 Manila
+    assert clock.punch_date_mismatch("2026-12-10", {"time_in": "2026-12-10T07:55:00+08:00"}) is False
+    assert clock.punch_date_mismatch("2026-12-10", {"time_in": "2026-12-09T23:55:00+00:00"}) is False
+    assert clock.punch_date_mismatch("2026-12-10", {"time_in": None}) is False
 
 
 def _future_saturday(weeks_ahead: int) -> date:

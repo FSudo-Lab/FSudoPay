@@ -95,6 +95,11 @@ def _punch_fields(row: dict | None) -> dict:
     return fields
 
 
+def _without_day_fee(fields: dict) -> dict:
+    """Today's punch keeps the fee locked at time in. It must not replace the employee's own daily fee."""
+    return {key: value for key, value in fields.items() if key != "per_day_fee"}
+
+
 class CloudStore:
     def __init__(self, url: str, secret_key: str, publishable_key: str) -> None:
         self.secret: Client = create_client(url, secret_key)
@@ -774,7 +779,8 @@ class CloudStore:
             if not include_deleted and str(row.get("deleted_at") or "").strip():
                 continue
             employee = self._employee(row, accounts.get(row["id"]))
-            employee.update(self._with_earnings(row["id"], today_manila_iso(), _punch_fields(punches.get(row["id"]))))
+            today = self._with_earnings(row["id"], today_manila_iso(), _punch_fields(punches.get(row["id"])))
+            employee.update(_without_day_fee(today))
             listed.append(employee)
         return listed
 
@@ -783,7 +789,7 @@ class CloudStore:
         if not rows:
             return None
         employee = self._employee(rows[0], self._accounts_by_employee().get(employee_id))
-        employee.update(_punch_fields(self._today_punches().get(employee_id)))
+        employee.update(_without_day_fee(_punch_fields(self._today_punches().get(employee_id))))
         return employee
 
     def _attendance_rows(self, employee_id: str | None = None) -> list[dict]:

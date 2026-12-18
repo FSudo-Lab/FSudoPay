@@ -403,3 +403,33 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 - Run `027_database_ids_and_audited_saves.sql` in the Supabase SQL Editor when this is deployed, then check `select column_default from information_schema.columns where table_name = 'notifications' and column_name = 'id';` shows the sequence. Until it runs, the API uses the fallback paths and logs a warning.
 - Deploy the API and run 027 together. If the old API keeps inserting its own IDs after 027 runs, a later database-made ID can collide once.
 - QA: test with more than 1,000 rows of test data in notifications, requests, overtime and audit log on a test project, not production.
+
+## T-033 — QA revision: another HR's daily fee showed the old amount after saving
+
+- Priority: High (QA B1 re-test). Type: Bug. Role: HR.
+- Ticket branch: `bug/T-033---Block-HR-From-Editing-Their-Own-Salary`. Base: `development` at `984d7b6` (after T-034, PR #43).
+- Evidence: QA re-test (video `hr.mp4`, Dec 16): HR #1 changed HR #2 (Ellie Williams) from ₱800 to ₱900. "Employee saved" showed, but the profile still said ₱800. Own-rate blocking, the 403 on a direct request, the message and the blocked-attempt audit record all passed.
+
+### Implementation
+
+- Cause: the save did work. In Supabase Ellie's `employees.per_day_fee` was ₱900, and JJ, whose fee changes "failed" the same way on Dec 18, was ₱3,000. `CloudStore.get_employee` and `list_employees` merge today's attendance into the employee, and since the daily rate is locked per attendance day (017), that merge carried `attendance.per_day_fee` and replaced the employee's own daily fee. Anyone who had timed in that day showed the fee locked at time in, not the saved one. Ellie had timed in on Dec 16 at ₱800 and JJ on Dec 18 at ₱1,200. People with no attendance that day (Andrea Cruz, T-026) showed correctly, which is why it looked HR-only.
+- The same stale read made every audit row for those edits start at "before ₱800" and stopped the "Employee updated" notification (old and new fee looked equal).
+- Fix: `_without_day_fee` drops the locked fee from today's punch before it is merged into an employee. Today's earnings still use the locked fee (`today_punch` keeps it). Local JSON mode never merged the fee, so it was not affected.
+- Not an HR rule problem: the T-033 own-record block is unchanged and still only applies to your own record.
+
+### Files changed
+
+- `backend/app/cloud_store.py` adds `_without_day_fee` and uses it in `list_employees` and `get_employee`.
+- `backend/tests/test_cloud_store.py` adds `test_new_daily_fee_shows_even_after_timing_in_today`.
+
+### Verification
+
+- pytest: 94 passed. `tsc --noEmit` passed. The new test fails without the fix (shows ₱1,200 instead of ₱1,500) and passes with it: after timing in at ₱1,200, a change to ₱1,500 shows ₱1,500 in the save response, `get_employee` and `list_employees`, today's punch keeps ₱1,200, and the notification says "₱1,200.00 to ₱1,500.00".
+- Supabase, read only: Ellie `e-21` is ₱900 with a ₱800 attendance on Dec 16; JJ `e-28` is ₱3,000 with a ₱1,200 attendance on Dec 18. Through the fixed store JJ reads ₱3,000 (the old merge read ₱1,200).
+- Not re-checked in the browser with two HR logins.
+
+### Pending
+
+- QA: re-test HR #1 changing HR #2's daily fee on a day HR #2 has timed in. The new fee should show right after saving, and a notification should be added.
+- Audit rows a-97 to a-105 for Ellie and a-126, a-127, a-129 for JJ show a wrong "before" amount (the locked attendance fee). They cannot be edited.
+- Migration 027 (T-034) is still not run on Supabase, so saves use the fallback path.

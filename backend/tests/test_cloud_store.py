@@ -476,6 +476,35 @@ def test_before_migration_pay_changes_still_save_and_audit():
     assert actions == ["employee.updated", "payroll.total_changed"]
 
 
+def test_new_daily_fee_shows_even_after_timing_in_today():
+    from app.clock import today_manila_iso
+
+    db = busy_db()
+    db.seed(
+        "attendance",
+        [
+            {
+                "employee_id": "e-1",
+                "work_date": today_manila_iso(),
+                "time_in": f"{today_manila_iso()}T09:00:00+08:00",
+                "time_out": None,
+                "breaks": [],
+                "per_day_fee": 1200,
+            }
+        ],
+    )
+    cloud = make_store(db)
+
+    updated = cloud.update_employee("e-1", per_day_fee=1500, work_days=None, position="Frontend Developer")
+
+    assert db.tables["employees"][0]["per_day_fee"] == 1500
+    assert updated["per_day_fee"] == 1500
+    assert cloud.get_employee("e-1")["per_day_fee"] == 1500
+    assert next(row for row in cloud.list_employees() if row["id"] == "e-1")["per_day_fee"] == 1500
+    assert cloud.today_punch("e-1")["per_day_fee"] == 1200
+    assert any("₱1,200.00 to ₱1,500.00" in row["message"] for row in db.tables["notifications"])
+
+
 def test_login_emails_are_found_past_the_first_page_of_users():
     users = [
         SimpleNamespace(id=f"user-{n}", email=f"person{n}@gmail.com", user_metadata={}) for n in range(1, 1201)

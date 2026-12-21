@@ -1,12 +1,14 @@
 "use client";
 
-import { ChevronDown, Search } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner } from "@/components/ui";
 import { api, type AuditRecord } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { loadErrorMessage } from "@/lib/errors";
-import { formatDateTime, formatPeso, formatWorkWeek } from "@/lib/format";
+import { formatDateTime, formatPeso, formatWorkWeek, MANILA_TIME_ZONE } from "@/lib/format";
+
+const PAGE_SIZE = 10;
 
 const ACTIONS = [
   { value: "", label: "All actions" },
@@ -69,6 +71,11 @@ export default function AuditPage() {
   const [action, setAction] = useState("");
   const [day, setDay] = useState("");
   const [selected, setSelected] = useState<AuditRecord | null>(null);
+  const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    setPage(1);
+  }, [person, actorRole, action, day]);
 
   useEffect(() => {
     if (!ready) return;
@@ -92,22 +99,23 @@ export default function AuditPage() {
   }, [ready, person, actorRole, action, day, listTick]);
 
   const filtering = Boolean(person.trim() || actorRole || action || day);
+  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const startIndex = (currentPage - 1) * PAGE_SIZE;
+  const pageRows = rows.slice(startIndex, startIndex + PAGE_SIZE);
+  const showingFrom = rows.length === 0 ? 0 : startIndex + 1;
+  const showingTo = Math.min(startIndex + PAGE_SIZE, rows.length);
+  const pageNumbers = visiblePages(currentPage, totalPages);
 
   return (
     <>
       <PageBanner art="reports" title="Audit log" subtitle="Who changed employees, pay, requests, and settings." />
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <span className="relative block">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
-          <input
-            value={person}
-            onChange={(event) => setPerson(event.target.value)}
-            placeholder="Search name"
-            aria-label="Search by name"
-            className="w-full rounded-full border border-line bg-white py-2 pr-4 pl-9 text-sm text-heading placeholder:text-muted/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 sm:w-52"
-          />
-        </span>
-        <div className="flex gap-1 rounded-full border border-line bg-white p-1" role="group" aria-label="Show activity from">
+      <div className="mb-4 flex flex-col gap-3 md:flex-row md:flex-wrap md:items-center">
+        <div
+          className="flex w-fit gap-1 rounded-full border border-line bg-white p-1 md:order-2"
+          role="group"
+          aria-label="Show activity from"
+        >
           {(
             [
               ["", "All"],
@@ -128,34 +136,47 @@ export default function AuditPage() {
             </button>
           ))}
         </div>
-        <label className="flex items-center gap-3 text-sm text-muted">
-          Action
-          <span className="relative inline-flex items-center">
-            <select
-              value={action}
-              onChange={(event) => setAction(event.target.value)}
-              aria-label="Filter by action"
-              className="max-w-56 cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-4 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
-            >
-              {ACTIONS.map((item) => (
-                <option key={item.value || "all"} value={item.value}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-3 size-4 text-violet" aria-hidden />
-          </span>
-        </label>
-        <label className="flex items-center gap-3 text-sm text-muted">
-          Date
+        <span className="relative block w-full md:order-1 md:w-52">
+          <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted" aria-hidden />
           <input
-            type="date"
-            value={day}
-            onChange={(event) => setDay(event.target.value)}
-            aria-label="Filter by date"
-            className="rounded-full border border-line bg-white px-4 py-2 text-sm text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+            value={person}
+            onChange={(event) => setPerson(event.target.value)}
+            placeholder="Search name"
+            aria-label="Search by name"
+            className="w-full rounded-full border border-line bg-white py-2 pr-4 pl-10 text-sm text-heading placeholder:text-muted/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
           />
-        </label>
+        </span>
+        <div className="grid grid-cols-2 gap-3 md:order-3 md:flex md:items-center md:gap-3">
+          <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-heading md:flex-row md:items-center md:gap-3 md:text-sm md:font-normal md:text-muted">
+            Action
+            <span className="relative inline-flex w-full items-center md:w-auto">
+              <select
+                value={action}
+                onChange={(event) => setAction(event.target.value)}
+                aria-label="Filter by action"
+                style={{ appearance: "none", WebkitAppearance: "none", MozAppearance: "none", backgroundImage: "none" }}
+                className="w-full cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-3.5 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 md:max-w-56 md:pl-4"
+              >
+                {ACTIONS.map((item) => (
+                  <option key={item.value || "all"} value={item.value}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-3 size-4 text-violet" aria-hidden />
+            </span>
+          </label>
+          <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-heading md:flex-row md:items-center md:gap-3 md:text-sm md:font-normal md:text-muted">
+            Date
+            <input
+              type="date"
+              value={day}
+              onChange={(event) => setDay(event.target.value)}
+              aria-label="Filter by date"
+              className="w-full min-w-0 rounded-full border border-line bg-white px-3.5 py-2 text-sm text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 md:w-auto md:px-4"
+            />
+          </label>
+        </div>
       </div>
       {error && rows.length > 0 && (
         <div className="mb-6">
@@ -169,52 +190,168 @@ export default function AuditPage() {
           <LoadError message={error} onRetry={() => setListTick((n) => n + 1)} />
         </Card>
       ) : (
-        <Card className="overflow-hidden p-0">
-          <h2 className="px-6 pt-6 text-center text-xl font-semibold text-heading">
-            Activity <span className="ml-1 text-base font-normal text-muted">({rows.length})</span>
+        <Card className="overflow-hidden p-0!">
+          <h2 className="px-4 pt-5 text-left text-lg font-bold text-heading sm:px-6 sm:pt-6 sm:text-xl">
+            Activity <span className="ml-1 text-sm font-normal text-muted sm:text-base">({rows.length})</span>
           </h2>
           {rows.length === 0 ? (
             <p className="px-6 py-10 text-center text-sm text-muted">{filtering ? "No activity matches these filters." : "No activity yet."}</p>
           ) : (
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full min-w-[44rem] text-left text-sm">
-                <thead>
-                  <tr className="border-y border-line text-xs font-semibold tracking-[0.12em] text-muted uppercase">
-                    <th className="px-6 py-4">When</th>
-                    <th className="px-4 py-4">Done by</th>
-                    <th className="px-4 py-4">What happened</th>
-                    <th className="px-4 py-4">Employee</th>
-                    <th className="px-6 py-4 text-center">Details</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row) => (
-                    <tr key={row.id} className="border-b border-line/70 last:border-0">
-                      <td className="px-6 py-4 whitespace-nowrap text-heading">{formatDateTime(row.created_at)}</td>
-                      <td className="px-4 py-4">
-                        <span className="font-semibold text-heading">{row.actor_name}</span>
-                        <span className={`ml-2 inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${row.actor_role === "admin" ? "bg-violet/10 text-violet" : "bg-paper text-muted"}`}>
-                          {row.actor_role === "admin" ? "HR" : "Employee"}
+            <>
+              {/* Compact 3-column mobile layout — fits viewport without horizontal scrolling */}
+              <div className="mt-3 px-3 pb-2 md:hidden">
+                <div className="grid grid-cols-[minmax(0,1.05fr)_minmax(0,1.05fr)_minmax(0,1.15fr)] gap-2 rounded-xl bg-violet/10 px-3 py-2.5 text-[11px] font-semibold tracking-[0.06em] text-navy uppercase">
+                  <span>When</span>
+                  <span>Done by</span>
+                  <span>What</span>
+                </div>
+                <div className="divide-y divide-line/70">
+                  {pageRows.map((row) => {
+                    const [datePart, timePart] = splitAuditDateTime(row.created_at);
+                    return (
+                      <button
+                        key={row.id}
+                        type="button"
+                        onClick={() => setSelected(row)}
+                        className="grid w-full grid-cols-[minmax(0,1.05fr)_minmax(0,1.05fr)_minmax(0,1.15fr)] gap-2 px-3 py-3 text-left transition-colors hover:bg-paper/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+                      >
+                        <span className="min-w-0 text-xs leading-snug text-heading">
+                          <span className="block whitespace-nowrap">{datePart}</span>
+                          {timePart ? <span className="block text-muted">{timePart}</span> : null}
                         </span>
-                      </td>
-                      <td className="px-4 py-4 text-heading">{row.summary}</td>
-                      <td className="px-4 py-4 text-heading">{row.subject_name || "—"}</td>
-                      <td className="px-6 py-4 text-center">
-                        <Button variant="outline" onClick={() => setSelected(row)}>
-                          View
-                        </Button>
-                      </td>
+                        <span className="min-w-0">
+                          <span className="block text-xs leading-snug font-semibold break-words text-heading">
+                            {row.actor_name}
+                          </span>
+                          <span
+                            className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              row.actor_role === "admin" ? "bg-violet/10 text-violet" : "bg-paper text-muted"
+                            }`}
+                          >
+                            {row.actor_role === "admin" ? "HR" : "Employee"}
+                          </span>
+                        </span>
+                        <span className="min-w-0 text-xs leading-snug break-words text-heading">{row.summary}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Full desktop table */}
+              <div className="mt-4 hidden overflow-x-auto md:block">
+                <table className="w-full min-w-[44rem] text-left text-sm">
+                  <thead>
+                    <tr className="border-y border-line bg-violet/10 text-xs font-semibold tracking-[0.12em] text-navy uppercase">
+                      <th className="px-6 py-4">When</th>
+                      <th className="px-4 py-4">Done by</th>
+                      <th className="px-4 py-4">What happened</th>
+                      <th className="px-4 py-4">Employee</th>
+                      <th className="px-6 py-4 text-center">Details</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {pageRows.map((row) => (
+                      <tr key={row.id} className="border-b border-line/70 last:border-0">
+                        <td className="px-6 py-4 whitespace-nowrap text-heading">{formatDateTime(row.created_at)}</td>
+                        <td className="px-4 py-4">
+                          <span className="font-semibold text-heading">{row.actor_name}</span>
+                          <span className={`ml-2 inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${row.actor_role === "admin" ? "bg-violet/10 text-violet" : "bg-paper text-muted"}`}>
+                            {row.actor_role === "admin" ? "HR" : "Employee"}
+                          </span>
+                        </td>
+                        <td className="px-4 py-4 text-heading">{row.summary}</td>
+                        <td className="px-4 py-4 text-heading">{row.subject_name || "—"}</td>
+                        <td className="px-6 py-4 text-center">
+                          <Button variant="outline" onClick={() => setSelected(row)}>
+                            View
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Pagination footer */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/70 px-4 py-3.5 sm:px-6">
+                <p className="text-xs text-muted">
+                  Showing {showingFrom}–{showingTo} of {rows.length}
+                </p>
+                <nav aria-label="Audit log pages" className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label="Previous page"
+                    disabled={currentPage <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    className="grid size-8 place-items-center rounded-lg border border-line bg-white text-heading transition-colors hover:border-violet/40 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ChevronLeft className="size-4" aria-hidden />
+                  </button>
+                  {pageNumbers.map((item, index) =>
+                    item === "ellipsis" ? (
+                      <span key={`ellipsis-${index}`} className="px-1 text-xs text-muted" aria-hidden>
+                        …
+                      </span>
+                    ) : (
+                      <button
+                        key={item}
+                        type="button"
+                        aria-current={item === currentPage ? "page" : undefined}
+                        onClick={() => setPage(item)}
+                        className={`grid size-8 place-items-center rounded-lg text-xs font-semibold transition-colors ${
+                          item === currentPage
+                            ? "bg-navy text-white shadow-sm"
+                            : "border border-line bg-white text-heading hover:border-violet/40"
+                        }`}
+                      >
+                        {item}
+                      </button>
+                    ),
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Next page"
+                    disabled={currentPage >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    className="grid size-8 place-items-center rounded-lg border border-line bg-white text-heading transition-colors hover:border-violet/40 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ChevronRight className="size-4" aria-hidden />
+                  </button>
+                </nav>
+              </div>
+            </>
           )}
         </Card>
       )}
       {selected && <AuditDetail row={selected} onClose={() => setSelected(null)} />}
     </>
   );
+}
+
+function splitAuditDateTime(value: string | null | undefined): [string, string] {
+  if (!value) return ["—", ""];
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return ["—", ""];
+  const datePart = parsed.toLocaleDateString("en-PH", {
+    timeZone: MANILA_TIME_ZONE,
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+  const timePart = parsed.toLocaleTimeString("en-PH", {
+    timeZone: MANILA_TIME_ZONE,
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  return [`${datePart},`, timePart];
+}
+
+function visiblePages(current: number, total: number): Array<number | "ellipsis"> {
+  if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);
+  if (current <= 3) return [1, 2, 3, 4, "ellipsis", total];
+  if (current >= total - 2) return [1, "ellipsis", total - 3, total - 2, total - 1, total];
+  return [1, "ellipsis", current - 1, current, current + 1, "ellipsis", total];
 }
 
 function AuditDetail({ row, onClose }: { row: AuditRecord; onClose: () => void }) {

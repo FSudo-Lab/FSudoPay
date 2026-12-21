@@ -433,3 +433,29 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 - QA: re-test HR #1 changing HR #2's daily fee on a day HR #2 has timed in. The new fee should show right after saving, and a notification should be added.
 - Audit rows a-97 to a-105 for Ellie and a-126, a-127, a-129 for JJ show a wrong "before" amount (the locked attendance fee). They cannot be edited.
 - Migration 027 (T-034) is still not run on Supabase, so saves use the fallback path.
+
+## T-037 — Minor UI Revisions 2
+
+- Priority: P2 - Medium. Type: Bug. Role: HR.
+- Ticket branch: `bug/T-037-Minor-UI-Revisions-2`. Base: `development` at `9c2f176`.
+- Evidence: On mobile, the HR Audit Log (`/admin/audit`) stacked filters awkwardly (`Search name` narrow above the pills, `Action` and `Date` vertically with inline labels), centered the `Activity` header, clipped the `What happened` column off the right side of the card via a `min-w-[44rem]` table, and had no pagination.
+
+### Implementation
+
+- Reordered and styled mobile filters on `/admin/audit`: `All | HR | Employees` pill toggle on top, full-width `Search name` input underneath, and a 2-column side-by-side grid for `Action` and `Date` with top-aligned labels (preserving the single-row filter bar on desktop `md:`).
+- Left-aligned the `Activity (N)` card header and added a compact, viewport-fitting 3-column mobile layout (`WHEN` | `DONE BY` | `WHAT`) with a soft `bg-violet/10` header strip, 2-line `Asia/Manila` date/time (`splitAuditDateTime`), stacked name + role pill, and tappable rows that still open the `AuditDetail` dialog — eliminating horizontal overflow on phones while keeping the full 5-column table on `md:` and up.
+- Added client-side pagination (`PAGE_SIZE = 10`) with a `Showing X–Y of N` footer and `<` / numbered / `>` page buttons, automatically resetting to page 1 when filters change.
+
+### Files changed
+
+- `frontend/app/admin/audit/page.tsx` — responsive filter layout, compact 3-column mobile Activity view with zero horizontal clipping, soft violet table header, and 10-per-page pagination footer.
+- `docs/context-file-tickets.md` — adds the T-037 section.
+
+### Verification
+
+- Frontend: `npx tsc --noEmit` (0 errors) and `npm run build` (25/25 routes clean).
+- Browser (desktop `1280×800` and mobile `390×844`, local dev servers, `admin@fsudopay.demo`): verified `/admin/audit` matches the UI Revisions 2 mobile layout with zero horizontal overflow, clean filter rows, 3-column `WHEN / DONE BY / WHAT` list, working detail modal, and pagination footer, and clean 5-column desktop table with zero console errors.
+
+### Pending
+
+- None.

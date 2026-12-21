@@ -154,6 +154,7 @@ export default function AuditPage() {
                 value={action}
                 onChange={(event) => setAction(event.target.value)}
                 aria-label="Filter by action"
+                style={{ appearance: "none", WebkitAppearance: "none", MozAppearance: "none", backgroundImage: "none" }}
                 className="w-full cursor-pointer appearance-none rounded-full border border-line bg-white py-2 pr-9 pl-3.5 text-sm font-medium text-heading focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 md:max-w-56 md:pl-4"
               >
                 {ACTIONS.map((item) => (
@@ -189,7 +190,7 @@ export default function AuditPage() {
           <LoadError message={error} onRetry={() => setListTick((n) => n + 1)} />
         </Card>
       ) : (
-        <Card className="overflow-hidden p-0">
+        <Card className="overflow-hidden p-0!">
           <h2 className="px-4 pt-5 text-left text-lg font-bold text-heading sm:px-6 sm:pt-6 sm:text-xl">
             Activity <span className="ml-1 text-sm font-normal text-muted sm:text-base">({rows.length})</span>
           </h2>
@@ -199,7 +200,7 @@ export default function AuditPage() {
             <>
               {/* Compact 3-column mobile layout — fits viewport without horizontal scrolling */}
               <div className="mt-3 px-3 pb-2 md:hidden">
-                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)_minmax(0,1.15fr)] gap-2 rounded-xl bg-violet/10 px-3 py-2.5 text-[11px] font-semibold tracking-[0.06em] text-navy uppercase">
+                <div className="grid grid-cols-[minmax(0,1.05fr)_minmax(0,1.05fr)_minmax(0,1.15fr)] gap-2 rounded-xl bg-violet/10 px-3 py-2.5 text-[11px] font-semibold tracking-[0.06em] text-navy uppercase">
                   <span>When</span>
                   <span>Done by</span>
                   <span>What</span>
@@ -212,10 +213,10 @@ export default function AuditPage() {
                         key={row.id}
                         type="button"
                         onClick={() => setSelected(row)}
-                        className="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)_minmax(0,1.15fr)] gap-2 px-3 py-3 text-left transition-colors hover:bg-paper/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+                        className="grid w-full grid-cols-[minmax(0,1.05fr)_minmax(0,1.05fr)_minmax(0,1.15fr)] gap-2 px-3 py-3 text-left transition-colors hover:bg-paper/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
                       >
                         <span className="min-w-0 text-xs leading-snug text-heading">
-                          <span className="block">{datePart}</span>
+                          <span className="block whitespace-nowrap">{datePart}</span>
                           {timePart ? <span className="block text-muted">{timePart}</span> : null}
                         </span>
                         <span className="min-w-0">

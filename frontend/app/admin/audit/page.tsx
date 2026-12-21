@@ -6,7 +6,7 @@ import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner } from "@/
 import { api, type AuditRecord } from "@/lib/api";
 import { useRequireRole } from "@/lib/auth";
 import { loadErrorMessage } from "@/lib/errors";
-import { formatDateTime, formatPeso, formatWorkWeek } from "@/lib/format";
+import { formatDateTime, formatPeso, formatTimeOfDay, formatWorkWeek } from "@/lib/format";
 
 const ACTIONS = [
   { value: "", label: "All actions" },
@@ -55,6 +55,9 @@ const FIELD_LABELS: Record<string, string> = {
   decision_note: "Decision note",
   schedule: "Schedule",
   work_date: "Work date",
+  hours: "Hours",
+  time_from: "From",
+  time_to: "To",
   day_length: "Length",
 };
 
@@ -281,6 +284,24 @@ function formatAuditValue(key: string, value: unknown): string {
   }
   if (key === "work_days" && Array.isArray(value)) return formatWorkWeek(value.filter((day) => typeof day === "number"));
   if (key === "holidays" && Array.isArray(value)) return value.length ? value.map(String).join(", ") : "None";
+  if ((key === "time_from" || key === "time_to") && typeof value === "string") {
+    return formatTimeOfDay(value);
+  }
+  if (key === "day_length" && typeof value === "string") {
+    if (value === "half") return "Half day";
+    if (value === "whole") return "Whole day";
+  }
+  if (key === "schedule" && Array.isArray(value)) {
+    return value
+      .map((item) => {
+        if (!item || typeof item !== "object") return String(item);
+        const slot = item as { work_date?: string; time_from?: string; time_to?: string };
+        const range = slot.time_from && slot.time_to ? `${formatTimeOfDay(slot.time_from)} to ${formatTimeOfDay(slot.time_to)}` : "";
+        return slot.work_date && range ? `${slot.work_date}: ${range}` : range || String(slot.work_date || "");
+      })
+      .filter(Boolean)
+      .join(", ") || "—";
+  }
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 }

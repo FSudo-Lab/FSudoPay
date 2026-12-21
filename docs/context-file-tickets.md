@@ -433,3 +433,44 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 - QA: re-test HR #1 changing HR #2's daily fee on a day HR #2 has timed in. The new fee should show right after saving, and a notification should be added.
 - Audit rows a-97 to a-105 for Ellie and a-126, a-127, a-129 for JJ show a wrong "before" amount (the locked attendance fee). They cannot be edited.
 - Migration 027 (T-034) is still not run on Supabase, so saves use the fallback path.
+
+## T-038 — Overtime From and To Times
+
+- Priority: Medium. Type: Feature. Role: HR & Employee.
+- Ticket branch: `feature/T-038-Overtime-From-and-To-Times`. Base: `development` at `9c2f176`.
+- Evidence: HR's overtime request form only offered "Whole day" or "Half day" with no start/end times or total hours, while the employee overtime form used a native `<input type="time">` picker that accepted times outside 8:00 AM–10:00 PM and silently coerced morning `To` times into PM (`asAfternoon`).
+
+### Implementation
+
+- Added migration `database/migrations/028_hr_overtime_times.sql` adding `time_from` and `time_to` (`text not null default ''`) to `public.hr_overtime_requests` and relaxing `day_length` to allow `''` (default `''`) so older Whole day / Half day records stay readable.
+- Added shared overtime time constants and helpers in `backend/app/clock.py`: `format_time_12h`, `format_overtime_window`, `shift_end_minutes`, and `validate_overtime_times` enforcing 8:00 AM–10:00 PM bounds, 30-minute steps, `To > From`, minimum 1-hour duration, start at or after shift end on work days (latest shift end across selected employees when HR picks multiple), and maximum 8 hours on rest days.
+- Wired server-side validation into both `POST /overtime-requests` (HR) and `POST /me/requests` (employee) in `backend/app/routers/employees.py`, and updated `backend/app/schemas.py`, `backend/app/store.py`, `backend/app/cloud_store.py`, and `backend/app/services/audit.py` so `time_from`/`time_to` are persisted, 12-hour windows (`"6:00 PM to 9:00 PM"`) appear in notifications and audit logs, legacy Whole day / Half day records still display their original length, and accepted HR overtime requests control automatic time-out (capped at 10:00 PM) just like approved employee overtime requests.
+- Created shared `frontend/components/overtime-time-fields.tsx` (`OvertimeTimeFields` + pure window/option/formatting helpers) and used it on both HR's overtime modal (`frontend/app/admin/requests/page.tsx`) and the employee's overtime form (`frontend/app/requests/page.tsx`): 12-hour 30-minute `From`/`To` dropdowns that filter to valid times per work day vs rest day (and latest shift end across multiple employees), clear invalid `To` selections when `From`/employee/date changes, display live total hours and max available hours, and remove `asAfternoon` so morning `To` times save as-is.
+- Updated `frontend/lib/api.ts` and `frontend/app/admin/audit/page.tsx` to send/display `time_from`/`time_to` and 12-hour formatted overtime windows across HR lists/details, employee "From HR" and own requests, notifications, and audit log.
+
+### Files changed
+
+- `database/migrations/028_hr_overtime_times.sql` — adds `time_from`/`time_to` columns and allows empty `day_length` on `hr_overtime_requests`.
+- `database/README.md` and `database/SCHEMA.md` — document migration `028`.
+- `backend/app/clock.py` — adds overtime window constants, 12-hour formatting, shift-end lookup, and `validate_overtime_times`.
+- `backend/app/schemas.py` — adds `time_from`/`time_to` to `HrOvertimeCreate` and `HrOvertimeOut`.
+- `backend/app/routers/employees.py` — validates overtime windows on both HR and employee overtime endpoints.
+- `backend/app/store.py` and `backend/app/cloud_store.py` — persist `time_from`/`time_to`, format 12-hour notifications, include accepted HR overtime in auto time-out/overtime lookups, and invalidate overtime/month cache on HR overtime decisions.
+- `backend/app/services/audit.py` — formats 12-hour overtime windows in `overtime.sent` and `overtime.accepted`/`overtime.rejected` audit rows.
+- `backend/tests/test_api.py` — updates existing overtime tests and adds T-038 tests for validation on both forms, multi-employee latest shift end, morning `To` preservation, 12-hour notifications/audit, accepted HR overtime auto time-out, and legacy Whole/Half day compatibility.
+- `frontend/components/overtime-time-fields.tsx` — shared `From`/`To` 12-hour 30-min dropdown component and overtime formatting helpers.
+- `frontend/lib/api.ts` — adds `time_from`/`time_to` to `HrOvertimeRecord` and `sendHrOvertime`.
+- `frontend/app/admin/requests/page.tsx` — replaces Whole day / Half day with `OvertimeTimeFields` and renders 12-hour windows (with legacy fallback).
+- `frontend/app/requests/page.tsx` — replaces `<input type="time">` with `OvertimeTimeFields`, removes `asAfternoon`, loads employee `work_days`, and renders 12-hour windows.
+- `frontend/app/admin/audit/page.tsx` — formats overtime `hours`/`time_from`/`time_to`/`schedule` fields in 12-hour format.
+
+### Verification
+
+- `cd backend; pytest -q` — 97 passed, 0 failed.
+- `cd frontend; npx.cmd tsc --noEmit; npm.cmd run build` — 0 TypeScript/lint errors, clean production build (25/25 routes).
+- Ran `database/migrations/028_hr_overtime_times.sql` on Supabase (`FSudoPay/FSudoLab`) and verified `day_length`, `time_from`, and `time_to` columns (`text`, default `''::text`).
+- Verified in browser at `http://localhost:3000` on desktop (`1280×800`) and mobile (`390×844`): HR modal (`/admin/requests`) and employee form (`/requests`) use identical 12-hour 30-min `From`/`To` dropdowns, work-day (`5:00 PM`–`9:00 PM`, `"Up to 5 hours available"`) and rest-day (`8:00 AM`–`9:00 PM`, `"Up to 8 hours available"`, `8:00 AM` caps `To` at `4:00 PM`, `3:00 PM` caps `To` at `10:00 PM`) rules work, changing `From` clears invalid `To`, live totals (`"3 hours"`, `"1.5 hours"`) update immediately, no horizontal overflow on mobile, zero console errors.
+
+### Pending
+
+- None.

@@ -3,6 +3,7 @@
 import { ChevronDown, Clock, Loader2, Search, Send, X } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Button, Card, ErrorNote, HolidayPayBadge, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
+import { formatOvertimeWindow, overtimeHoursLabel, OvertimeTimeFields } from "@/components/overtime-time-fields";
 import { api, notifyNotificationsChanged, type Employee, type EmployeeRequestRecord, type HrOvertimeRecord } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -41,7 +42,8 @@ export default function EmployeeRequests() {
   const [otOpen, setOtOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [otDate, setOtDate] = useState("");
-  const [otLength, setOtLength] = useState<"whole" | "half">("whole");
+  const [otFrom, setOtFrom] = useState("");
+  const [otTo, setOtTo] = useState("");
   const [otReason, setOtReason] = useState("");
   const [otReasonError, setOtReasonError] = useState("");
   const [otPickError, setOtPickError] = useState<string | null>(null);
@@ -198,6 +200,10 @@ export default function EmployeeRequests() {
       setOtPickError("Choose today or a later day.");
       return;
     }
+    if (!otFrom || !otTo) {
+      setOtPickError("Choose both a From time and a To time.");
+      return;
+    }
     if (!reason) {
       setOtReasonError("Reason is required.");
       setOtPickError(null);
@@ -224,7 +230,8 @@ export default function EmployeeRequests() {
       const result = await api.sendHrOvertime({
         employee_ids: otTargets.map((employee) => employee.id),
         work_date: otDate,
-        day_length: otLength,
+        time_from: otFrom,
+        time_to: otTo,
         reason: otReason.trim(),
       });
       const wait = 700 - (Date.now() - started);
@@ -252,7 +259,8 @@ export default function EmployeeRequests() {
     setOtDialog(null);
     setOtOpen(false);
     setOtDate("");
-    setOtLength("whole");
+    setOtFrom("");
+    setOtTo("");
     setOtReason("");
     setOtReasonError("");
     setOtPickError(null);
@@ -375,6 +383,7 @@ export default function EmployeeRequests() {
                               </span>
                             ),
                           },
+                          { label: "Hours", value: formatOvertimeWindow(row) },
                         ]}
                       />
                       <Button variant="outline" className="mt-3 w-full" onClick={() => setSelectedSent(row)}>View details</Button>
@@ -388,6 +397,7 @@ export default function EmployeeRequests() {
                         <th className="px-6 py-4">Employee</th>
                         <th className="px-4 py-4">Type</th>
                         <th className="px-4 py-4">Date</th>
+                        <th className="px-4 py-4">Hours</th>
                         <th className="px-4 py-4">Status</th>
                         <th className="px-6 py-4 text-center">Action</th>
                       </tr>
@@ -403,6 +413,7 @@ export default function EmployeeRequests() {
                               {row.holiday && <HolidayPayBadge />}
                             </span>
                           </td>
+                          <td className="px-4 py-4 text-heading">{formatOvertimeWindow(row)}</td>
                           <td className="px-4 py-4">
                             <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${overtimeStatusClass(row.status)}`}>
                               {overtimeStatusLabel(row.status)}
@@ -632,7 +643,7 @@ export default function EmployeeRequests() {
               </div>
             </div>
             {otPickError && <p className="mt-3 text-sm text-red-600">{otPickError}</p>}
-            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <div className="mt-4 space-y-4">
               <label className="block text-sm font-medium text-heading">
                 Work day
                 <input type="date" min={todayIso()} value={otDate} onChange={(event) => setOtDate(event.target.value)} aria-describedby={otHoliday ? "ot-holiday-note" : undefined} className="mt-1.5 w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20" />
@@ -642,14 +653,18 @@ export default function EmployeeRequests() {
                   </span>
                 )}
               </label>
-              <div>
-                <p className="text-sm font-medium text-heading">Length</p>
-                <div className="mt-1.5 flex gap-2">
-                  <LengthChoice current={otLength} value="whole" label="Whole day" onClick={setOtLength} />
-                  <LengthChoice current={otLength} value="half" label="Half day" onClick={setOtLength} />
-                </div>
-              </div>
-              <label className="block text-sm font-medium text-heading sm:col-span-2">
+              <OvertimeTimeFields
+                idPrefix="hr-ot"
+                workDate={otDate}
+                people={employees.filter((employee) => selectedIds.includes(employee.id))}
+                timeFrom={otFrom}
+                timeTo={otTo}
+                onChange={(nextFrom, nextTo) => {
+                  setOtFrom(nextFrom);
+                  setOtTo(nextTo);
+                }}
+              />
+              <label className="block text-sm font-medium text-heading">
                 Reason
                 <textarea
                   value={otReason}
@@ -693,11 +708,11 @@ export default function EmployeeRequests() {
               <SummaryLine label="Date" value={formatRequestDay(otDate)} />
               {otHoliday && <SummaryLine label="Pay" value="Double pay (holiday)" />}
               <SummaryLine
-                label="Length"
+                label="Hours"
                 value={
                   otDialog === "duplicate"
-                    ? (sent.find((row) => row.employee_id === otTargets[0].id && row.work_date === otDate)?.day_length === "half" ? "Half day" : "Whole day")
-                    : otLength === "whole" ? "Whole day" : "Half day"
+                    ? formatOvertimeWindow(sent.find((row) => row.employee_id === otTargets[0].id && row.work_date === otDate) ?? {})
+                    : `${formatOvertimeWindow({ time_from: otFrom, time_to: otTo })}${overtimeHoursLabel(otFrom, otTo) ? ` (${overtimeHoursLabel(otFrom, otTo)})` : ""}`
                 }
               />
               <SummaryLine
@@ -766,7 +781,14 @@ export default function EmployeeRequests() {
               <SummaryLine label="Type" value="Overtime" />
               <SummaryLine label="Date" value={formatRequestDay(selectedSent.work_date)} />
               {selectedSent.holiday && <SummaryLine label="Pay" value="Double pay (holiday)" />}
-              <SummaryLine label="Length" value={selectedSent.day_length === "half" ? "Half day" : "Whole day"} />
+              <SummaryLine
+                label="Hours"
+                value={
+                  selectedSent.time_from && selectedSent.time_to
+                    ? `${formatOvertimeWindow(selectedSent)} (${overtimeHoursLabel(selectedSent.time_from, selectedSent.time_to)})`
+                    : formatOvertimeWindow(selectedSent)
+                }
+              />
               <SummaryLine label="Reason" value={selectedSent.reason || "No reason given"} />
               <SummaryLine label="Status" value={overtimeStatusLabel(selectedSent.status)} />
               <SummaryLine label="Filed" value={formatDateTime(selectedSent.created_at)} />
@@ -1011,32 +1033,6 @@ function formatRequestDay(iso: string) {
     day: "numeric",
     year: "numeric",
   });
-}
-
-function LengthChoice({
-  current,
-  value,
-  label,
-  onClick,
-}: {
-  current: "whole" | "half";
-  value: "whole" | "half";
-  label: string;
-  onClick: (value: "whole" | "half") => void;
-}) {
-  const active = current === value;
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      onClick={() => onClick(value)}
-      className={`rounded-full border px-4 py-2 text-sm font-semibold transition ${
-        active ? "border-navy bg-navy text-white" : "border-line bg-white text-muted hover:text-violet"
-      }`}
-    >
-      {label}
-    </button>
-  );
 }
 
 function overtimeStatusLabel(status: string) {

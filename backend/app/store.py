@@ -28,6 +28,7 @@ from .clock import (
     approved_overtime_close,
     approved_overtime_windows,
     close_open_punch,
+    format_overtime_window,
     now_manila_iso,
     parse_punch_time,
     punch_complete,
@@ -210,7 +211,9 @@ def _apply(doc: dict) -> None:
                 "id": str(item["id"]),
                 "employee_id": str(item["employee_id"]),
                 "work_date": date.fromisoformat(str(item["work_date"])).isoformat(),
-                "day_length": str(item.get("day_length") or "whole"),
+                "day_length": str(item.get("day_length") or ("" if item.get("time_from") and item.get("time_to") else "whole")),
+                "time_from": str(item.get("time_from") or ""),
+                "time_to": str(item.get("time_to") or ""),
                 "reason": str(item.get("reason") or "").strip(),
                 "status": str(item.get("status") or "pending"),
                 "decision_note": str(item.get("decision_note") or "").strip(),
@@ -767,13 +770,34 @@ def _employee_id_for_user(user_id: str) -> str | None:
 def _approved_overtime(employee_id: str | None) -> list[dict]:
     if not employee_id:
         return []
-    return [
+    approved = [
         item
         for item in _state.get("employee_requests", [])
         if item.get("employee_id") == employee_id
         and item.get("type") == "overtime"
         and item.get("status") == "approved"
     ]
+    for item in _state.get("hr_overtime_requests", []):
+        if (
+            item.get("employee_id") == employee_id
+            and item.get("status") == "accepted"
+            and item.get("time_from")
+            and item.get("time_to")
+        ):
+            approved.append(
+                {
+                    "type": "overtime",
+                    "status": "approved",
+                    "schedule": [
+                        {
+                            "work_date": item["work_date"],
+                            "time_from": item["time_from"],
+                            "time_to": item["time_to"],
+                        }
+                    ],
+                }
+            )
+    return approved
 
 
 def _auto_close_at(employee_id: str | None, work_date: date | str):
@@ -2209,13 +2233,23 @@ def list_hr_overtime(employee_id: str | None = None) -> list[dict]:
     return sorted(rows, key=lambda item: item["created_at"], reverse=True)
 
 
-def add_hr_overtime(*, employee_ids: list[str], work_date: str, day_length: str, reason: str) -> dict:
+def add_hr_overtime(
+    *,
+    employee_ids: list[str],
+    work_date: str,
+    day_length: str = "",
+    time_from: str = "",
+    time_to: str = "",
+    reason: str,
+) -> dict:
     unique_ids = list(dict.fromkeys(employee_ids))
     if (cloud := _cloud()) is not None:
         return _cloud_overtime(lambda: cloud.add_hr_overtime(
             employee_ids=unique_ids,
             work_date=work_date,
             day_length=day_length,
+            time_from=time_from,
+            time_to=time_to,
             reason=reason,
         ))
     with _lock:
@@ -2243,6 +2277,8 @@ def add_hr_overtime(*, employee_ids: list[str], work_date: str, day_length: str,
                 "employee_id": employee_id,
                 "work_date": work_date,
                 "day_length": day_length,
+                "time_from": time_from,
+                "time_to": time_to,
                 "reason": reason.strip(),
                 "status": "pending",
                 "decision_note": "",
@@ -2254,10 +2290,10 @@ def add_hr_overtime(*, employee_ids: list[str], work_date: str, day_length: str,
             created.append(_public_hr_overtime(item))
         if created:
             names = ", ".join(row["name"] or "Employee" for row in created)
-            length = "a half day" if day_length == "half" else "a whole day"
+            window = format_overtime_window(time_from, time_to, day_length)
             _push_notification(
                 "Overtime requested",
-                f"HR asked {names} to work on {work_date} for {length}.",
+                f"HR asked {names} to work on {work_date} ({window}).",
                 "payroll",
             )
             _save()
@@ -2280,10 +2316,11 @@ def set_hr_overtime_status(request_id: str, employee_id: str, status: str, decis
         employee = _state["employees"].get(employee_id, {})
         name = employee.get("name", "Employee")
         verb = "accepted" if status == "accepted" else "rejected"
+        window = format_overtime_window(str(item.get("time_from") or ""), str(item.get("time_to") or ""), str(item.get("day_length") or ""))
         detail = f" {decision_note.strip()}" if decision_note.strip() else ""
         _push_notification(
             "Overtime updated",
-            f"{name} {verb} the overtime request for {item['work_date']}.{detail}",
+            f"{name} {verb} the overtime request for {item['work_date']} ({window}).{detail}",
             "payroll",
         )
         _save()

@@ -13,6 +13,12 @@ TIME_IN_OPENS = (7, 50)
 TIME_IN_OPENS_MESSAGE = "Time in opens at 7:50 AM."
 WORKDAY_ENDS = (17, 0)
 TIME_OUT_CLOSES = (22, 0)
+OT_EARLIEST = (8, 0)
+OT_LATEST_START = (21, 0)
+OT_LATEST_END = (22, 0)
+OT_MIN_MINUTES = 60
+OT_REST_DAY_MAX_MINUTES = 8 * 60
+OT_STEP_MINUTES = 30
 TIME_WINDOW_CLOSED_MESSAGE = "Time out is automatic at 10:00 PM."
 FULL_DAY_HOURS = 8
 LUNCH_HOURS = 1.0
@@ -371,3 +377,80 @@ def correct_time_out(row: dict | None, work_date: date | str, value: str) -> str
     row["breaks"] = breaks
     row["needs_review"] = False
     return None
+
+
+def _parse_hhmm(value: object) -> tuple[int, int] | None:
+    parts = str(value or "").strip().split(":")
+    if len(parts) < 2:
+        return None
+    try:
+        hour = int(parts[0])
+        minute = int(parts[1])
+    except ValueError:
+        return None
+    if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+        return None
+    return hour, minute
+
+
+def format_time_12h(value: str) -> str:
+    parsed = _parse_hhmm(value)
+    if parsed is None:
+        return str(value or "")
+    hour, minute = parsed
+    period = "AM" if hour < 12 else "PM"
+    h12 = hour % 12 or 12
+    return f"{h12}:{minute:02d} {period}"
+
+
+def format_overtime_window(time_from: str = "", time_to: str = "", day_length: str = "") -> str:
+    if str(time_from or "").strip() and str(time_to or "").strip():
+        return f"{format_time_12h(time_from)} to {format_time_12h(time_to)}"
+    if str(day_length or "").strip() == "half":
+        return "Half day"
+    return "Whole day"
+
+
+def shift_end_minutes(employee: dict | None) -> int:
+    if employee:
+        parsed = _parse_hhmm(employee.get("shift_end"))
+        if parsed is not None:
+            return parsed[0] * 60 + parsed[1]
+    return WORKDAY_ENDS[0] * 60 + WORKDAY_ENDS[1]
+
+
+def validate_overtime_times(
+    time_from: str,
+    time_to: str,
+    *,
+    rest_day: bool,
+    shift_end_min: int | None = None,
+) -> tuple[str, str] | str:
+    """Validate overtime From/To times. Returns normalized (HH:MM, HH:MM) or an error message."""
+    start_parts = _parse_hhmm(time_from)
+    end_parts = _parse_hhmm(time_to)
+    if start_parts is None or end_parts is None:
+        return "Times must look like HH:MM."
+    start_min = start_parts[0] * 60 + start_parts[1]
+    end_min = end_parts[0] * 60 + end_parts[1]
+    earliest = OT_EARLIEST[0] * 60 + OT_EARLIEST[1]
+    latest_end = OT_LATEST_END[0] * 60 + OT_LATEST_END[1]
+    if start_min < earliest or start_min > latest_end or end_min < earliest or end_min > latest_end:
+        return "Overtime times must be between 8:00 AM and 10:00 PM."
+    if start_min % OT_STEP_MINUTES != 0 or end_min % OT_STEP_MINUTES != 0:
+        return "Overtime times must be in 30-minute steps."
+    if end_min <= start_min:
+        return "The end time has to be after the start time."
+    if end_min - start_min < OT_MIN_MINUTES:
+        return "Overtime must be at least 1 hour long."
+    if not rest_day:
+        min_start = shift_end_min if shift_end_min is not None else WORKDAY_ENDS[0] * 60 + WORKDAY_ENDS[1]
+        if start_min < min_start:
+            label = format_time_12h(f"{min_start // 60:02d}:{min_start % 60:02d}")
+            return f"Overtime on a work day cannot start before the shift ends ({label})."
+    elif end_min - start_min > OT_REST_DAY_MAX_MINUTES:
+        return "Rest-day overtime can be at most 8 hours."
+    return (
+        f"{start_parts[0]:02d}:{start_parts[1]:02d}",
+        f"{end_parts[0]:02d}:{end_parts[1]:02d}",
+    )

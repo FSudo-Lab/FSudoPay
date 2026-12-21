@@ -2059,8 +2059,9 @@ def _saved_schedule(raw) -> list[dict]:
         rows.append(
             {
                 "work_date": date.fromisoformat(str(item["work_date"])).isoformat(),
-                "time_from": str(item["time_from"])[:5],
-                "time_to": str(item["time_to"])[:5],
+                "time_from": str(item.get("time_from") or "")[:5],
+                "time_to": str(item.get("time_to") or "")[:5],
+                "period": str(item.get("period") or ""),
             }
         )
     return rows

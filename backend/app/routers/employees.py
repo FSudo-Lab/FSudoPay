@@ -491,16 +491,23 @@ def _clock(value: str) -> str:
     return f"{hour:02d}:{minute:02d}"
 
 
-def _overtime_schedule(request_type: str, start: date, end: date, items: list, employee: dict | None = None) -> list[dict]:
-    if request_type != "overtime":
-        return []
+def _request_days(start: date, end: date, limit_message: str) -> list[str]:
     expected: list[str] = []
     cursor = start
     while cursor <= end:
         expected.append(cursor.isoformat())
         cursor += timedelta(days=1)
         if len(expected) > 31:
-            raise HTTPException(422, "Overtime can cover at most 31 days")
+            raise HTTPException(422, limit_message)
+    return expected
+
+
+def _overtime_schedule(request_type: str, start: date, end: date, items: list, employee: dict | None = None) -> list[dict]:
+    if request_type == "half-day":
+        return _half_day_schedule(start, end, items)
+    if request_type != "overtime":
+        return []
+    expected = _request_days(start, end, "Overtime can cover at most 31 days")
     work_days = {int(d) for d in ((employee or {}).get("work_days") or [])}
     shift_end = shift_end_minutes(employee)
     by_day: dict[str, dict] = {}
@@ -515,9 +522,26 @@ def _overtime_schedule(request_type: str, start: date, end: date, items: list, e
         if isinstance(checked, str):
             raise HTTPException(422, checked)
         start_time, end_time = checked
-        by_day[day] = {"work_date": day, "time_from": start_time, "time_to": end_time}
+        by_day[day] = {"work_date": day, "time_from": start_time, "time_to": end_time, "period": ""}
     if set(by_day) != set(expected):
         raise HTTPException(422, "Enter a start and end time for each overtime day")
+    return [by_day[day] for day in expected]
+
+
+def _half_day_schedule(start: date, end: date, items: list) -> list[dict]:
+    expected = _request_days(start, end, "Half day can cover at most 31 days")
+    by_day: dict[str, dict] = {}
+    for item in items:
+        try:
+            day = date.fromisoformat(item.work_date).isoformat()
+        except ValueError:
+            raise HTTPException(422, "Half day dates must look like YYYY-MM-DD") from None
+        period = str(item.period or "").strip().lower()
+        if period not in {"morning", "afternoon"}:
+            raise HTTPException(422, "Choose morning or afternoon for each half day")
+        by_day[day] = {"work_date": day, "time_from": "", "time_to": "", "period": period}
+    if set(by_day) != set(expected):
+        raise HTTPException(422, "Choose morning or afternoon for each half day")
     return [by_day[day] for day in expected]
 
 
@@ -662,21 +686,12 @@ def create_overtime_requests(body: HrOvertimeCreate, user: dict = Depends(auth.r
     time_to = body.time_to.strip()
     if not time_from or not time_to:
         raise HTTPException(422, "Choose both a From time and a To time.")
-    # Validate against every selected employee's schedule/shift end (latest shift end wins)
     unique_ids = list(dict.fromkeys(body.employee_ids))
     employees = [store.get_employee(emp_id) for emp_id in unique_ids]
     if any(emp is None for emp in employees):
         raise HTTPException(404, "Employee not found")
-    workday_ends: list[int] = []
-    for emp in employees:
-        assert emp is not None
-        work_days = {int(d) for d in (emp.get("work_days") or [])}
-        is_rest = bool(work_days) and work_date.weekday() not in work_days
-        if not is_rest:
-            workday_ends.append(shift_end_minutes(emp))
-    all_rest = len(workday_ends) == 0
-    latest_shift_end = max(workday_ends) if workday_ends else None
-    checked = validate_overtime_times(time_from, time_to, rest_day=all_rest, shift_end_min=latest_shift_end)
+    # HR can ask someone in from 8:00 AM, including a holiday or a rest day.
+    checked = validate_overtime_times(time_from, time_to, rest_day=False, full_day=True)
     if isinstance(checked, str):
         raise HTTPException(422, checked)
     norm_from, norm_to = checked

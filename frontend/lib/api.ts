@@ -34,6 +34,7 @@ export interface RequestHours {
   work_date: string;
   time_from: string;
   time_to: string;
+  period?: string;
 }
 
 export interface EmployeeRequestRecord {

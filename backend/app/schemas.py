@@ -205,8 +205,9 @@ class TotalUpdate(BaseModel):
 
 class RequestHours(BaseModel):
     work_date: str
-    time_from: str
-    time_to: str
+    time_from: str = ""
+    time_to: str = ""
+    period: str = ""
 
 
 class EmployeeRequestOut(BaseModel):

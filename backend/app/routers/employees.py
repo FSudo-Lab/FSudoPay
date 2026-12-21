@@ -5,7 +5,7 @@ from collections.abc import Callable
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import auth, store
-from ..clock import today_manila
+from ..clock import shift_end_minutes, today_manila, validate_overtime_times
 from ..services import audit, mail
 from ..schemas import (
     EmployeeCreate,
@@ -491,7 +491,7 @@ def _clock(value: str) -> str:
     return f"{hour:02d}:{minute:02d}"
 
 
-def _overtime_schedule(request_type: str, start: date, end: date, items: list) -> list[dict]:
+def _overtime_schedule(request_type: str, start: date, end: date, items: list, employee: dict | None = None) -> list[dict]:
     if request_type != "overtime":
         return []
     expected: list[str] = []
@@ -501,16 +501,20 @@ def _overtime_schedule(request_type: str, start: date, end: date, items: list) -
         cursor += timedelta(days=1)
         if len(expected) > 31:
             raise HTTPException(422, "Overtime can cover at most 31 days")
+    work_days = {int(d) for d in ((employee or {}).get("work_days") or [])}
+    shift_end = shift_end_minutes(employee)
     by_day: dict[str, dict] = {}
     for item in items:
         try:
-            day = date.fromisoformat(item.work_date).isoformat()
+            day_obj = date.fromisoformat(item.work_date)
+            day = day_obj.isoformat()
         except ValueError:
             raise HTTPException(422, "Overtime dates must look like YYYY-MM-DD") from None
-        start_time = _clock(item.time_from)
-        end_time = _clock(item.time_to)
-        if end_time <= start_time:
-            raise HTTPException(422, "The end time has to be after the start time")
+        rest_day = bool(work_days) and day_obj.weekday() not in work_days
+        checked = validate_overtime_times(item.time_from, item.time_to, rest_day=rest_day, shift_end_min=shift_end)
+        if isinstance(checked, str):
+            raise HTTPException(422, checked)
+        start_time, end_time = checked
         by_day[day] = {"work_date": day, "time_from": start_time, "time_to": end_time}
     if set(by_day) != set(expected):
         raise HTTPException(422, "Enter a start and end time for each overtime day")
@@ -551,9 +555,11 @@ def create_my_request(body: EmployeeRequestCreate, user: dict = Depends(auth.cur
     if body.type not in REQUEST_TYPES:
         raise HTTPException(422, "Request type must be leave, overtime, or half-day")
     start_date, end_date = _leave_dates(body.start_date, body.end_date)
-    schedule = _overtime_schedule(body.type, start_date, end_date, body.schedule)
+    employee_id = _employee_id(user)
+    employee = store.get_employee(employee_id) if body.type == "overtime" else None
+    schedule = _overtime_schedule(body.type, start_date, end_date, body.schedule, employee)
     created = _ready(lambda: store.add_employee_request(
-        employee_id=_employee_id(user),
+        employee_id=employee_id,
         request_type=body.type,
         start_date=start_date.isoformat(),
         end_date=end_date.isoformat(),
@@ -614,18 +620,40 @@ def list_overtime_requests(_: dict = Depends(auth.require_admin)) -> list[dict]:
 
 @router.post("/overtime-requests", response_model=HrOvertimeBatch, status_code=201)
 def create_overtime_requests(body: HrOvertimeCreate, user: dict = Depends(auth.require_admin)) -> dict:
-    if body.day_length not in {"whole", "half"}:
-        raise HTTPException(422, "Length must be a whole day or a half day")
     try:
         work_date = date.fromisoformat(body.work_date)
     except ValueError:
         raise HTTPException(422, "The work day must look like YYYY-MM-DD")
     if work_date < today_manila():
         raise HTTPException(422, "Choose today or a later day.")
+    time_from = body.time_from.strip()
+    time_to = body.time_to.strip()
+    if not time_from or not time_to:
+        raise HTTPException(422, "Choose both a From time and a To time.")
+    # Validate against every selected employee's schedule/shift end (latest shift end wins)
+    unique_ids = list(dict.fromkeys(body.employee_ids))
+    employees = [store.get_employee(emp_id) for emp_id in unique_ids]
+    if any(emp is None for emp in employees):
+        raise HTTPException(404, "Employee not found")
+    workday_ends: list[int] = []
+    for emp in employees:
+        assert emp is not None
+        work_days = {int(d) for d in (emp.get("work_days") or [])}
+        is_rest = bool(work_days) and work_date.weekday() not in work_days
+        if not is_rest:
+            workday_ends.append(shift_end_minutes(emp))
+    all_rest = len(workday_ends) == 0
+    latest_shift_end = max(workday_ends) if workday_ends else None
+    checked = validate_overtime_times(time_from, time_to, rest_day=all_rest, shift_end_min=latest_shift_end)
+    if isinstance(checked, str):
+        raise HTTPException(422, checked)
+    norm_from, norm_to = checked
     result = _ready(lambda: store.add_hr_overtime(
-        employee_ids=body.employee_ids,
+        employee_ids=unique_ids,
         work_date=work_date.isoformat(),
-        day_length=body.day_length,
+        day_length="",
+        time_from=norm_from,
+        time_to=norm_to,
         reason=body.reason.strip(),
     ))
     if result["missing"]:

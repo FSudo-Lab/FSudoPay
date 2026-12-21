@@ -4,6 +4,7 @@ import { ChevronDown, Loader2, Paperclip, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { Button, Card, ErrorNote, HolidayPayBadge, LoadError, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
+import { formatOvertimeWindow, overtimeHoursLabel, OvertimeTimeFields } from "@/components/overtime-time-fields";
 import { api, notifyNotificationsChanged, type EmployeeRequestRecord, type HrOvertimeRecord, type RequestHours } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -70,15 +71,6 @@ function formatRequestDay(value: string): string {
   });
 }
 
-function asAfternoon(value: string): string {
-  const [hourText, minuteText] = value.split(":");
-  const hour = Number(hourText);
-  const minute = Number(minuteText);
-  if (!Number.isInteger(hour) || !Number.isInteger(minute)) return "17:00";
-  const afternoon = hour < 12 ? hour + 12 : hour;
-  return `${String(afternoon).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-}
-
 function daysInRange(from: string, to: string): string[] {
   if (!from || !to || to < from) return [];
   const [startYear, startMonth, startDay] = from.split("-").map(Number);
@@ -123,6 +115,7 @@ export default function RequestsPage() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [dayTimes, setDayTimes] = useState<Record<string, { from: string; to: string }>>({});
+  const [workDays, setWorkDays] = useState<number[]>([0, 1, 2, 3, 4]);
   const [reason, setReason] = useState("");
   const [attachment, setAttachment] = useState<{ name: string; dataUrl: string } | null>(null);
   const [formError, setFormError] = useState("");
@@ -151,6 +144,17 @@ export default function RequestsPage() {
         setRequestsError(loadErrorMessage(error, "your requests"));
       });
   }, [ready, reloadKey]);
+
+  useEffect(() => {
+    if (!ready) return;
+    api
+      .mySalaries()
+      .then((rows) => {
+        const days = rows[0]?.work_days;
+        if (Array.isArray(days) && days.length > 0) setWorkDays(days);
+      })
+      .catch(() => undefined);
+  }, [ready]);
 
   useEffect(() => {
     if (!ready) return;
@@ -241,9 +245,13 @@ export default function RequestsPage() {
     if (overtimeDays.length > 31) { setFormError("Overtime can cover at most 31 days."); return; }
     const schedule = overtimeDays.map((day) => ({
       work_date: day,
-      time_from: dayTimes[day]?.from || "08:00",
-      time_to: asAfternoon(dayTimes[day]?.to || "17:00"),
+      time_from: dayTimes[day]?.from || "",
+      time_to: dayTimes[day]?.to || "",
     }));
+    if (schedule.some((item) => !item.time_from || !item.time_to)) {
+      setFormError("Choose both a From time and a To time for each overtime day.");
+      return;
+    }
     if (schedule.some((item) => item.time_to <= item.time_from)) {
       setFormError("The end time has to be after the start time.");
       return;
@@ -385,36 +393,19 @@ export default function RequestsPage() {
                   {daysInRange(dateFrom, dateTo).slice(0, 31).map((day) => (
                     <div key={day} className="rounded-xl border border-line px-3 py-3">
                       <p className="mb-2 text-sm font-medium text-heading">{formatRequestDay(day)}</p>
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <label className="block text-sm font-medium text-heading">
-                          From
-                          <input
-                            type="time"
-                            value={dayTimes[day]?.from ?? "08:00"}
-                            onChange={(event) =>
-                              setDayTimes((current) => ({
-                                ...current,
-                                [day]: { from: event.target.value, to: asAfternoon(current[day]?.to || "17:00") },
-                              }))
-                            }
-                            className="mt-1.5 w-full rounded-xl border border-line bg-white px-3 py-2.5 text-sm font-normal text-heading focus:outline-none focus:ring-2 focus:ring-violet/40"
-                          />
-                        </label>
-                        <label className="block text-sm font-medium text-heading">
-                          To
-                          <input
-                            type="time"
-                            value={asAfternoon(dayTimes[day]?.to || "17:00")}
-                            onChange={(event) =>
-                              setDayTimes((current) => ({
-                                ...current,
-                                [day]: { from: current[day]?.from ?? "08:00", to: asAfternoon(event.target.value) },
-                              }))
-                            }
-                            className="mt-1.5 w-full rounded-xl border border-line bg-white px-3 py-2.5 text-sm font-normal text-heading focus:outline-none focus:ring-2 focus:ring-violet/40"
-                          />
-                        </label>
-                      </div>
+                      <OvertimeTimeFields
+                        idPrefix={`emp-ot-${day}`}
+                        workDate={day}
+                        people={[{ work_days: workDays }]}
+                        timeFrom={dayTimes[day]?.from ?? ""}
+                        timeTo={dayTimes[day]?.to ?? ""}
+                        onChange={(nextFrom, nextTo) =>
+                          setDayTimes((current) => ({
+                            ...current,
+                            [day]: { from: nextFrom, to: nextTo },
+                          }))
+                        }
+                      />
                     </div>
                   ))}
                 </div>
@@ -554,7 +545,7 @@ export default function RequestsPage() {
                           </span>
                         ),
                       },
-                      { label: "Length", value: row.day_length === "half" ? "Half day" : "Whole day" },
+                      { label: "Hours", value: formatOvertimeWindow(row) },
                     ]}
                   />
                   <Button variant="outline" className="mt-3 w-full" onClick={() => openHrDetails(row)}>View details</Button>
@@ -567,7 +558,7 @@ export default function RequestsPage() {
                   <tr className="border-y border-line text-xs font-semibold tracking-[0.12em] text-muted uppercase">
                     <th className="px-6 py-4">Type</th>
                     <th className="px-4 py-4">Date</th>
-                    <th className="px-4 py-4">Length</th>
+                    <th className="px-4 py-4">Hours</th>
                     <th className="px-4 py-4">Status</th>
                     <th className="px-6 py-4 text-center">Action</th>
                   </tr>
@@ -587,7 +578,7 @@ export default function RequestsPage() {
                           {row.holiday && <HolidayPayBadge />}
                         </span>
                       </td>
-                      <td className="px-4 py-4 text-heading">{row.day_length === "half" ? "Half day" : "Whole day"}</td>
+                      <td className="px-4 py-4 text-heading">{formatOvertimeWindow(row)}</td>
                       <td className="px-4 py-4">
                         <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${overtimeStatusClass(row.status)}`}>
                           {overtimeStatusLabel(row.status)}
@@ -737,7 +728,14 @@ export default function RequestsPage() {
               <SummaryLine label="Type" value="Overtime" />
               <SummaryLine label="Date" value={formatRequestDay(selectedHr.work_date)} />
               {selectedHr.holiday && <SummaryLine label="Pay" value="Double pay (holiday)" />}
-              <SummaryLine label="Length" value={selectedHr.day_length === "half" ? "Half day" : "Whole day"} />
+              <SummaryLine
+                label="Hours"
+                value={
+                  selectedHr.time_from && selectedHr.time_to
+                    ? `${formatOvertimeWindow(selectedHr)} (${overtimeHoursLabel(selectedHr.time_from, selectedHr.time_to)})`
+                    : formatOvertimeWindow(selectedHr)
+                }
+              />
               <SummaryLine label="Reason" value={selectedHr.reason || "No reason given"} />
               <SummaryLine label="Status" value={overtimeStatusLabel(selectedHr.status)} />
               <SummaryLine label="Filed" value={formatDateTime(selectedHr.created_at)} />

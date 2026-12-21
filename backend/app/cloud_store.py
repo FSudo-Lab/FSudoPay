@@ -15,7 +15,7 @@ from datetime import date, datetime
 
 from supabase import Client, create_client
 
-from .clock import now_manila_iso, today_manila_iso
+from .clock import format_overtime_window, now_manila_iso, today_manila_iso
 
 logger = logging.getLogger(__name__)
 
@@ -825,6 +825,33 @@ class CloudStore:
             grouped: dict[str, list] = {}
             for row in rows:
                 grouped.setdefault(str(row.get("employee_id") or ""), []).append(row)
+            try:
+                hr_rows = self._all(
+                    lambda: self.secret.table("hr_overtime_requests")
+                    .select("employee_id, work_date, time_from, time_to, status")
+                    .eq("status", "accepted")
+                    .order("id")
+                )
+                for row in hr_rows:
+                    t_from = str(row.get("time_from") or "").strip()
+                    t_to = str(row.get("time_to") or "").strip()
+                    if not t_from or not t_to:
+                        continue
+                    grouped.setdefault(str(row.get("employee_id") or ""), []).append(
+                        {
+                            "type": "overtime",
+                            "status": "approved",
+                            "schedule": [
+                                {
+                                    "work_date": str(row.get("work_date") or ""),
+                                    "time_from": t_from,
+                                    "time_to": t_to,
+                                }
+                            ],
+                        }
+                    )
+            except Exception:
+                pass
             return grouped
 
         try:
@@ -2082,7 +2109,16 @@ class CloudStore:
         names = {row["id"]: row["name"] for row in self._read_all("employees", "id, name", "id")}
         return [self._hr_overtime(row, names.get(row["employee_id"], "")) for row in rows]
 
-    def add_hr_overtime(self, *, employee_ids: list[str], work_date: str, day_length: str, reason: str) -> dict:
+    def add_hr_overtime(
+        self,
+        *,
+        employee_ids: list[str],
+        work_date: str,
+        day_length: str = "",
+        time_from: str = "",
+        time_to: str = "",
+        reason: str,
+    ) -> dict:
         missing = [item for item in employee_ids if self.get_employee(item) is None]
         if missing:
             return {"created": [], "skipped": [], "missing": missing}
@@ -2105,6 +2141,8 @@ class CloudStore:
                 "employee_id": employee_id,
                 "work_date": work_date,
                 "day_length": day_length,
+                "time_from": time_from,
+                "time_to": time_to,
                 "reason": reason.strip(),
                 "status": "pending",
                 "decision_note": "",
@@ -2114,8 +2152,8 @@ class CloudStore:
             created.append(self._hr_overtime(item, employee["name"] if employee else ""))
         if created:
             names = ", ".join(row["name"] or "Employee" for row in created)
-            length = "a half day" if day_length == "half" else "a whole day"
-            self._notify("Overtime requested", f"HR asked {names} to work on {work_date} for {length}.", "payroll")
+            window = format_overtime_window(time_from, time_to, day_length)
+            self._notify("Overtime requested", f"HR asked {names} to work on {work_date} ({window}).", "payroll")
         return {"created": created, "skipped": skipped, "missing": []}
 
     def set_hr_overtime_status(self, request_id: str, employee_id: str, status: str, decision_note: str = "") -> dict | None | bool:
@@ -2142,20 +2180,28 @@ class CloudStore:
             or []
         )
         item = updated[0] if updated else {**rows[0], "status": status, "decision_note": decision_note.strip(), "decided_at": decided_at}
+        self._forget("overtime")
+        self._forget("month:")
         employee = self.get_employee(employee_id)
         name = employee["name"] if employee else "Employee"
         verb = "accepted" if status == "accepted" else "rejected"
+        window = format_overtime_window(str(item.get("time_from") or ""), str(item.get("time_to") or ""), str(item.get("day_length") or ""))
         detail = f" {decision_note.strip()}" if decision_note.strip() else ""
-        self._notify("Overtime updated", f"{name} {verb} the overtime request for {item['work_date']}.{detail}", "payroll")
+        self._notify("Overtime updated", f"{name} {verb} the overtime request for {item['work_date']} ({window}).{detail}", "payroll")
         return self._hr_overtime(item, name)
 
     def _hr_overtime(self, row: dict, name: str) -> dict:
+        time_from = str(row.get("time_from") or "")
+        time_to = str(row.get("time_to") or "")
+        day_length = str(row.get("day_length") or ("" if time_from and time_to else "whole"))
         return {
             "id": row["id"],
             "employee_id": row["employee_id"],
             "name": name,
             "work_date": str(row["work_date"]),
-            "day_length": row.get("day_length") or "whole",
+            "day_length": day_length,
+            "time_from": time_from,
+            "time_to": time_to,
             "reason": row.get("reason") or "",
             "status": row.get("status") or "pending",
             "decision_note": row.get("decision_note") or "",

@@ -246,7 +246,9 @@ class HrOvertimeOut(BaseModel):
     employee_id: str
     name: str
     work_date: str
-    day_length: str
+    day_length: str = ""
+    time_from: str = ""
+    time_to: str = ""
     reason: str
     status: str = "pending"
     decision_note: str = ""
@@ -264,7 +266,9 @@ class HrOvertimeStatusUpdate(BaseModel):
 class HrOvertimeCreate(BaseModel):
     employee_ids: list[str] = Field(min_length=1)
     work_date: str
-    day_length: str
+    time_from: str = ""
+    time_to: str = ""
+    day_length: str = ""
     reason: str = Field(min_length=1, max_length=500)
 
 

@@ -19,7 +19,7 @@ The Next.js app does not query Supabase. The FastAPI service role client is the 
 | `notifications` | yes | HR inbox |
 | `reports` / `report_lines` | dropped in 023 | Old snapshots. Reports screens use live payroll |
 | `employee_requests` | yes | Employee leave / OT / half-day (Requests page) |
-| `hr_overtime_requests` | yes | OT asked by HR |
+| `hr_overtime_requests` | yes | OT asked by HR (`time_from`, `time_to` added in 028; legacy `day_length` kept) |
 
 `leaves` was the old Leave management screen. It duplicated Requests, so it was dropped in 019.
 

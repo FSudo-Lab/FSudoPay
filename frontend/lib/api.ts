@@ -59,6 +59,8 @@ export interface HrOvertimeRecord {
   name: string;
   work_date: string;
   day_length: "whole" | "half" | string;
+  time_from?: string;
+  time_to?: string;
   reason: string;
   status: string;
   decision_note: string;
@@ -458,7 +460,7 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ status, decision_note: decisionNote }),
     }),
-  sendHrOvertime: (body: { employee_ids: string[]; work_date: string; day_length: "whole" | "half"; reason: string }) =>
+  sendHrOvertime: (body: { employee_ids: string[]; work_date: string; time_from: string; time_to: string; reason: string }) =>
     request<{ created: HrOvertimeRecord[]; skipped: string[] }>("/overtime-requests", {
       method: "POST",
       body: JSON.stringify(body),

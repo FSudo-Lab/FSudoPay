@@ -1,6 +1,7 @@
 """Build audit records after a change is already saved. Passwords never go in."""
 
 from .. import store
+from ..clock import format_overtime_window
 
 AUDIT_ACTIONS = {
     "employee.added",
@@ -293,10 +294,11 @@ def request_decided(user: dict, item: dict) -> None:
 def overtime_sent(user: dict, item: dict) -> None:
     name = str(item.get("name") or "")
     facts = _overtime(item)
+    window = facts["hours"]
     _write(
         user,
         action="overtime.sent",
-        summary=f"Sent overtime to {name or 'an employee'}.",
+        summary=f"Sent overtime to {name or 'an employee'} ({window}).",
         target_type="overtime",
         target_id=str(item.get("id") or ""),
         target_label=name,
@@ -310,10 +312,11 @@ def overtime_decided(user: dict, item: dict) -> None:
     facts = _overtime(item)
     accepted = facts["status"] == "accepted"
     name = str(item.get("name") or user.get("name") or "")
+    window = facts["hours"]
     _write(
         user,
         action="overtime.accepted" if accepted else "overtime.rejected",
-        summary=f"{'Accepted' if accepted else 'Rejected'} overtime for {facts['work_date']}.",
+        summary=f"{'Accepted' if accepted else 'Rejected'} overtime for {facts['work_date']} ({window}).",
         target_type="overtime",
         target_id=str(item.get("id") or ""),
         target_label=name,
@@ -363,13 +366,22 @@ def _request(item: dict) -> dict:
 
 
 def _overtime(item: dict) -> dict:
-    return {
+    time_from = str(item.get("time_from") or "")
+    time_to = str(item.get("time_to") or "")
+    day_length = str(item.get("day_length") or "")
+    data: dict = {
         "work_date": str(item.get("work_date") or ""),
-        "day_length": str(item.get("day_length") or ""),
+        "hours": format_overtime_window(time_from, time_to, day_length),
         "reason": str(item.get("reason") or ""),
         "status": str(item.get("status") or ""),
         "decision_note": str(item.get("decision_note") or ""),
     }
+    if time_from and time_to:
+        data["time_from"] = time_from
+        data["time_to"] = time_to
+    elif day_length:
+        data["day_length"] = day_length
+    return data
 
 
 def _article(kind: str) -> str:

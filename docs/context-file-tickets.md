@@ -538,4 +538,36 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 
 ### Pending
 
-- Not committed, pushed, or opened as a PR.
+- None.
+
+## Employee requests cannot overlap
+
+- Priority: revision. Type: Bug. Role: Employee / HR.
+- Ticket branch: `bug/revision-employee`. Base: `development` at `f8bb597`.
+- Evidence: An employee could file overtime and half day, or leave and any other request, on the same date. A leave from Dec 25 to Dec 31 did not block another request on any of those days.
+
+### Implementation
+
+- A new employee request is rejected when any day in its range already has a pending or approved leave, overtime, or half day, or a pending or accepted HR overtime.
+- The message names the first conflicting date: "You already have a request on YYYY-MM-DD."
+- A rejected request does not block that day. A cancelled pending request is removed, so that day is free again.
+- HR cannot send overtime to an employee who already has a request on that day. If every selected employee is blocked, the send is rejected. If only some are blocked, those employees are skipped.
+- On the employee form, Submit Request opens the confirm dialog. If a date already has a request, that dialog names the date, shows the request already on file, and offers only OK. The new form values are not shown.
+
+### Files changed
+
+- `backend/app/routers/employees.py` checks the employee's existing requests before saving a new one, and skips HR overtime for an employee who already has a request that day.
+- `backend/tests/test_api.py` covers a leave range blocking overtime inside it, HR overtime on that same day, a free day after the range, and a rejected leave no longer blocking.
+- `frontend/app/requests/page.tsx` shows the conflict on the confirm step, before the employee can submit.
+
+### Verification
+
+- pytest: 98 passed.
+- Browser, `localhost:3000`, live Supabase: Miguel filed Leave from Jan 11 to Jan 15, 2027. A Half Day on Jan 13, 2027 was blocked with "You already have a request on 2027-01-13." The half day was not saved. The test leave was then cancelled.
+- Browser, same session: Miguel's Overtime on Dec 21, 2026 opened "You already have a request" with "You already have a request on December 21, 2026." and only OK. Dec 22, covered by the approved Half Day Dec 21–22, showed the same dialog for December 22. Dec 23 still opened "Submit this request?" with Cancel and Submit. That dialog was cancelled. My Requests stayed at 10. Typecheck passed.
+- Browser, later: Miguel tried Leave on Dec 21, 2026 with reason "hehehehe". The dialog showed the request already on file: Half Day, December 21, 2026 – December 22, 2026, Approved, reason "medyo masakit paa". It did not show Leave or "hehehehe". A Leave on Dec 23 still showed the new form summary. That dialog was cancelled. My Requests stayed at 10. Typecheck passed.
+- After merging `development` at `a81c897`: pytest 99 passed. Typecheck passed. Half Day on Dec 23, 2026 still showed Morning or Afternoon. Leave on Dec 21, 2026 still opened the existing Half Day dialog with only OK. Nothing new was submitted.
+
+### Pending
+
+- Merge commit is local until it is pushed. PR is not opened yet.

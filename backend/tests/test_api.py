@@ -1561,6 +1561,78 @@ def test_employee_request_is_saved_for_hr():
     assert all(row["id"] != overtime.json()["id"] for row in remaining)
 
 
+def test_employee_cannot_file_a_request_on_a_day_that_already_has_one():
+    employee = login("employee@fsudopay.demo")
+    admin = login("admin@fsudopay.demo")
+    start = date.today() + timedelta(days=40)
+    while start.weekday() != 0:
+        start += timedelta(days=1)
+    inside = (start + timedelta(days=2)).isoformat()
+    after = (start + timedelta(days=7)).isoformat()
+    leave = client.post(
+        "/me/requests",
+        json={
+            "type": "leave",
+            "start_date": start.isoformat(),
+            "end_date": (start + timedelta(days=6)).isoformat(),
+            "reason": "Family trip",
+        },
+        headers=employee,
+    )
+    assert leave.status_code == 201, leave.text
+    clash = client.post(
+        "/me/requests",
+        json={
+            "type": "overtime",
+            "start_date": inside,
+            "end_date": inside,
+            "reason": "Release",
+            "schedule": [{"work_date": inside, "time_from": "17:00", "time_to": "19:00"}],
+        },
+        headers=employee,
+    )
+    assert clash.status_code == 409, clash.text
+    assert inside in clash.json()["detail"]
+    hr_clash = client.post(
+        "/overtime-requests",
+        json={"employee_ids": ["e-1"], "work_date": inside, "time_from": "17:00", "time_to": "19:00", "reason": "Cover"},
+        headers=admin,
+    )
+    assert hr_clash.status_code == 409, hr_clash.text
+    free = client.post(
+        "/me/requests",
+        json={
+            "type": "overtime",
+            "start_date": after,
+            "end_date": after,
+            "reason": "Release",
+            "schedule": [{"work_date": after, "time_from": "17:00", "time_to": "19:00"}],
+        },
+        headers=employee,
+    )
+    assert free.status_code == 201, free.text
+    assert client.delete(f"/me/requests/{free.json()['id']}", headers=employee).status_code == 204
+    rejected = client.patch(
+        f"/requests/{leave.json()['id']}",
+        json={"status": "rejected", "decision_note": "Need you that week"},
+        headers=admin,
+    )
+    assert rejected.status_code == 200, rejected.text
+    again = client.post(
+        "/me/requests",
+        json={
+            "type": "overtime",
+            "start_date": start.isoformat(),
+            "end_date": start.isoformat(),
+            "reason": "Release",
+            "schedule": [{"work_date": start.isoformat(), "time_from": "17:00", "time_to": "19:00"}],
+        },
+        headers=employee,
+    )
+    assert again.status_code == 201, again.text
+    assert client.delete(f"/me/requests/{again.json()['id']}", headers=employee).status_code == 204
+
+
 def test_half_day_request_keeps_morning_or_afternoon():
     employee = login("employee@fsudopay.demo")
     missing = client.post(

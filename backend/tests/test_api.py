@@ -1561,6 +1561,33 @@ def test_employee_request_is_saved_for_hr():
     assert all(row["id"] != overtime.json()["id"] for row in remaining)
 
 
+def test_half_day_request_keeps_morning_or_afternoon():
+    employee = login("employee@fsudopay.demo")
+    missing = client.post(
+        "/me/requests",
+        json={"type": "half-day", "start_date": "2027-05-04", "end_date": "2027-05-05", "reason": "Clinic"},
+        headers=employee,
+    )
+    assert missing.status_code == 422
+    created = client.post(
+        "/me/requests",
+        json={
+            "type": "half-day",
+            "start_date": "2027-05-04",
+            "end_date": "2027-05-05",
+            "reason": "Clinic",
+            "schedule": [
+                {"work_date": "2027-05-04", "period": "morning"},
+                {"work_date": "2027-05-05", "period": "afternoon"},
+            ],
+        },
+        headers=employee,
+    )
+    assert created.status_code == 201, created.text
+    assert [row["period"] for row in created.json()["schedule"]] == ["morning", "afternoon"]
+    assert client.delete(f"/me/requests/{created.json()['id']}", headers=employee).status_code == 204
+
+
 def test_approved_leave_sets_on_leave_status_for_those_days():
     admin = login("admin@fsudopay.demo")
     hired = client.post(
@@ -1813,7 +1840,13 @@ def test_audit_log_records_changes_and_cannot_be_edited():
     assert cancelled["after"]["status"] == "cancelled"
     second = client.post(
         "/me/requests",
-        json={"type": "half-day", "start_date": "2027-04-01", "end_date": "2027-04-01", "reason": "Errand"},
+        json={
+            "type": "half-day",
+            "start_date": "2027-04-01",
+            "end_date": "2027-04-01",
+            "reason": "Errand",
+            "schedule": [{"work_date": "2027-04-01", "period": "morning"}],
+        },
         headers=hired,
     )
     assert second.status_code == 201, second.text
@@ -2801,7 +2834,17 @@ def test_t038_overtime_time_validation_both_forms():
             json={"employee_ids": ["e-1"], "work_date": monday.isoformat(), "time_from": t_from, "time_to": t_to, "reason": "Test"},
             headers=admin,
         )
-        assert hr_res.status_code == 422, f"HR should reject {t_from}-{t_to}: {hr_res.text}"
+        # HR may start at 8:00 AM on a work day. 4:00 PM is allowed for HR only.
+        if (t_from, t_to) == ("16:00", "18:00"):
+            assert hr_res.status_code == 201, f"HR should allow {t_from}-{t_to}: {hr_res.text}"
+            for row in hr_res.json()["created"]:
+                client.patch(
+                    f"/me/overtime-requests/{row['id']}",
+                    json={"status": "rejected", "decision_note": "Test cleanup"},
+                    headers=employee,
+                )
+        else:
+            assert hr_res.status_code == 422, f"HR should reject {t_from}-{t_to}: {hr_res.text}"
         emp_res = client.post(
             "/me/requests",
             json={
@@ -2815,12 +2858,32 @@ def test_t038_overtime_time_validation_both_forms():
         )
         assert emp_res.status_code == 422, f"Employee should reject {t_from}-{t_to}: {emp_res.text}"
 
-    # 9-hour rest-day request must be rejected on both forms
-    assert client.post(
+    holiday_day = client.post(
+        "/overtime-requests",
+        json={"employee_ids": ["e-1"], "work_date": (monday + timedelta(days=1)).isoformat(), "time_from": "08:00", "time_to": "17:00", "reason": "Holiday cover"},
+        headers=admin,
+    )
+    assert holiday_day.status_code == 201, holiday_day.text
+    for row in holiday_day.json()["created"]:
+        client.patch(
+            f"/me/overtime-requests/{row['id']}",
+            json={"status": "rejected", "decision_note": "Test cleanup"},
+            headers=employee,
+        )
+
+    # Employee rest-day overtime stays capped at 8 hours. HR may use 8:00 AM to 10:00 PM.
+    hr_long = client.post(
         "/overtime-requests",
         json={"employee_ids": ["e-1"], "work_date": saturday.isoformat(), "time_from": "08:00", "time_to": "17:00", "reason": "Too long"},
         headers=admin,
-    ).status_code == 422
+    )
+    assert hr_long.status_code == 201, hr_long.text
+    for row in hr_long.json()["created"]:
+        client.patch(
+            f"/me/overtime-requests/{row['id']}",
+            json={"status": "rejected", "decision_note": "Test cleanup"},
+            headers=employee,
+        )
     assert client.post(
         "/me/requests",
         json={
@@ -2917,7 +2980,7 @@ def test_t038_hr_overtime_auto_timeout_notifications_audit_and_legacy(monkeypatc
 
 
 def test_t038_multi_employee_hr_overtime_uses_latest_shift_end():
-    """T-038: Multi-employee HR overtime starts at the latest shift end among selected employees."""
+    """HR overtime can start at 8:00 AM even when selected employees have different shift ends."""
     admin = login("admin@fsudopay.demo")
     monday = _future_saturday(10) + timedelta(days=2)
     e1 = store.get_employee("e-1")
@@ -2926,34 +2989,33 @@ def test_t038_multi_employee_hr_overtime_uses_latest_shift_end():
     old_e2_shift = e2.get("shift_end")
     saved_hr = list(store._state.get("hr_overtime_requests", []))
     try:
-        # e-1 ends at 4:00 PM, e-2 ends at 5:00 PM -> combined earliest From is 5:00 PM
         e1["shift_end"] = "16:00"
         e2["shift_end"] = "17:00"
+        early = client.post(
+            "/overtime-requests",
+            json={
+                "employee_ids": ["e-1", "e-2"],
+                "work_date": monday.isoformat(),
+                "time_from": "08:00",
+                "time_to": "17:00",
+                "reason": "Holiday cover",
+            },
+            headers=admin,
+        )
+        assert early.status_code == 201, early.text
+        assert {row["employee_id"] for row in early.json()["created"]} == {"e-1", "e-2"}
         too_early = client.post(
             "/overtime-requests",
             json={
                 "employee_ids": ["e-1", "e-2"],
                 "work_date": monday.isoformat(),
-                "time_from": "16:00",
-                "time_to": "18:00",
-                "reason": "Too early for e-2",
+                "time_from": "07:30",
+                "time_to": "09:00",
+                "reason": "Before 8:00 AM",
             },
             headers=admin,
         )
         assert too_early.status_code == 422, too_early.text
-        ok = client.post(
-            "/overtime-requests",
-            json={
-                "employee_ids": ["e-1", "e-2"],
-                "work_date": monday.isoformat(),
-                "time_from": "17:00",
-                "time_to": "19:00",
-                "reason": "Fits both",
-            },
-            headers=admin,
-        )
-        assert ok.status_code == 201, ok.text
-        assert {row["employee_id"] for row in ok.json()["created"]} == {"e-1", "e-2"}
     finally:
         if old_e1_shift is None:
             e1.pop("shift_end", None)

@@ -432,8 +432,9 @@ function formatAuditValue(key: string, value: unknown): string {
     return value
       .map((item) => {
         if (!item || typeof item !== "object") return String(item);
-        const slot = item as { work_date?: string; time_from?: string; time_to?: string };
-        const range = slot.time_from && slot.time_to ? `${formatTimeOfDay(slot.time_from)} to ${formatTimeOfDay(slot.time_to)}` : "";
+        const slot = item as { work_date?: string; time_from?: string; time_to?: string; period?: string };
+        const period = slot.period === "morning" ? "Morning" : slot.period === "afternoon" ? "Afternoon" : "";
+        const range = period || (slot.time_from && slot.time_to ? `${formatTimeOfDay(slot.time_from)} to ${formatTimeOfDay(slot.time_to)}` : "");
         return slot.work_date && range ? `${slot.work_date}: ${range}` : range || String(slot.work_date || "");
       })
       .filter(Boolean)

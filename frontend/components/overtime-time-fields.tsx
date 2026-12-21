@@ -1,7 +1,8 @@
 "use client";
 
 import { ChevronDown } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { formatTimeOfDay } from "@/lib/format";
 
 export interface OvertimePersonSchedule {
@@ -129,6 +130,133 @@ export function overtimeToOptions(spec: OvertimeWindowSpec, timeFrom: string): T
   return options;
 }
 
+function TimeSelect({
+  id,
+  value,
+  options,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  options: TimeOption[];
+  disabled?: boolean;
+  onChange: (next: string) => void;
+}) {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const [open, setOpen] = useState(false);
+  const [box, setBox] = useState({ top: 0, bottom: 0, left: 0, width: 0, maxHeight: 192, above: false });
+  const selected = options.find((opt) => opt.value === value)?.label || "Select time";
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    function place() {
+      const rect = buttonRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const gap = 4;
+      const margin = 16;
+      const preferred = 192;
+      const spaceBelow = window.innerHeight - rect.bottom - gap - margin;
+      const spaceAbove = rect.top - gap - margin;
+      const above = spaceBelow < 160 && spaceAbove > spaceBelow;
+      const maxHeight = Math.min(preferred, Math.max(96, above ? spaceAbove : spaceBelow));
+      setBox({
+        top: rect.bottom + gap,
+        bottom: window.innerHeight - rect.top + gap,
+        left: rect.left,
+        width: rect.width,
+        maxHeight,
+        above,
+      });
+    }
+    function onPointer(event: MouseEvent) {
+      const target = event.target as Node;
+      if (buttonRef.current?.contains(target) || listRef.current?.contains(target)) return;
+      setOpen(false);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <span className="relative mt-1.5 block">
+      <button
+        ref={buttonRef}
+        id={id}
+        type="button"
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+        className="w-full cursor-pointer rounded-xl border border-line bg-white py-2.5 pr-9 pl-3.5 text-left text-sm font-normal text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20 disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        {selected}
+      </button>
+      <ChevronDown className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-violet" aria-hidden />
+      {open && createPortal(
+        <ul
+          ref={listRef}
+          role="listbox"
+          aria-labelledby={id}
+          className="fixed z-[80] overflow-y-auto rounded-xl border border-line bg-white py-1 shadow-lg"
+          style={{
+            top: box.above ? undefined : box.top,
+            bottom: box.above ? box.bottom : undefined,
+            left: box.left,
+            width: box.width,
+            maxHeight: box.maxHeight,
+          }}
+        >
+          <li>
+            <button
+              type="button"
+              role="option"
+              aria-selected={value === ""}
+              className={`block w-full px-3.5 py-2 text-left text-sm ${value === "" ? "bg-violet text-white" : "text-heading hover:bg-paper"}`}
+              onClick={() => {
+                onChange("");
+                setOpen(false);
+              }}
+            >
+              Select time
+            </button>
+          </li>
+          {options.map((opt) => (
+            <li key={opt.value}>
+              <button
+                type="button"
+                role="option"
+                aria-selected={value === opt.value}
+                className={`block w-full px-3.5 py-2 text-left text-sm ${value === opt.value ? "bg-violet text-white" : "text-heading hover:bg-paper"}`}
+                onClick={() => {
+                  onChange(opt.value);
+                  setOpen(false);
+                }}
+              >
+                {opt.label}
+              </button>
+            </li>
+          ))}
+        </ul>,
+        document.body,
+      )}
+    </span>
+  );
+}
+
 export function OvertimeTimeFields({
   workDate,
   people,
@@ -137,6 +265,7 @@ export function OvertimeTimeFields({
   onChange,
   disabled = false,
   idPrefix = "ot",
+  fullDay = false,
 }: {
   workDate: string;
   people: OvertimePersonSchedule[];
@@ -145,8 +274,14 @@ export function OvertimeTimeFields({
   onChange: (nextFrom: string, nextTo: string) => void;
   disabled?: boolean;
   idPrefix?: string;
+  fullDay?: boolean;
 }) {
-  const spec = useMemo(() => overtimeWindowSpec(workDate, people), [workDate, people]);
+  const spec = useMemo(
+    () => (fullDay
+      ? { restDay: false, fromMin: EARLIEST_MIN, maxHours: (LATEST_END_MIN - EARLIEST_MIN) / 60 }
+      : overtimeWindowSpec(workDate, people)),
+    [fullDay, workDate, people],
+  );
   const fromOptions = useMemo(() => overtimeFromOptions(spec), [spec]);
   const toOptions = useMemo(() => overtimeToOptions(spec, timeFrom), [spec, timeFrom]);
 
@@ -176,43 +311,23 @@ export function OvertimeTimeFields({
       <div className="grid grid-cols-2 gap-3">
         <label htmlFor={`${idPrefix}-from`} className="block text-sm font-medium text-heading">
           From
-          <span className="relative mt-1.5 block">
-            <select
-              id={`${idPrefix}-from`}
-              value={timeFrom}
-              disabled={disabled}
-              onChange={(event) => handleFromChange(event.target.value)}
-              className="w-full cursor-pointer appearance-none rounded-xl border border-line bg-white py-2.5 pr-9 pl-3.5 text-sm font-normal text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <option value="">Select time</option>
-              {fromOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-violet" aria-hidden />
-          </span>
+          <TimeSelect
+            id={`${idPrefix}-from`}
+            value={timeFrom}
+            options={fromOptions}
+            disabled={disabled}
+            onChange={handleFromChange}
+          />
         </label>
         <label htmlFor={`${idPrefix}-to`} className="block text-sm font-medium text-heading">
           To
-          <span className="relative mt-1.5 block">
-            <select
-              id={`${idPrefix}-to`}
-              value={timeTo}
-              disabled={disabled || !timeFrom}
-              onChange={(event) => onChange(timeFrom, event.target.value)}
-              className="w-full cursor-pointer appearance-none rounded-xl border border-line bg-white py-2.5 pr-9 pl-3.5 text-sm font-normal text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <option value="">Select time</option>
-              {toOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-violet" aria-hidden />
-          </span>
+          <TimeSelect
+            id={`${idPrefix}-to`}
+            value={timeTo}
+            options={toOptions}
+            disabled={disabled || !timeFrom}
+            onChange={(nextTo) => onChange(timeFrom, nextTo)}
+          />
         </label>
       </div>
       <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">

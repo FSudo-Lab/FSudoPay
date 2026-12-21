@@ -2221,6 +2221,7 @@ class CloudStore:
                     "work_date": str(item.get("work_date") or ""),
                     "time_from": str(item.get("time_from") or "")[:5],
                     "time_to": str(item.get("time_to") or "")[:5],
+                    "period": str(item.get("period") or ""),
                 }
             )
         return rows

@@ -71,6 +71,26 @@ function formatRequestDay(value: string): string {
   });
 }
 
+function existingConflict(
+  from: string,
+  to: string,
+  requests: EmployeeRequest[],
+  hrRequests: HrOvertimeRecord[],
+): { day: string; mine: EmployeeRequest | null; hr: HrOvertimeRecord | null } | null {
+  const wanted = new Set(daysInRange(from, to));
+  for (const row of requests) {
+    if (row.status !== "pending" && row.status !== "approved") continue;
+    for (const day of daysInRange(row.date, row.dateTo || row.date)) {
+      if (wanted.has(day)) return { day, mine: row, hr: null };
+    }
+  }
+  for (const row of hrRequests) {
+    if (row.status !== "pending" && row.status !== "accepted") continue;
+    if (wanted.has(row.work_date)) return { day: row.work_date, mine: null, hr: row };
+  }
+  return null;
+}
+
 function daysInRange(from: string, to: string): string[] {
   if (!from || !to || to < from) return [];
   const [startYear, startMonth, startDay] = from.split("-").map(Number);
@@ -97,10 +117,12 @@ export default function RequestsPage() {
   const { ready } = useRequireRole("employee");
   const [tab, setTab] = useState<"mine" | "from-hr">("mine");
   const [requests, setRequests] = useState<EmployeeRequest[]>([]);
+  const [requestsReady, setRequestsReady] = useState(false);
   const [requestsError, setRequestsError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [selectedMine, setSelectedMine] = useState<EmployeeRequest | null>(null);
   const [hrRequests, setHrRequests] = useState<HrOvertimeRecord[]>([]);
+  const [hrReady, setHrReady] = useState(false);
   const [hrError, setHrError] = useState<string | null>(null);
   const [selectedHr, setSelectedHr] = useState<HrOvertimeRecord | null>(null);
   const [hrRejecting, setHrRejecting] = useState(false);
@@ -130,18 +152,26 @@ export default function RequestsPage() {
     attachment_data: string;
     schedule: RequestHours[];
   } | null>(null);
+  const [conflict, setConflict] = useState<{
+    day: string;
+    mine: EmployeeRequest | null;
+    hr: HrOvertimeRecord | null;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!ready) return;
+    setRequestsReady(false);
     api
       .myRequests()
       .then((rows) => {
         setRequests(rows.map(fromRecord));
         setRequestsError(null);
+        setRequestsReady(true);
       })
       .catch((error: unknown) => {
         setRequestsError(loadErrorMessage(error, "your requests"));
+        setRequestsReady(true);
       });
   }, [ready, reloadKey]);
 
@@ -158,14 +188,17 @@ export default function RequestsPage() {
 
   useEffect(() => {
     if (!ready) return;
+    setHrReady(false);
     api
       .myHrOvertime()
       .then((rows) => {
         setHrRequests(rows);
         setHrError(null);
+        setHrReady(true);
       })
       .catch((error: unknown) => {
         setHrError(loadErrorMessage(error, "HR requests"));
+        setHrReady(true);
       });
   }, [ready, reloadKey]);
 
@@ -256,7 +289,18 @@ export default function RequestsPage() {
       setFormError("The end time has to be after the start time.");
       return;
     }
+    if (!requestsReady || !hrReady) {
+      setFormError("Your requests are still loading.");
+      return;
+    }
+    const clash = existingConflict(dateFrom, dateTo, requests, hrRequests);
     setFormError("");
+    if (clash) {
+      setPending(null);
+      setConflict(clash);
+      return;
+    }
+    setConflict(null);
     setPending({
       type,
       start_date: dateFrom,
@@ -268,10 +312,16 @@ export default function RequestsPage() {
     });
   }
 
+  function closeConfirm() {
+    setPending(null);
+    setConflict(null);
+  }
+
   async function confirmSubmit() {
-    if (!pending || saving) return;
+    if (!pending || saving || conflict) return;
     const body = pending;
     setPending(null);
+    setConflict(null);
     setSaving(true);
     const started = Date.now();
     try {
@@ -449,7 +499,7 @@ export default function RequestsPage() {
                 )}
               </div>
               <div className="flex justify-end">
-                <Button type="submit" disabled={saving}>{saving ? "Saving…" : "Submit Request"}</Button>
+                <Button type="submit" disabled={saving || !requestsReady || !hrReady}>{saving ? "Saving…" : "Submit Request"}</Button>
               </div>
             </form>
           </Card>
@@ -596,40 +646,85 @@ export default function RequestsPage() {
           ) : null}
         </Card>
       )}
-      {pending && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-4" onClick={() => setPending(null)}>
+      {(pending || conflict) && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 backdrop-blur-sm px-4" onClick={closeConfirm}>
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="confirm-submit-title"
-            className="w-full max-w-lg rounded-2xl border border-line bg-white p-6 shadow-xl"
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-line bg-white p-6 shadow-xl"
             onClick={(event) => event.stopPropagation()}
           >
-            <h3 id="confirm-submit-title" className="text-center text-lg font-semibold text-heading">Submit this request?</h3>
-            <p className="mt-2 text-center text-sm text-muted">Are you sure you want to submit this request?</p>
+            <h3 id="confirm-submit-title" className="text-center text-lg font-semibold text-heading">
+              {conflict ? "You already have a request" : "Submit this request?"}
+            </h3>
+            <p className="mt-2 text-center text-sm text-muted">
+              {conflict
+                ? `You already have a request on ${formatRequestDay(conflict.day)}.`
+                : "Are you sure you want to submit this request?"}
+            </p>
             <dl className="mt-5 space-y-3 rounded-xl border border-line bg-paper/70 px-4 py-3 text-sm">
-              <SummaryLine label="Type" value={TYPE_LABEL[pending.type]} />
-              <SummaryLine
-                label="Dates"
-                value={
-                  pending.start_date === pending.end_date
-                    ? formatRequestDay(pending.start_date)
-                    : `${formatRequestDay(pending.start_date)} – ${formatRequestDay(pending.end_date)}`
-                }
-              />
-              {pending.schedule.map((item) => (
-                <SummaryLine
-                  key={item.work_date}
-                  label={formatRequestDay(item.work_date)}
-                  value={`${formatTimeOfDay(item.time_from)} to ${formatTimeOfDay(item.time_to)}`}
-                />
-              ))}
-              <SummaryLine label="Reason" value={pending.reason} />
-              {pending.attachment_name && <SummaryLine label="Attachment" value={pending.attachment_name} />}
+              {conflict?.mine ? (
+                <>
+                  <SummaryLine label="Type" value={TYPE_LABEL[conflict.mine.type]} />
+                  <SummaryLine label="Dates" value={formatRequestSpan(conflict.mine)} />
+                  <SummaryLine
+                    label="Status"
+                    value={conflict.mine.status.charAt(0).toUpperCase() + conflict.mine.status.slice(1)}
+                  />
+                  {conflict.mine.schedule
+                    .filter((item) => item.time_from && item.time_to)
+                    .map((item) => (
+                    <SummaryLine
+                      key={item.work_date}
+                      label={formatRequestDay(item.work_date)}
+                      value={`${formatTimeOfDay(item.time_from)} to ${formatTimeOfDay(item.time_to)}`}
+                    />
+                  ))}
+                  <SummaryLine label="Reason" value={conflict.mine.reason || "No reason given"} />
+                  {conflict.mine.attachment && <SummaryLine label="Attachment" value={conflict.mine.attachment.name} />}
+                </>
+              ) : conflict?.hr ? (
+                <>
+                  <SummaryLine label="Type" value="Overtime" />
+                  <SummaryLine label="From" value="HR" />
+                  <SummaryLine label="Dates" value={formatRequestDay(conflict.hr.work_date)} />
+                  <SummaryLine label="Status" value={overtimeStatusLabel(conflict.hr.status)} />
+                  <SummaryLine label="Hours" value={formatOvertimeWindow(conflict.hr)} />
+                  <SummaryLine label="Reason" value={conflict.hr.reason || "No reason given"} />
+                </>
+              ) : pending ? (
+                <>
+                  <SummaryLine label="Type" value={TYPE_LABEL[pending.type]} />
+                  <SummaryLine
+                    label="Dates"
+                    value={
+                      pending.start_date === pending.end_date
+                        ? formatRequestDay(pending.start_date)
+                        : `${formatRequestDay(pending.start_date)} – ${formatRequestDay(pending.end_date)}`
+                    }
+                  />
+                  {pending.schedule.map((item) => (
+                    <SummaryLine
+                      key={item.work_date}
+                      label={formatRequestDay(item.work_date)}
+                      value={`${formatTimeOfDay(item.time_from)} to ${formatTimeOfDay(item.time_to)}`}
+                    />
+                  ))}
+                  <SummaryLine label="Reason" value={pending.reason} />
+                  {pending.attachment_name && <SummaryLine label="Attachment" value={pending.attachment_name} />}
+                </>
+              ) : null}
             </dl>
             <div className="mt-6 flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setPending(null)}>Cancel</Button>
-              <Button onClick={confirmSubmit}>Submit</Button>
+              {conflict ? (
+                <Button onClick={closeConfirm}>OK</Button>
+              ) : (
+                <>
+                  <Button variant="outline" onClick={closeConfirm}>Cancel</Button>
+                  <Button onClick={confirmSubmit}>Submit</Button>
+                </>
+              )}
             </div>
           </div>
         </div>

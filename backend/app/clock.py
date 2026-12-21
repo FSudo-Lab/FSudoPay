@@ -425,8 +425,12 @@ def validate_overtime_times(
     *,
     rest_day: bool,
     shift_end_min: int | None = None,
+    full_day: bool = False,
 ) -> tuple[str, str] | str:
-    """Validate overtime From/To times. Returns normalized (HH:MM, HH:MM) or an error message."""
+    """Validate overtime From/To times. Returns normalized (HH:MM, HH:MM) or an error message.
+
+    HR requests use full_day so From can start at 8:00 AM even on a work day or holiday.
+    """
     start_parts = _parse_hhmm(time_from)
     end_parts = _parse_hhmm(time_to)
     if start_parts is None or end_parts is None:
@@ -443,7 +447,9 @@ def validate_overtime_times(
         return "The end time has to be after the start time."
     if end_min - start_min < OT_MIN_MINUTES:
         return "Overtime must be at least 1 hour long."
-    if not rest_day:
+    if full_day:
+        rest_day = False
+    elif not rest_day:
         min_start = shift_end_min if shift_end_min is not None else WORKDAY_ENDS[0] * 60 + WORKDAY_ENDS[1]
         if start_min < min_start:
             label = format_time_12h(f"{min_start // 60:02d}:{min_start % 60:02d}")

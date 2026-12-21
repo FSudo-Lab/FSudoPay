@@ -7,7 +7,7 @@ import { formatOvertimeWindow, overtimeHoursLabel, OvertimeTimeFields } from "@/
 import { api, notifyNotificationsChanged, type Employee, type EmployeeRequestRecord, type HrOvertimeRecord } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatDateTime, formatTimeOfDay, manilaIsoDate } from "@/lib/format";
+import { formatDateTime, formatTimeOfDay, halfDayPeriodLabel, manilaIsoDate } from "@/lib/format";
 
 const TYPES = [
   { value: "leave", label: "Leave" },
@@ -659,6 +659,7 @@ export default function EmployeeRequests() {
                 people={employees.filter((employee) => selectedIds.includes(employee.id))}
                 timeFrom={otFrom}
                 timeTo={otTo}
+                fullDay
                 onChange={(nextFrom, nextTo) => {
                   setOtFrom(nextFrom);
                   setOtTo(nextTo);
@@ -885,8 +886,8 @@ export default function EmployeeRequests() {
               {(selected.schedule ?? []).map((item) => (
                 <SummaryLine
                   key={item.work_date}
-                  label="Hours"
-                  value={`${formatRequestDate(item.work_date)}: ${formatTimeOfDay(item.time_from)} to ${formatTimeOfDay(item.time_to)}`}
+                  label={item.period ? "Half day" : "Hours"}
+                  value={`${formatRequestDate(item.work_date)}: ${halfDayPeriodLabel(item.period) || `${formatTimeOfDay(item.time_from)} to ${formatTimeOfDay(item.time_to)}`}`}
                 />
               ))}
               <SummaryLine label="Reason" value={selected.reason || "No reason given"} />

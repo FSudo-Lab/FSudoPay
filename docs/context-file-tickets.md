@@ -500,3 +500,42 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 ### Pending
 
 - None.
+
+## Half day requests choose morning or afternoon
+
+- Priority: revision. Type: Feature. Role: Employee / HR.
+- Ticket branch: `bug/revision-halday-timeout`. Base: `development` at `f8bb597`.
+- Evidence: A Half Day request only stored the dates, so HR could not tell whether the employee would work the morning or the afternoon.
+
+### Implementation
+
+- The employee Half Day form shows one Morning or Afternoon dropdown for each day in the From and To range, in the same per-day cards used for overtime.
+- The choice is stored on the existing `schedule` list as `period` (`morning` or `afternoon`). No new SQL column is needed.
+- A half day with a missing day or a blank period is rejected with "Choose morning or afternoon for each half day".
+- HR request details show Morning or Afternoon for each half day. Leave and the employee overtime From/To form are unchanged. Payroll math is unchanged.
+- The HR overtime modal lets From start at 8:00 AM and To end at 10:00 PM, including on a work day or holiday. Employee overtime on a work day still starts at the shift end.
+- The From and To lists are a short scrollable menu next to the field. They stay inside the window and do not stretch to the top of the screen.
+
+### Files changed
+
+- `backend/app/schemas.py` adds `period` to each schedule row and lets half-day rows omit the overtime times.
+- `backend/app/clock.py` and `backend/app/routers/employees.py` let HR overtime start at 8:00 AM through 10:00 PM, and require morning or afternoon for every half day in the date range.
+- `backend/app/store.py` and `backend/app/cloud_store.py` keep `period` when they read a saved schedule.
+- `frontend/app/requests/page.tsx` adds the per-day dropdowns and shows the choice on confirm and details.
+- `frontend/app/admin/requests/page.tsx` shows Morning or Afternoon on half-day rows and opens the HR overtime From list at 8:00 AM.
+- `frontend/components/overtime-time-fields.tsx` replaces the native time selects with a short list that opens beside the field.
+- `frontend/app/admin/audit/page.tsx` shows Morning or Afternoon on half-day rows.
+- `frontend/lib/api.ts` and `frontend/lib/format.ts` add the period field and the Morning / Afternoon label.
+- `backend/tests/test_api.py` rejects a half day with no period and keeps morning then afternoon on a two-day request.
+
+### Verification
+
+- pytest: 98 passed. `tsc --noEmit` passed.
+- Browser, `localhost:3001`, live Supabase: Miguel chose Half Day from Dec 22 to Dec 23. Two Morning or Afternoon dropdowns appeared. He set Dec 22 to Morning and Dec 23 to Afternoon. The confirm dialog and his details showed those choices. HR opened the same pending request and saw "Dec 22, 2026: Morning" and "Dec 23, 2026: Afternoon". Overtime still showed the T-038 From and To dropdowns. That test request was then cancelled.
+- Browser, `localhost:3000`, live Supabase: HR opened Request overtime for JJ on Dec 22, 2026. From started at 8:00 AM and ended at 9:00 PM. After choosing 8:00 AM, To ended at 10:00 PM. The request was not sent.
+- Browser, `localhost:3000`, HR Request overtime: the From list opened just above the field on a short window, about 195px below the top of the screen, and stayed 192px tall with a scroll. Choosing 8:00 AM worked. The To list opened the same way and still ended at 10:00 PM. On a taller window the To list opened just below the field. The request was not sent.
+- Browser, `localhost:3000`, employee Requests: Miguel opened Overtime for Dec 23, 2026. From still started at 5:00 PM. The list opened just above the field, about 178px below the top of the screen. Nothing was submitted.
+
+### Pending
+
+- Not committed, pushed, or opened as a PR.

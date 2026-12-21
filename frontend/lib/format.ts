@@ -112,6 +112,12 @@ export function formatWorkedLength(
   return `${hourLabel} ${minuteLabel}`;
 }
 
+export function halfDayPeriodLabel(period: string | null | undefined): string {
+  if (period === "morning") return "Morning";
+  if (period === "afternoon") return "Afternoon";
+  return "";
+}
+
 export function formatTimeOfDay(value: string): string {
   const [hourText, minuteText] = value.split(":");
   const hour = Number(hourText);

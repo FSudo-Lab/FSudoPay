@@ -8,7 +8,7 @@ import { formatOvertimeWindow, overtimeHoursLabel, OvertimeTimeFields } from "@/
 import { api, notifyNotificationsChanged, type EmployeeRequestRecord, type HrOvertimeRecord, type RequestHours } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatDateTime, formatTimeOfDay, manilaIsoDate } from "@/lib/format";
+import { formatDateTime, formatTimeOfDay, halfDayPeriodLabel, manilaIsoDate } from "@/lib/format";
 
 type RequestType = "overtime" | "leave" | "half-day";
 type RequestStatus = "pending" | "approved" | "rejected";
@@ -115,6 +115,7 @@ export default function RequestsPage() {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [dayTimes, setDayTimes] = useState<Record<string, { from: string; to: string }>>({});
+  const [halfDays, setHalfDays] = useState<Record<string, "morning" | "afternoon" | "">>({});
   const [workDays, setWorkDays] = useState<number[]>([0, 1, 2, 3, 4]);
   const [reason, setReason] = useState("");
   const [attachment, setAttachment] = useState<{ name: string; dataUrl: string } | null>(null);
@@ -242,17 +243,30 @@ export default function RequestsPage() {
     if (dateTo < dateFrom) { setFormError("The end date has to be on or after the start date."); return; }
     if (!reason.trim()) { setFormError("Please enter a reason."); return; }
     const overtimeDays = type === "overtime" ? daysInRange(dateFrom, dateTo) : [];
+    const halfDayDates = type === "half-day" ? daysInRange(dateFrom, dateTo) : [];
     if (overtimeDays.length > 31) { setFormError("Overtime can cover at most 31 days."); return; }
-    const schedule = overtimeDays.map((day) => ({
-      work_date: day,
-      time_from: dayTimes[day]?.from || "",
-      time_to: dayTimes[day]?.to || "",
-    }));
-    if (schedule.some((item) => !item.time_from || !item.time_to)) {
+    if (halfDayDates.length > 31) { setFormError("Half day can cover at most 31 days."); return; }
+    const schedule: RequestHours[] = type === "half-day"
+      ? halfDayDates.map((day) => ({
+          work_date: day,
+          time_from: "",
+          time_to: "",
+          period: halfDays[day] || "",
+        }))
+      : overtimeDays.map((day) => ({
+          work_date: day,
+          time_from: dayTimes[day]?.from || "",
+          time_to: dayTimes[day]?.to || "",
+        }));
+    if (type === "half-day" && schedule.some((item) => item.period !== "morning" && item.period !== "afternoon")) {
+      setFormError("Choose morning or afternoon for each half day.");
+      return;
+    }
+    if (type === "overtime" && schedule.some((item) => !item.time_from || !item.time_to)) {
       setFormError("Choose both a From time and a To time for each overtime day.");
       return;
     }
-    if (schedule.some((item) => item.time_to <= item.time_from)) {
+    if (type === "overtime" && schedule.some((item) => item.time_to <= item.time_from)) {
       setFormError("The end time has to be after the start time.");
       return;
     }
@@ -283,6 +297,7 @@ export default function RequestsPage() {
       setDateFrom("");
       setDateTo("");
       setDayTimes({});
+      setHalfDays({});
       setReason("");
       clearAttachment();
       setSaving(false);
@@ -387,6 +402,36 @@ export default function RequestsPage() {
                   />
                 </div>
               </div>
+              {type === "half-day" && daysInRange(dateFrom, dateTo).length > 0 && (
+                <div className="space-y-3">
+                  <p className="text-sm font-medium text-heading">Half day</p>
+                  {daysInRange(dateFrom, dateTo).slice(0, 31).map((day) => (
+                    <div key={day} className="rounded-xl border border-line px-3 py-3">
+                      <p className="mb-2 text-sm font-medium text-heading">{formatRequestDay(day)}</p>
+                      <label className="block text-sm font-medium text-heading">
+                        Morning or afternoon
+                        <span className="relative mt-1.5 block">
+                          <select
+                            value={halfDays[day] || ""}
+                            onChange={(event) =>
+                              setHalfDays((current) => ({
+                                ...current,
+                                [day]: event.target.value as "morning" | "afternoon" | "",
+                              }))
+                            }
+                            className="w-full cursor-pointer appearance-none rounded-xl border border-line bg-white py-2.5 pr-12 pl-3 text-sm font-normal text-heading focus:outline-none focus:ring-2 focus:ring-violet/40"
+                          >
+                            <option value="">Select</option>
+                            <option value="morning">Morning</option>
+                            <option value="afternoon">Afternoon</option>
+                          </select>
+                          <ChevronDown className="pointer-events-none absolute top-1/2 right-4 size-4 -translate-y-1/2 text-violet" aria-hidden />
+                        </span>
+                      </label>
+                    </div>
+                  ))}
+                </div>
+              )}
               {type === "overtime" && daysInRange(dateFrom, dateTo).length > 0 && (
                 <div className="space-y-3">
                   <p className="text-sm font-medium text-heading">Overtime hours</p>
@@ -621,7 +666,7 @@ export default function RequestsPage() {
                 <SummaryLine
                   key={item.work_date}
                   label={formatRequestDay(item.work_date)}
-                  value={`${formatTimeOfDay(item.time_from)} to ${formatTimeOfDay(item.time_to)}`}
+                  value={halfDayPeriodLabel(item.period) || `${formatTimeOfDay(item.time_from)} to ${formatTimeOfDay(item.time_to)}`}
                 />
               ))}
               <SummaryLine label="Reason" value={pending.reason} />
@@ -679,7 +724,7 @@ export default function RequestsPage() {
                 <SummaryLine
                   key={item.work_date}
                   label={formatRequestDay(item.work_date)}
-                  value={`${formatTimeOfDay(item.time_from)} to ${formatTimeOfDay(item.time_to)}`}
+                  value={halfDayPeriodLabel(item.period) || `${formatTimeOfDay(item.time_from)} to ${formatTimeOfDay(item.time_to)}`}
                 />
               ))}
               {selectedMine.decisionNote && <SummaryLine label="HR" value={selectedMine.decisionNote} />}

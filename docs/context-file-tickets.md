@@ -571,3 +571,62 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 ### Pending
 
 - Merge commit is local until it is pushed. PR is not opened yet.
+
+## Paid employees leave the payroll list, with a new breakdown after each payment
+
+- Priority: revision. Type: Bug / Feature. Role: HR / Employee.
+- Ticket branch: `bug/revision-oncepaid-newbreakdown`. Base: `development` at `a81c897`.
+- Evidence: After HR marked an employee as paid, the employee's new time-ins kept adding to the paid salary for that month. A paid employee also stayed in the main payroll list.
+
+### Implementation
+
+- Each Mark as paid now saves a **payout**: the paid date, the amount, the days it covers, and a frozen breakdown. A month can have several payouts.
+- Mark as paid pays every finished day in the month that no earlier payout covers. If nothing is unpaid, it returns 409 "Nothing to pay. Every finished day this month is already paid."
+- Work after a payment becomes a new unpaid balance in the same month. The employee shows in Unpaid again, and HR can pay them again.
+- Paid days are locked. Attendance on a paid day cannot be changed ("This day is already paid, so its attendance can't be changed."). Days after the payment can still be changed.
+- Edit salary changes only the unpaid balance. The edited total is cleared when that balance is paid. With nothing unpaid it returns 409 "Nothing is unpaid this month, so there is no total to change."
+- Paid payroll still cannot be marked unpaid.
+- A month marked paid before this change counts as one payout with no paid date ("Date not recorded"). It covers the days in its snapshot, or the whole month if it has no snapshot.
+- The payroll row keeps the whole-month figures (`total_salary`, `days_worked`) so the dashboard, reports and annual overview are unchanged. New fields: `paid_total`, `unpaid_total`, `last_paid_at`, `balance` (the unpaid part) and `payouts` (one entry per payment). `paid` is true only when there are payouts and nothing is unpaid.
+- HR Payroll page: an Unpaid / Paid filter with counts.
+  - Unpaid lists employees with unpaid days, with the unpaid days, amount and "Last paid" date. Mark as paid shows only the unpaid days and what was already paid this month. The success message shows the amount.
+  - Paid lists one row per payment, newest first: employee, paid date, days and amount. View details opens the paid days with a navy Close button.
+  - View details on an unpaid employee shows the unpaid days, Paid this month, and each payment this month.
+- Employee Salary Details: the top cards keep the whole-month totals. After the first payment, the page shows "New breakdown" for work after the last payment, and a "Payment history" card with each paid date, amount and an expandable breakdown.
+- Mark as paid waits for review. If any unpaid day still says "Needs review" (an automatic time-out), the modal disables Mark as paid, and the API returns 409 "Review the automatic time-outs on the Attendance page before marking this paid. (dates)". Clicking a Needs review badge opens `/admin/attendance?date=YYYY-MM-DD&review=<employee id>`. The Attendance page jumps to that date, opens the Review dialog for that employee, and shows a "Back to Payroll" button. Paid days are not blocked.
+- Attendance tables: the time in has a fixed width, so every Late badge lines up in one column (employee History and HR time log).
+- Employee Attendance History shows a shimmer while the year's records load, instead of "No time records" on a slow connection. Retry shows the shimmer again.
+- Supabase: new `payouts` table and `record_payout_with_audit` function in migration 029. The function locks per employee and month, refuses a day already paid, clears the unpaid edited total, and writes the audit row in one transaction. Until 029 is run, Mark as paid falls back to the old whole-month paid flag and logs a warning.
+
+### Files changed
+
+- `database/migrations/029_payouts.sql`: new `payouts` table (IDs `p-N` from the database, service role only) and `record_payout_with_audit`. Needs 027.
+- `backend/app/services/payroll.py`: splits each month into payouts and the unpaid balance, and combines them into the month row.
+- `backend/app/store.py`: stores payouts in the local JSON file, `record_payout`, per-day paid lock, payouts in the month context and employee history, unpaid months based on uncovered days.
+- `backend/app/cloud_store.py`: reads the `payouts` table, calls `record_payout_with_audit`, falls back before 029.
+- `backend/app/routers/payroll.py`: Mark as paid records a payout of the unpaid balance; Edit salary works on the balance; paid and unpaid totals come from payouts.
+- `backend/app/schemas.py`: `PayrollPart`, `PayrollPayout`, and the new `PayrollRow` fields.
+- `backend/app/services/audit.py`: the paid audit row includes the amount and the paid days.
+- `frontend/lib/api.ts`: types for the new fields and the Mark as paid response.
+- `frontend/app/admin/page.tsx`: Unpaid / Paid filter, payment rows, payment details, balance-based Mark as paid and details.
+- `frontend/app/salary-details/page.tsx`: New breakdown and Payment history.
+- `frontend/app/admin/attendance/page.tsx`: opens the date and Review dialog from the Payroll link, with a Back to Payroll button. Late badges line up.
+- `frontend/app/attendance/page.tsx`: History loader, and Late badges line up.
+- `backend/tests/test_api.py` and `backend/tests/test_cloud_store.py`: work after payment, legacy paid months, overlap refusal, the pre-029 fallback, and Mark as paid blocked until automatic time-outs are reviewed.
+
+### Verification
+
+- pytest: 103 passed. `tsc --noEmit` passed.
+- Browser, isolated copy, review block: Andrea had Dec 1 and Dec 2 unpaid, with Dec 2 flagged Needs review. The Mark as paid modal showed the warning and a disabled Mark as paid button. Clicking the Dec 2 badge opened Attendance on Dec 2 with Andrea's Review time out dialog already open. After Mark as reviewed and Back to Payroll, the badge was gone and Mark as paid was enabled.
+- Browser, isolated copy (local JSON on port 8100, frontend on 3100, not Supabase): Miguel worked Dec 1 to 3 and Andrea Dec 1 to 2. HR marked Miguel paid ₱3,150.00. Miguel left Unpaid. Paid showed one row: Dec 22, 2026, 7:42 AM, 3 days, ₱3,150.00, and its details listed Dec 1 to 3.
+- Miguel then worked Dec 7 and 8. He came back to Unpaid with 2 days, ₱2,100.00 and "Last paid Dec 22, 2026, 7:42 AM". The Paid card stayed ₱3,150.00 and Unpaid became ₱4,462.50. His details showed only Dec 7 and 8 as unpaid, plus the earlier payment.
+- Miguel's Salary Details showed the month total ₱5,250.00 in the top cards, "New breakdown" ₱2,100.00 for work after the last payment, and Payment history with ₱3,150.00 paid on Dec 22 and its breakdown.
+
+### Pending
+
+- Back to Payroll opens the default payroll month, not the month HR was looking at before.
+- Migration 029 was run on production Supabase on Dec 22, 2026 and verified: `to_regclass('public.payouts')` returned `payouts` and `record_payout_with_audit` exists (count 1).
+- Months marked paid before this change with no snapshot still cover every day of that month until the T-031 snapshot backfill runs.
+- A month marked paid before this change that later gets new work cannot have its total edited, because `set_month_total_with_audit` treats the month as locked.
+- `/me/salaries` builds its context without overtime requests. This was already the case before this change.
+- Committed on the branch. PR is not opened yet.

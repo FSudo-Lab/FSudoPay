@@ -12,6 +12,7 @@ router = APIRouter(tags=["payroll"])
 logger = logging.getLogger(__name__)
 
 _MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+NEEDS_REVIEW_MESSAGE = "Review the automatic time-outs on the Attendance page before marking this paid."
 
 
 def _valid_month(month: str | None) -> str:
@@ -27,6 +28,7 @@ def _payroll_employees(context: dict) -> list[dict]:
         | set(context.get("punches") or {})
         | set(context.get("paid") or {})
         | set(context.get("totals") or {})
+        | set(context.get("payouts") or {})
     )
     return [
         employee
@@ -51,12 +53,12 @@ def payroll_summary(
     rows = [payroll_service.compute_month(e, month, context) for e in _payroll_employees(context)]
     rows = [row for row in rows if int(row["days_worked"]) > 0]
     total = round(sum(r["total_salary"] for r in rows), 2)
-    paid = round(sum(r["total_salary"] for r in rows if r["paid"]), 2)
+    paid = round(sum(r["paid_total"] for r in rows), 2)
     return {
         "month": month,
         "total_payroll": total,
         "total_paid": paid,
-        "total_unpaid": round(total - paid, 2),
+        "total_unpaid": round(sum(r["unpaid_total"] for r in rows), 2),
         "employee_count": len(rows),
         "paid_count": sum(1 for r in rows if r["paid"]),
         "rows": rows,
@@ -92,32 +94,46 @@ def set_paid(
     employee = store.get_employee(employee_id)
     if employee is None:
         raise HTTPException(404, "Employee not found")
-    was_paid = store.is_paid(employee_id, month)
-    if not body.paid and was_paid:
-        raise HTTPException(409, "Paid payroll cannot be marked unpaid.")
-    rows = [audit.payroll_status_row(user, employee, month, body.paid)] if was_paid != body.paid else []
-    fresh = None
-    if body.paid and not was_paid:
-        listed = next(
-            (row for row in store.list_employees(include_deleted=True) if row["id"] == employee_id),
-            employee,
-        )
-        fresh = payroll_service.compute_month(listed, month, store.month_context(month))
-        store.set_paid(
-            employee_id,
-            month,
-            True,
-            payroll_service.paid_snapshot(fresh, listed.get("work_days") or []),
-            audit=rows,
-        )
-    else:
-        store.set_paid(employee_id, month, body.paid, audit=rows)
-    if body.paid:
-        try:
-            _send_paid_email(employee, month, fresh)
-        except Exception:
-            logger.exception("Paid email was not sent for %s %s", employee_id, month)
-    return {"employee_id": employee_id, "month": month, "paid": body.paid}
+    listed = next(
+        (row for row in store.list_employees(include_deleted=True) if row["id"] == employee_id),
+        employee,
+    )
+    fresh = payroll_service.compute_month(listed, month, store.month_context(month))
+    if not body.paid:
+        if fresh["payouts"]:
+            raise HTTPException(409, "Paid payroll cannot be marked unpaid.")
+        return {"employee_id": employee_id, "month": month, "paid": False}
+    balance = fresh["balance"]
+    if not balance["days_worked"]:
+        raise HTTPException(409, "Nothing to pay. Every finished day this month is already paid.")
+    to_review = [str(day["work_date"]) for day in balance["days"] if day.get("needs_review")]
+    if to_review:
+        raise HTTPException(409, f"{NEEDS_REVIEW_MESSAGE} ({', '.join(to_review)})")
+    work_dates = [str(day["work_date"]) for day in balance["days"]]
+    amount = round(float(balance["total_salary"]), 2)
+    rows = [audit.payroll_status_row(user, employee, month, True, amount, work_dates)]
+    payout = store.record_payout(
+        employee_id,
+        month,
+        work_dates,
+        amount,
+        payroll_service.paid_snapshot(balance, listed.get("work_days") or []),
+        audit=rows,
+    )
+    if isinstance(payout, str):
+        raise HTTPException(409, payout)
+    try:
+        _send_paid_email(employee, month, balance)
+    except Exception:
+        logger.exception("Paid email was not sent for %s %s", employee_id, month)
+    return {
+        "employee_id": employee_id,
+        "month": month,
+        "paid": True,
+        "payout_id": payout["id"],
+        "paid_at": payout.get("paid_at"),
+        "total_salary": amount,
+    }
 
 
 def _send_paid_email(employee: dict, month: str, fresh: dict | None) -> None:
@@ -152,7 +168,10 @@ def set_month_total(
     employee = store.get_employee(employee_id)
     previous = None
     if employee is not None:
-        previous = float(payroll_service.compute_month(employee, month, store.month_context(month))["total_salary"])
+        balance = payroll_service.compute_month(employee, month, store.month_context(month))["balance"]
+        if not balance["days_worked"] and not store.is_own_record(user, employee_id):
+            raise HTTPException(409, "Nothing is unpaid this month, so there is no total to change.")
+        previous = float(balance["total_salary"])
     if employee is not None and store.is_own_record(user, employee_id):
         audit.own_salary_blocked(
             user,
@@ -213,6 +232,7 @@ def my_salaries(user: dict = Depends(auth.current_user)) -> list[dict]:
             "punches": {employee["id"]: punches_by_month.get(month, {})},
             "snapshots": {employee["id"]: snap} if isinstance(snap, dict) else {},
             "totals": totals,
+            "payouts": {employee["id"]: (history.get("payouts") or {}).get(month, [])},
         }
         row = payroll_service.compute_month(employee, month, context)
         if "work_days" not in row:

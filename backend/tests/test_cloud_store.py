@@ -26,6 +26,7 @@ if "FSUDOPAY_DATA" not in os.environ:
     shutil.copy(_backend / "data" / "fsudopay.json", _tmp_db)
     os.environ["FSUDOPAY_DATA"] = str(_tmp_db)
 
+from app import store  # noqa: E402
 from app.cloud_store import PAGE_SIZE, CloudStore  # noqa: E402
 
 PREFIXES = {
@@ -35,6 +36,7 @@ PREFIXES = {
     "employee_requests": "r-",
     "hr_overtime_requests": "ot-",
     "audit_log": "a-",
+    "payouts": "p-",
 }
 KEYS = {"payments": ("employee_id", "month"), "attendance": ("employee_id", "work_date")}
 
@@ -127,6 +129,32 @@ class FakeDB:
         if p_paid and p_snapshot is not None:
             row["snapshot"] = p_snapshot
         self._audit(p_audit)
+
+    def _fn_record_payout_with_audit(self, p_employee_id, p_month, p_work_dates, p_total, p_snapshot, p_audit):
+        taken = {
+            day
+            for row in self.tables["payouts"]
+            if row["employee_id"] == p_employee_id and row["month"] == p_month
+            for day in row["work_dates"]
+        }
+        if taken & set(p_work_dates):
+            return None
+        saved = self.insert_one(
+            "payouts",
+            {
+                "employee_id": p_employee_id,
+                "month": p_month,
+                "paid_at": "2026-12-22T10:00:00+08:00",
+                "total_salary": p_total,
+                "work_dates": list(p_work_dates),
+                "snapshot": p_snapshot,
+            },
+        )
+        row = self._payment(p_employee_id, p_month)
+        if row and not row.get("paid"):
+            row["total_override"] = None
+        self._audit(p_audit)
+        return saved["id"]
 
     def _fn_save_settings_with_audit(self, p_changes, p_holidays, p_audit):
         for row in self.tables["company_settings"]:
@@ -517,3 +545,38 @@ def test_login_emails_are_found_past_the_first_page_of_users():
 
     assert found is not None
     assert found["id"] == "user-1150"
+
+
+def test_payouts_save_with_audit_and_refuse_a_day_already_paid():
+    db = busy_db()
+    db.seed("payments", [{"employee_id": "e-1", "month": "2026-12", "paid": False, "total_override": 900}])
+    cloud = make_store(db)
+
+    first = cloud.record_payout("e-1", "2026-12", ["2026-12-07"], 900, {"total_salary": 900}, audit=[audit_row("payroll.paid")])
+    assert first["id"] == "p-1"
+    assert first["paid_at"]
+    assert db._payment("e-1", "2026-12")["total_override"] is None
+    assert any(row["action"] == "payroll.paid" for row in db.tables["audit_log"])
+
+    second = cloud.record_payout("e-1", "2026-12", ["2026-12-08"], 1200, {"total_salary": 1200})
+    assert second["id"] == "p-2"
+    again = cloud.record_payout("e-1", "2026-12", ["2026-12-08", "2026-12-09"], 2400, {"total_salary": 2400})
+    assert again == store.PAYOUT_OVERLAP_MESSAGE
+    assert [row["id"] for row in db.tables["payouts"]] == ["p-1", "p-2"]
+
+    assert cloud.day_is_paid("e-1", "2026-12-07") is True
+    assert cloud.day_is_paid("e-1", "2026-12-09") is False
+    history = cloud.employee_history("e-1")
+    assert [item["id"] for item in history["payouts"]["2026-12"]] == ["p-1", "p-2"]
+
+
+def test_before_migration_029_mark_paid_pays_the_whole_month(caplog):
+    db = busy_db(functions=False)
+    cloud = make_store(db)
+
+    with caplog.at_level(logging.WARNING):
+        payout = cloud.record_payout("e-1", "2026-12", ["2026-12-07"], 900, {"total_salary": 900}, audit=[audit_row("payroll.paid")])
+
+    assert payout["paid_at"] is None
+    assert db._payment("e-1", "2026-12")["paid"] is True
+    assert "029_payouts.sql" in caplog.text

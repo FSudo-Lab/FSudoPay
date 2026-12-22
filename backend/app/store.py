@@ -171,6 +171,7 @@ def _apply(doc: dict) -> None:
                     salary_overrides[(str(employee_id), str(month))] = float(amount)
                 except (TypeError, ValueError):
                     continue
+        payouts = [dict(item) for item in doc.get("payouts") or [] if isinstance(item, dict) and item.get("id")]
         settings = {
             "ot_hourly_rate": float(doc["settings"]["ot_hourly_rate"]),
             "holiday_day_rate": float(doc["settings"]["holiday_day_rate"]),
@@ -248,6 +249,7 @@ def _apply(doc: dict) -> None:
         "payments": payments,
         "salary_overrides": salary_overrides,
         "payroll_snapshots": payroll_snapshots,
+        "payouts": payouts,
         "settings": settings,
         "notifications": notifications,
         "employee_requests": employee_requests,
@@ -290,6 +292,7 @@ def _document() -> dict:
         "payments": payments,
         "salary_overrides": salary_overrides,
         "payroll_snapshots": payroll_snapshots,
+        "payouts": list(_state.get("payouts") or []),
     }
 
 
@@ -1511,7 +1514,58 @@ def team_attendance(work_date: str) -> list[dict]:
         return rows
 
 
-ATTENDANCE_PAID_MESSAGE = "This month's payroll is already paid, so its attendance can't be changed."
+ATTENDANCE_PAID_MESSAGE = "This day is already paid, so its attendance can't be changed."
+
+
+def snapshot_dates(snapshot: dict | None) -> set[date] | None:
+    """The work dates a paid snapshot covers, or None when the snapshot does not list them."""
+    if not isinstance(snapshot, dict):
+        return None
+    found: set[str] = set()
+    for day in snapshot.get("days") or []:
+        if isinstance(day, dict) and day.get("work_date"):
+            found.add(str(day["work_date"])[:10])
+    for key in ("regular_dates", "ot_dates", "holiday_dates"):
+        found |= {str(day)[:10] for day in snapshot.get(key) or []}
+    dates = set()
+    for day in found:
+        try:
+            dates.add(date.fromisoformat(day))
+        except ValueError:
+            continue
+    return dates or None
+
+
+def paid_dates(legacy_paid: bool, snapshot: dict | None, payouts: list[dict], worked: list[date] | set[date]) -> set[date]:
+    """Work dates already paid in one employee month: an older paid month plus every payout."""
+    covered: set[date] = set()
+    if legacy_paid:
+        covered |= snapshot_dates(snapshot) or set(worked)
+    for payout in payouts:
+        for day in payout.get("work_dates") or []:
+            try:
+                covered.add(date.fromisoformat(str(day)[:10]))
+            except ValueError:
+                continue
+    return covered
+
+
+def _month_payouts(employee_id: str, month: str) -> list[dict]:
+    return [
+        item
+        for item in _state.get("payouts") or []
+        if item.get("employee_id") == employee_id and item.get("month") == month
+    ]
+
+
+def _day_is_paid(employee_id: str, work_date: str) -> bool:
+    month = work_date[:7]
+    day = date.fromisoformat(work_date[:10])
+    legacy = bool(_state["payments"].get((employee_id, month), False))
+    snapshot = _state.get("payroll_snapshots", {}).get((employee_id, month))
+    if legacy and snapshot_dates(snapshot) is None:
+        return True
+    return day in paid_dates(legacy, snapshot, _month_payouts(employee_id, month), [])
 
 
 def correct_time_out(employee_id: str, work_date: str, value: str) -> dict | None | str:
@@ -1528,7 +1582,7 @@ def correct_time_out(employee_id: str, work_date: str, value: str) -> dict | Non
         if employee is None:
             return None
         _auto_close_open_punches()
-        if _state["payments"].get((employee_id, work_date[:7]), False):
+        if _day_is_paid(employee_id, work_date):
             return ATTENDANCE_PAID_MESSAGE
         row = _state.get("punches", {}).get(employee_id, {}).get(work_date)
         before = (row or {}).get("time_out")
@@ -1718,10 +1772,15 @@ def employee_history(employee_id: str) -> dict:
             for (emp, month), amount in _state.get("salary_overrides", {}).items()
             if emp == employee_id
         }
+        payouts: dict[str, list[dict]] = {}
+        for item in _state.get("payouts") or []:
+            if item.get("employee_id") == employee_id:
+                payouts.setdefault(str(item.get("month")), []).append(item)
         return {
             "days": days,
             "punches": punches,
             "paid": paid,
+            "payouts": payouts,
             "snapshots": {
                 month: snap
                 for (emp, month), snap in _state.get("payroll_snapshots", {}).items()
@@ -1788,6 +1847,7 @@ def month_context(month: str) -> dict:
                 for (employee_id, snap_month), snap in _state.get("payroll_snapshots", {}).items()
                 if snap_month == month and isinstance(snap, dict)
             },
+            "payouts": _payouts_by_employee(item for item in _state.get("payouts") or [] if item.get("month") == month),
             "totals": {
                 employee_id: amount
                 for (employee_id, paid_month), amount in _state.get("salary_overrides", {}).items()
@@ -1811,20 +1871,33 @@ def unpaid_payroll_months(employee_id: str) -> list[str]:
     """Months HR still needs to mark paid before this employee can be removed."""
     if (cloud := _cloud()) is not None:
         return cloud.unpaid_payroll_months(employee_id)
-    history = employee_history(employee_id)
-    paid_flags = history.get("paid") or {}
-    months = set(available_months())
-    worked_months = {
-        _month_key(day) if isinstance(day, date) else str(day)[:7] for day in history.get("days") or []
-    }
+    return unpaid_months_from_history(employee_history(employee_id))
+
+
+def unpaid_months_from_history(history: dict) -> list[str]:
+    """Months with a finished day that no payout covers yet."""
+    by_month: dict[str, list[date]] = {}
+    for day in history.get("days") or []:
+        if isinstance(day, date):
+            by_month.setdefault(_month_key(day), []).append(day)
     unpaid: list[str] = []
-    for month in sorted(months):
-        if month not in worked_months:
-            continue
-        if paid_flags.get(month) or is_paid(employee_id, month):
-            continue
-        unpaid.append(month)
+    for month, worked in sorted(by_month.items()):
+        covered = paid_dates(
+            bool((history.get("paid") or {}).get(month)),
+            (history.get("snapshots") or {}).get(month),
+            (history.get("payouts") or {}).get(month) or [],
+            worked,
+        )
+        if any(day not in covered for day in worked):
+            unpaid.append(month)
     return unpaid
+
+
+def _payouts_by_employee(items) -> dict[str, list[dict]]:
+    grouped: dict[str, list[dict]] = {}
+    for item in items:
+        grouped.setdefault(str(item.get("employee_id")), []).append(item)
+    return grouped
 
 
 def set_paid(
@@ -1851,6 +1924,55 @@ def set_paid(
                 "payroll",
             )
         _save()
+
+
+PAYOUT_OVERLAP_MESSAGE = "This pay was already recorded. Refresh the page."
+
+
+def record_payout(
+    employee_id: str,
+    month: str,
+    work_dates: list[str],
+    total_salary: float,
+    snapshot: dict,
+    audit: list[dict] | None = None,
+) -> dict | str:
+    """Save one payment for the listed unpaid days, with its audit rows, and notify.
+
+    HR's edited total for the month is cleared: it belonged to this payment.
+    Returns the payout, or PAYOUT_OVERLAP_MESSAGE when a listed day is already paid.
+    """
+    if (cloud := _cloud()) is not None:
+        return cloud.record_payout(employee_id, month, work_dates, total_salary, snapshot, audit=audit)
+    with _lock:
+        if any(_day_is_paid(employee_id, day) for day in work_dates):
+            return PAYOUT_OVERLAP_MESSAGE
+        numbers = [
+            int(str(item["id"])[2:])
+            for item in _state.get("payouts") or []
+            if str(item.get("id") or "").startswith("p-") and str(item["id"])[2:].isdigit()
+        ]
+        payout = {
+            "id": f"p-{(max(numbers) if numbers else 0) + 1}",
+            "employee_id": employee_id,
+            "month": month,
+            "paid_at": now_manila_iso(),
+            "total_salary": round(float(total_salary), 2),
+            "work_dates": sorted(work_dates),
+            "snapshot": snapshot,
+        }
+        _state.setdefault("payouts", []).append(payout)
+        _state.setdefault("salary_overrides", {}).pop((employee_id, month), None)
+        _append_audit(audit)
+        emp = _state["employees"].get(employee_id)
+        name = emp["name"] if emp else employee_id
+        _push_notification(
+            "Salary marked as paid",
+            f"{name} was paid ₱{payout['total_salary']:,.2f} for {month}.",
+            "payroll",
+        )
+        _save()
+        return dict(payout)
 
 
 def paid_without_snapshot() -> list[tuple[str, str]]:

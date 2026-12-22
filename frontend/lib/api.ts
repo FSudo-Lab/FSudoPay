@@ -180,8 +180,45 @@ export interface PayrollRow {
   extra_ot_hours: number;
   extra_ot_pay: number;
   holiday_pay: number;
+  /** The whole month: payments already made plus the unpaid balance. */
   total_salary: number;
+  /** True when every finished day this month is paid. */
   paid: boolean;
+  paid_total?: number;
+  unpaid_total?: number;
+  last_paid_at?: string | null;
+  /** Finished days not paid yet. This is what Mark as paid pays. */
+  balance?: PayrollPart | null;
+  /** Payments already made this month, oldest first. */
+  payouts?: PayrollPayout[];
+}
+
+/** Pay for some of a month's days: the unpaid balance, or one payment. */
+export interface PayrollPart {
+  per_day_fee: number;
+  ot_hourly_rate: number;
+  regular_days: number;
+  regular_hours: number;
+  worked_hours: number;
+  ot_days: number;
+  holiday_days: number;
+  days_worked: number;
+  regular_pay: number;
+  ot_pay: number;
+  extra_ot_hours: number;
+  extra_ot_pay: number;
+  holiday_pay: number;
+  total_salary: number;
+  regular_dates: string[];
+  ot_dates: string[];
+  holiday_dates: string[];
+  days: PayrollDay[];
+}
+
+export interface PayrollPayout extends PayrollPart {
+  id: string;
+  /** Null for a month marked paid before payment dates were saved. */
+  paid_at: string | null;
 }
 
 export interface PayrollDay {
@@ -417,7 +454,7 @@ export const api = {
   payrollDetail: (employeeId: string, month: string) =>
     request<PayrollDetail>(`/payroll/${employeeId}?month=${month}`),
   setPaid: (employeeId: string, month: string, paid: boolean) =>
-    request<{ paid: boolean }>(`/payroll/${employeeId}/${month}/paid`, {
+    request<{ paid: boolean; payout_id?: string; paid_at?: string | null; total_salary?: number }>(`/payroll/${employeeId}/${month}/paid`, {
       method: "PATCH",
       body: JSON.stringify({ paid }),
     }),

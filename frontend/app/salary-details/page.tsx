@@ -4,10 +4,10 @@ import { useEffect, useMemo, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
 import { Card, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, StatCard, StatusBadge } from "@/components/ui";
-import { api, type PayrollDetail } from "@/lib/api";
+import { api, type PayrollDetail, type PayrollPart, type PayrollPayout } from "@/lib/api";
 import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatMonth, formatPeso, formatWorkedHours, manilaYear } from "@/lib/format";
+import { formatDateTime, formatMonth, formatPeso, formatWorkedHours, manilaYear } from "@/lib/format";
 
 export default function SalaryDetails() {
   const { ready } = useRequireRole("employee");
@@ -111,35 +111,48 @@ export default function SalaryDetails() {
             <StatCard label="Per day fee" value={formatPeso(data.per_day_fee)} hint={`OT: ${formatPeso(data.ot_hourly_rate)}/hr`} />
           </div>
 
-          {/* Detailed breakdown */}
-          <Card>
-            <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-xl font-semibold text-heading">
-                Breakdown — {formatMonth(data.month)}
-              </h2>
-              <StatusBadge paid={data.paid} />
-            </div>
-            <dl className="space-y-4 text-base">
-              <BreakdownRow
-                label="Regular days"
-                detail={`${data.regular_days} day${data.regular_days !== 1 ? "s" : ""} × ${formatPeso(data.per_day_fee)}`}
-                value={formatPeso(data.regular_pay)}
-              />
-              <BreakdownRow
-                label="Overtime"
-                detail={
-                  data.extra_ot_hours
-                    ? `${data.ot_days} rest days × ${formatPeso(data.ot_hourly_rate)} × ${data.ot_hours}h + ${data.extra_ot_hours} extra hr × ${formatPeso(data.ot_hourly_rate)}`
-                    : `${data.ot_days} rest days × ${formatPeso(data.ot_hourly_rate)} × ${data.ot_hours}h`
-                }
-                value={formatPeso(data.ot_pay)}
-              />
-              <BreakdownRow label="Total work time" value={formatWorkedHours(data.worked_hours ?? data.regular_hours ?? 0)} />
-              <div className="border-t border-line pt-4">
-                <BreakdownRow label="Total salary" value={formatPeso(data.total_salary)} strong />
+          {/* Detailed breakdown: the whole month until the first payment, then only what is still unpaid */}
+          {(data.payouts ?? []).length === 0 ? (
+            <Card>
+              <div className="mb-5 flex items-center justify-between">
+                <h2 className="text-xl font-semibold text-heading">
+                  Breakdown — {formatMonth(data.month)}
+                </h2>
+                <StatusBadge paid={data.paid} />
               </div>
-            </dl>
-          </Card>
+              <PartBreakdown part={data} otHours={data.ot_hours} />
+            </Card>
+          ) : (
+            <>
+              <Card>
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-xl font-semibold text-heading">New breakdown — {formatMonth(data.month)}</h2>
+                    {data.last_paid_at ? (
+                      <p className="text-sm text-muted">Work after your last payment on {formatDateTime(data.last_paid_at)}</p>
+                    ) : null}
+                  </div>
+                  <StatusBadge paid={unpaidOf(data).days_worked === 0} />
+                </div>
+                {unpaidOf(data).days_worked === 0 ? (
+                  <p className="text-base text-muted">Everything you worked this month is paid. New work will show here.</p>
+                ) : (
+                  <PartBreakdown part={unpaidOf(data)} otHours={data.ot_hours} />
+                )}
+              </Card>
+              <Card>
+                <div className="mb-5 flex items-baseline justify-between">
+                  <h2 className="text-xl font-semibold text-heading">Payment history</h2>
+                  <span className="text-sm text-muted">Paid {formatPeso(data.paid_total ?? 0)} this month</span>
+                </div>
+                <ul className="space-y-4">
+                  {[...(data.payouts ?? [])].reverse().map((payout) => (
+                    <PaymentItem key={payout.id} payout={payout} otHours={data.ot_hours} />
+                  ))}
+                </ul>
+              </Card>
+            </>
+          )}
 
           {/* Salary trend */}
           {yearData.length >= 2 && (
@@ -370,6 +383,77 @@ function SalaryLineChart({ data, selected }: { data: PayrollDetail[]; selected: 
         </g>
       )}
     </svg>
+  );
+}
+
+/** What is still unpaid. Older API responses without `balance` count the whole month. */
+function unpaidOf(data: PayrollDetail): PayrollPart {
+  return data.balance ?? { ...data, total_salary: data.paid ? 0 : data.total_salary, days_worked: data.paid ? 0 : data.days_worked, days: data.days ?? [] };
+}
+
+function PartBreakdown({ part, otHours }: { part: Omit<PayrollPart, "days">; otHours: number }) {
+  return (
+    <dl className="space-y-4 text-base">
+      <BreakdownRow
+        label="Regular days"
+        detail={`${part.regular_days} day${part.regular_days !== 1 ? "s" : ""} × ${formatPeso(part.per_day_fee)}`}
+        value={formatPeso(part.regular_pay)}
+      />
+      <BreakdownRow
+        label="Overtime"
+        detail={
+          part.extra_ot_hours
+            ? `${part.ot_days} rest days × ${formatPeso(part.ot_hourly_rate)} × ${otHours}h + ${part.extra_ot_hours} extra hr × ${formatPeso(part.ot_hourly_rate)}`
+            : `${part.ot_days} rest days × ${formatPeso(part.ot_hourly_rate)} × ${otHours}h`
+        }
+        value={formatPeso(part.ot_pay)}
+      />
+      {part.holiday_pay ? (
+        <BreakdownRow
+          label="Holiday pay"
+          detail={`${part.holiday_days} day${part.holiday_days !== 1 ? "s" : ""}`}
+          value={formatPeso(part.holiday_pay)}
+        />
+      ) : null}
+      <BreakdownRow label="Total work time" value={formatWorkedHours(part.worked_hours ?? part.regular_hours ?? 0)} />
+      <div className="border-t border-line pt-4">
+        <BreakdownRow label="Total salary" value={formatPeso(part.total_salary)} strong />
+      </div>
+    </dl>
+  );
+}
+
+function PaymentItem({ payout, otHours }: { payout: PayrollPayout; otHours: number }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <li className="rounded-2xl border border-line bg-paper/70 px-4 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="font-semibold text-heading">
+            {payout.paid_at ? `Paid ${formatDateTime(payout.paid_at)}` : "Paid (date not recorded)"}
+          </p>
+          <p className="text-sm text-muted">
+            {payout.days_worked} day{payout.days_worked !== 1 ? "s" : ""}
+          </p>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="text-lg font-semibold tabular-nums text-heading">{formatPeso(payout.total_salary)}</span>
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            className="rounded-full px-3 py-1 text-sm font-semibold text-violet hover:bg-violet/5 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+          >
+            {open ? "Hide breakdown" : "View breakdown"}
+          </button>
+        </div>
+      </div>
+      {open ? (
+        <div className="mt-4 border-t border-line pt-4">
+          <PartBreakdown part={payout} otHours={otHours} />
+        </div>
+      ) : null}
+    </li>
   );
 }
 

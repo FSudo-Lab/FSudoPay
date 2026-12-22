@@ -6,7 +6,7 @@ import { Button, Card, ErrorNote, HolidayPayBadge, LoadError, LoadingState, Page
 import { formatOvertimeWindow, overtimeHoursLabel, OvertimeTimeFields } from "@/components/overtime-time-fields";
 import { api, notifyNotificationsChanged, type Employee, type EmployeeRequestRecord, type HrOvertimeRecord } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
-import { useRequireRole } from "@/lib/auth";
+import { useAuth, useRequireRole } from "@/lib/auth";
 import { formatDateTime, formatTimeOfDay, halfDayPeriodLabel, manilaIsoDate } from "@/lib/format";
 
 const TYPES = [
@@ -17,7 +17,10 @@ const TYPES = [
 
 export default function EmployeeRequests() {
   const { ready } = useRequireRole("admin");
-  const [tab, setTab] = useState<"from-employee" | "mine">("from-employee");
+  const { user } = useAuth();
+  // HR with an employee record can receive overtime from another HR user.
+  const ownEmployeeId = user?.employee_id ?? null;
+  const [tab, setTab] = useState<"from-employee" | "mine" | "for-me">("from-employee");
   const [requests, setRequests] = useState<EmployeeRequestRecord[]>([]);
   const [sent, setSent] = useState<HrOvertimeRecord[]>([]);
   const [selectedSent, setSelectedSent] = useState<HrOvertimeRecord | null>(null);
@@ -106,10 +109,11 @@ export default function EmployeeRequests() {
   const overtimeChoices = useMemo(() => {
     const needle = otQuery.trim().toLowerCase();
     return [...employees]
+      .filter((employee) => employee.id !== ownEmployeeId)
       .filter((employee) => otPosition === "all" || employee.position === otPosition)
       .filter((employee) => !needle || employee.name.toLowerCase().includes(needle))
       .sort((a, b) => a.position.localeCompare(b.position) || a.name.localeCompare(b.name));
-  }, [employees, otQuery, otPosition]);
+  }, [employees, otQuery, otPosition, ownEmployeeId]);
 
   const positionByEmployee = useMemo(
     () => new Map(employees.map((employee) => [employee.id, employee.position])),
@@ -280,6 +284,7 @@ export default function EmployeeRequests() {
         {([
           ["from-employee", "From employee"],
           ["mine", "My request"],
+          ...(ownEmployeeId ? ([["for-me", "Sent to me"]] as const) : []),
         ] as const).map(([value, label]) => (
           <button
             key={value}
@@ -300,6 +305,7 @@ export default function EmployeeRequests() {
             <LoadError message={loadFailed} onRetry={() => setListTick((n) => n + 1)} />
           </Card>
         ) : <>
+        {tab === "for-me" && ownEmployeeId && <OvertimeSentToMe />}
         {tab === "mine" && (
           <div className="space-y-6">
             <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
@@ -1046,6 +1052,253 @@ function overtimeStatusClass(status: string) {
   if (status === "accepted") return "bg-emerald-50 text-emerald-700";
   if (status === "rejected") return "bg-red-50 text-red-700";
   return "bg-amber-50 text-amber-700";
+}
+
+/** Overtime another HR user sent to this HR account. Answered the same way an employee answers it. */
+function OvertimeSentToMe() {
+  const [rows, setRows] = useState<HrOvertimeRecord[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const [open, setOpen] = useState<HrOvertimeRecord | null>(null);
+  const [rejecting, setRejecting] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState<"accepted" | "rejected" | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [result, setResult] = useState<"accepted" | "rejected" | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoaded(false);
+    api
+      .myHrOvertime()
+      .then((next) => {
+        if (!active) return;
+        setRows([...next].sort((a, b) => b.created_at.localeCompare(a.created_at)));
+        setLoadError(null);
+      })
+      .catch((e: unknown) => active && setLoadError(loadErrorMessage(e, "overtime requests")))
+      .finally(() => active && setLoaded(true));
+    return () => {
+      active = false;
+    };
+  }, [tick]);
+
+  function show(row: HrOvertimeRecord) {
+    setOpen(row);
+    setRejecting(false);
+    setConfirming(false);
+    setNote("");
+    setSaveError(null);
+  }
+
+  async function decide(status: "accepted" | "rejected") {
+    if (!open || saving) return;
+    const reason = note.trim();
+    if (status === "rejected" && !reason) {
+      setRejecting(true);
+      setSaveError("Enter why you are rejecting this request.");
+      return;
+    }
+    setConfirming(false);
+    setSaving(status);
+    setSaveError(null);
+    try {
+      const updated = await api.setMyHrOvertime(open.id, status, reason);
+      setRows((current) => current.map((row) => (row.id === updated.id ? updated : row)));
+      notifyNotificationsChanged();
+      setResult(status);
+      window.setTimeout(() => {
+        setResult(null);
+        setOpen(null);
+      }, 1600);
+    } catch (e) {
+      setSaveError(errorMessage(e, "Could not update the request."));
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  const badge = (row: HrOvertimeRecord) => (
+    <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ${overtimeStatusClass(row.status)}`}>{overtimeStatusLabel(row.status)}</span>
+  );
+
+  return (
+    <>
+      <Card className="overflow-hidden p-0">
+        <h2 className="px-6 pt-6 text-xl font-semibold text-heading">
+          Sent to me <span className="ml-1 text-base font-normal text-muted">({rows.length})</span>
+        </h2>
+        <p className="px-6 pt-1 text-sm text-muted">Overtime another HR user asked you to work. Accept or reject it here.</p>
+        {!loaded ? (
+          <div className="px-6 py-6">
+            <LoadingState layout="table" label="Loading overtime requests" />
+          </div>
+        ) : loadError ? (
+          <LoadError message={loadError} onRetry={() => setTick((n) => n + 1)} />
+        ) : rows.length === 0 ? (
+          <p className="px-6 py-6 text-sm text-muted">No overtime requests sent to you.</p>
+        ) : (
+          <>
+            <PhoneRecords>
+              {rows.map((row) => (
+                <PhoneRecord key={row.id} title="Overtime" detail={formatRequestDate(row.work_date)} badge={badge(row)}>
+                  <PhoneFacts items={[{ label: "Hours", value: formatOvertimeWindow(row) }]} />
+                  <Button variant="outline" className="mt-3 w-full" onClick={() => show(row)}>View details</Button>
+                </PhoneRecord>
+              ))}
+            </PhoneRecords>
+            <div className="mt-4 hidden overflow-x-auto md:block">
+              <table className="w-full min-w-[40rem] text-left text-sm">
+                <thead>
+                  <tr className="border-y border-line text-xs font-semibold tracking-[0.12em] text-muted uppercase">
+                    <th className="px-6 py-4">Type</th>
+                    <th className="px-4 py-4">Date</th>
+                    <th className="px-4 py-4">Hours</th>
+                    <th className="px-4 py-4">Status</th>
+                    <th className="px-6 py-4 text-center">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => (
+                    <tr key={row.id} className="border-b border-line/70 last:border-0">
+                      <td className="px-6 py-4 font-semibold text-heading">Overtime</td>
+                      <td className="px-4 py-4 text-heading">
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          {formatRequestDate(row.work_date)}
+                          {row.holiday && <HolidayPayBadge />}
+                        </span>
+                      </td>
+                      <td className="px-4 py-4 text-heading">{formatOvertimeWindow(row)}</td>
+                      <td className="px-4 py-4">{badge(row)}</td>
+                      <td className="px-6 py-4 text-center">
+                        <Button variant="outline" onClick={() => show(row)}>
+                          {row.status === "pending" ? "Review" : "View details"}
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </Card>
+
+      {open && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-navy/70 px-4 py-8 backdrop-blur-sm" onClick={() => !saving && setOpen(null)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="for-me-title"
+            className="w-full max-w-lg rounded-2xl border border-line bg-white p-6 shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="relative">
+              <button type="button" className="absolute top-0 right-0 rounded-full p-1 text-muted hover:text-violet" aria-label="Close details" onClick={() => setOpen(null)}>
+                <X className="size-5" />
+              </button>
+              <h2 id="for-me-title" className="px-8 text-center text-lg font-semibold text-heading">Overtime request</h2>
+            </div>
+            <dl className="mt-5 space-y-3 rounded-xl border border-line bg-paper/70 px-4 py-3 text-sm">
+              <SummaryLine label="Type" value="Overtime" />
+              <SummaryLine label="Date" value={formatRequestDay(open.work_date)} />
+              {open.holiday && <SummaryLine label="Pay" value="Double pay (holiday)" />}
+              <SummaryLine
+                label="Hours"
+                value={open.time_from && open.time_to ? `${formatOvertimeWindow(open)} (${overtimeHoursLabel(open.time_from, open.time_to)})` : formatOvertimeWindow(open)}
+              />
+              <SummaryLine label="Reason" value={open.reason || "No reason given"} />
+              <SummaryLine label="Status" value={overtimeStatusLabel(open.status)} />
+              <SummaryLine label="Filed" value={formatDateTime(open.created_at)} />
+              {open.decided_at && (
+                <SummaryLine label={open.status === "rejected" ? "Rejected" : "Accepted"} value={formatDateTime(open.decided_at)} />
+              )}
+              {open.status === "rejected" && open.decision_note && <SummaryLine label="Your note" value={open.decision_note} />}
+            </dl>
+            {open.status === "pending" ? (
+              <div className="mt-5 space-y-3">
+                {saveError && <ErrorNote message={saveError} />}
+                {rejecting && (
+                  <label className="block text-sm font-medium text-heading">
+                    Reason for rejection
+                    <textarea
+                      value={note}
+                      onChange={(event) => setNote(event.target.value)}
+                      rows={3}
+                      placeholder="Why are you rejecting this request?"
+                      className="mt-1.5 w-full rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-normal text-heading focus:border-violet focus:outline-none focus:ring-2 focus:ring-violet/20"
+                    />
+                  </label>
+                )}
+                <div className="flex justify-center gap-3">
+                  {rejecting ? (
+                    <>
+                      <Button variant="outline" disabled={saving !== null} onClick={() => { setRejecting(false); setSaveError(null); }}>Back</Button>
+                      <Button disabled={saving !== null} onClick={() => void decide("rejected")}>Confirm reject</Button>
+                    </>
+                  ) : (
+                    <>
+                      <Button variant="outline" disabled={saving !== null} onClick={() => setRejecting(true)}>Reject</Button>
+                      <Button disabled={saving !== null} onClick={() => setConfirming(true)}>Accept</Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="mt-6 flex justify-center">
+                <Button type="button" className="w-full justify-center sm:w-48" onClick={() => setOpen(null)}>
+                  Close
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {confirming && open && (
+        <div className="fixed inset-0 z-[60] grid place-items-center bg-navy/70 px-4 backdrop-blur-sm" onClick={() => !saving && setConfirming(false)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="for-me-accept-title"
+            className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h3 id="for-me-accept-title" className="text-center text-lg font-semibold text-heading">Accept this request?</h3>
+            <p className="mt-2 text-center text-sm text-muted">The approved hours are paid as overtime once you work them.</p>
+            <div className="mt-6 flex justify-center gap-3">
+              <Button variant="outline" disabled={saving !== null} onClick={() => setConfirming(false)}>Cancel</Button>
+              <Button disabled={saving !== null} onClick={() => void decide("accepted")}>Accept</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {saving && (
+        <div className="fixed inset-0 z-[70] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm">
+          <div role="dialog" aria-modal="true" aria-busy="true" aria-labelledby="for-me-saving-title" className="w-full max-w-sm rounded-2xl border border-line bg-white px-8 py-10 text-center shadow-xl">
+            <Loader2 className="mx-auto size-10 animate-spin text-violet" aria-hidden />
+            <p id="for-me-saving-title" className="mt-4 text-lg font-semibold text-heading">
+              {saving === "accepted" ? "Accepting request" : "Rejecting request"}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {result && (
+        <div className="fixed inset-0 z-[70] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm">
+          <div role="dialog" aria-modal="true" aria-labelledby="for-me-result-title" className="w-full max-w-sm rounded-2xl border border-line bg-white px-8 py-10 text-center shadow-xl">
+            {result === "accepted" ? <ApprovedCheck /> : <RejectedMark />}
+            <p id="for-me-result-title" className="mt-4 text-lg font-semibold text-heading">
+              {result === "accepted" ? "Successfully accepted the request" : "Request rejected"}
+            </p>
+          </div>
+        </div>
+      )}
+    </>
+  );
 }
 
 function SummaryLine({ label, value }: { label: string; value: string }) {

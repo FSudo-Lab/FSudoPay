@@ -113,9 +113,13 @@ def regular_auto_out_at(work_date: date) -> datetime:
 
 
 def approved_overtime_windows(work_date: date | str, requests: list[dict] | None) -> list[tuple[datetime, datetime]]:
-    """Approved overtime hours that day, after 5:00 PM and before 10:00 PM, merged."""
+    """Approved overtime hours that day, from 8:00 AM to 10:00 PM, merged.
+
+    On a workday or holiday only the part after 5:00 PM is paid as overtime (`extra_ot_hours`).
+    On a rest day the whole approved time is paid (`rest_day_hours`).
+    """
     day = _as_date(work_date)
-    floor = regular_auto_out_at(day)
+    floor = datetime(day.year, day.month, day.day, OT_EARLIEST[0], OT_EARLIEST[1], tzinfo=MANILA)
     ceiling = auto_out_at(day)
     key = day.isoformat()
     spans: list[tuple[datetime, datetime]] = []
@@ -147,7 +151,8 @@ def approved_overtime_close(work_date: date | str, requests: list[dict] | None) 
     """5:00 PM, or the latest approved overtime end that day, and never after 10:00 PM."""
     day = _as_date(work_date)
     windows = approved_overtime_windows(day, requests)
-    return windows[-1][1] if windows else regular_auto_out_at(day)
+    regular = regular_auto_out_at(day)
+    return max(windows[-1][1], regular) if windows else regular
 
 
 def time_in_closed(work_date: date | str, now: datetime | None = None, close_at: datetime | None = None) -> bool:
@@ -319,8 +324,55 @@ def day_earnings(
     if holiday:
         return round(regular_h / FULL_DAY_HOURS * per_day_fee * holiday_rate + extra_h * ot_hourly_rate, 2)
     if rest_day:
-        return round(shift_hours(punch, work_date) * ot_hourly_rate, 2)
+        return round(rest_day_hours(punch, work_date, ot_windows) * ot_hourly_rate, 2)
     return round(regular_h / FULL_DAY_HOURS * per_day_fee + extra_h * ot_hourly_rate, 2)
+
+
+def payable_ot_windows(
+    punch: dict | None,
+    work_date: date,
+    ot_windows: list[tuple[datetime, datetime]] | None,
+) -> list[tuple[datetime, datetime]]:
+    """The approved overtime that can be paid now.
+
+    An automatic time-out is flagged `needs_review`. Until HR reviews it, the time out may be wrong,
+    so nothing after 5:00 PM is paid that day.
+    """
+    windows = list(ot_windows or [])
+    if not (punch or {}).get("needs_review"):
+        return windows
+    cutoff = workday_end_at(work_date)
+    return [(start, min(end, cutoff)) for start, end in windows if min(end, cutoff) > start]
+
+
+def rest_day_hours(
+    punch: dict | None,
+    work_date: date,
+    ot_windows: list[tuple[datetime, datetime]] | None = None,
+) -> float:
+    """Paid hours on a rest day: only the time inside approved overtime, minus breaks and lunch.
+
+    With no approved overtime that day, this is 0.
+    """
+    if not punch_complete(punch):
+        return 0.0
+    assert punch is not None
+    windows = payable_ot_windows(punch, work_date, ot_windows)
+    if not windows:
+        return 0.0
+    inn = parse_punch_time(str(punch["time_in"]))
+    finish = min(parse_punch_time(str(punch["time_out"])), auto_out_at(work_date))
+    if finish <= inn:
+        return 0.0
+    lunch0, lunch1 = lunch_window(work_date)
+    takes_lunch = _auto_lunch_seconds(punch, inn, finish, work_date) > 0
+    seconds = 0.0
+    for window_start, window_end in windows:
+        start, end = max(inn, window_start), min(finish, window_end)
+        seconds += interval_seconds(punch, start, end)
+        if takes_lunch:
+            seconds -= interval_seconds(punch, max(start, lunch0), min(end, lunch1))
+    return round(max(0.0, seconds) / 3600.0, 2)
 
 
 def extra_ot_hours(
@@ -331,7 +383,9 @@ def extra_ot_hours(
     """Paid overtime hours after 5:00 PM, only inside approved overtime, capped at 10:00 PM.
 
     Breaks in that time are unpaid. With no approved overtime that day, this is 0.
+    While the day still needs HR review, hours after 5:00 PM are not paid.
     """
+    ot_windows = payable_ot_windows(punch, work_date, ot_windows)
     if not punch or not punch.get("time_out") or not ot_windows:
         return 0.0
     finish = min(parse_punch_time(str(punch["time_out"])), auto_out_at(work_date))

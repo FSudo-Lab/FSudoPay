@@ -593,6 +593,16 @@ def _ready(call):
         raise HTTPException(503, str(exc)) from exc
 
 
+OWN_OVERTIME_BLOCKED = "You can't send overtime to yourself. Ask another HR user to send it."
+
+
+def _overtime_recipient_id(user: dict) -> str:
+    """Overtime that HR sent can be answered by any account with an employee record, HR included."""
+    if not user.get("employee_id"):
+        raise HTTPException(403, "This account has no employee record")
+    return str(user["employee_id"])
+
+
 def _employee_id(user: dict) -> str:
     if user.get("role") != "employee" or not user.get("employee_id"):
         raise HTTPException(403, "This account has no employee record")
@@ -688,6 +698,8 @@ def create_overtime_requests(body: HrOvertimeCreate, user: dict = Depends(auth.r
     if not time_from or not time_to:
         raise HTTPException(422, "Choose both a From time and a To time.")
     unique_ids = list(dict.fromkeys(body.employee_ids))
+    if user.get("employee_id") and str(user["employee_id"]) in unique_ids:
+        raise HTTPException(403, OWN_OVERTIME_BLOCKED)
     employees = [store.get_employee(emp_id) for emp_id in unique_ids]
     if any(emp is None for emp in employees):
         raise HTTPException(404, "Employee not found")
@@ -738,7 +750,7 @@ def create_overtime_requests(body: HrOvertimeCreate, user: dict = Depends(auth.r
 
 @router.get("/me/overtime-requests", response_model=list[HrOvertimeOut])
 def my_overtime_requests(user: dict = Depends(auth.current_user)) -> list[dict]:
-    return _with_holiday(_ready(lambda: store.list_hr_overtime(_employee_id(user))))
+    return _with_holiday(_ready(lambda: store.list_hr_overtime(_overtime_recipient_id(user))))
 
 
 @router.patch("/me/overtime-requests/{request_id}", response_model=HrOvertimeOut)
@@ -749,7 +761,7 @@ def decide_my_overtime(request_id: str, body: HrOvertimeStatusUpdate, user: dict
         raise HTTPException(422, "A reason is required when rejecting a request")
     updated = _ready(lambda: store.set_hr_overtime_status(
         request_id,
-        _employee_id(user),
+        _overtime_recipient_id(user),
         body.status,
         body.decision_note,
     ))

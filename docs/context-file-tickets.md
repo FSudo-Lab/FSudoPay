@@ -669,3 +669,44 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 ### Pending
 
 - None.
+
+## T-033 / T-032 QA revision: overtime review, HR accepting overtime, rest-day pay
+
+- Priority: revision. Type: Bug. Role: HR / Employee.
+- Ticket branch: `bug/revision-on-T033`. Base: `development` at `cb28224` (after PR #50).
+- Evidence: QA list.
+  - Approved OT after an automatic time-out was in payroll before HR reviewed it (Annie, Dec 17: auto out at 7:00 PM, "Needs review", 2 hours OT already counted).
+  - HR accounts could not accept OT that another HR sent them.
+  - The paid total still changed (Annie: paid, then Dec 21 added).
+  - Rest-day work was paid for the whole shift, not just the approved OT hours (OT 3:00-5:00 PM, time in 1:00 PM paid 4 hours instead of 2).
+
+### Implementation
+
+- Needs review: while a day is flagged `needs_review` (automatic time-out), nothing after 5:00 PM is paid that day (`payable_ot_windows`). Workday and holiday overtime is 0 until HR reviews it, and a rest day pays only its approved time before 5:00 PM. After Mark as reviewed or a corrected time out, the approved hours are paid. Mark as paid was already blocked while a day needs review (PR #49).
+- Rest days: pay only the time inside an approved overtime request for that day (`rest_day_hours`), minus breaks and the lunch hour. A rest day with no approved overtime pays nothing. `approved_overtime_windows` now keeps approved time from 8:00 AM (it used to start at 5:00 PM), so a rest-day request like 3:00-5:00 PM counts. Workday overtime still counts only after 5:00 PM, and the automatic time-out is never earlier than 5:00 PM (`approved_overtime_close`).
+- HR accepting overtime: any account with an employee record can list and answer overtime sent to it (`/me/overtime-requests`), HR included. HR cannot send overtime to themselves: 403 "You can't send overtime to yourself. Ask another HR user to send it.", and their own name is not in the Request overtime list. HR still cannot file their own leave, overtime or half day.
+- HR Requests page: a "Sent to me" tab (only for HR with an employee record) lists overtime sent to them, with Review, Accept and Reject (with a reason). The Requests badge in the sidebar also counts pending overtime sent to them.
+- Paid total changing: already fixed by PR #49 (payouts). A payment is frozen, and new days go to a new unpaid balance. No change here, QA should re-test.
+
+### Files changed
+
+- `backend/app/clock.py`: `payable_ot_windows`, `rest_day_hours`, approved windows from 8:00 AM, auto time-out never before 5:00 PM; `day_earnings` uses rest-day hours.
+- `backend/app/services/payroll.py`: rest-day pay uses approved hours only; rules note updated.
+- `backend/app/routers/employees.py`: HR can answer overtime sent to them; HR cannot send overtime to themselves.
+- `backend/tests/test_api.py`: rest day pays only approved hours (QA example), overtime waits for review, morning overtime does not move the time-out, HR answers overtime from another HR but cannot send it to themselves; two rest-day tests now add an approved overtime request.
+- `frontend/app/admin/requests/page.tsx`: "Sent to me" tab; own name removed from the Request overtime list.
+- `frontend/components/app-shell.tsx`: HR Requests badge counts pending overtime sent to them.
+
+### Verification
+
+- pytest: 108 passed. `tsc --noEmit` passed.
+- Browser, isolated copy (local JSON on port 8100, frontend on 3100, not Supabase): the admin sent overtime on Dec 29, 2026, 5:00-7:00 PM to a new HR account (Rina Test HR). Rina's Requests badge showed 1. The "Sent to me" tab listed it as Pending. Review, Accept and the confirm dialog worked; it showed Accepted and the badge cleared. In Request overtime, searching "Rina" showed "No employees match this search."
+- Payroll rules were checked by tests, not in the browser.
+
+### Pending
+
+- Rest-day work with no approved overtime now pays nothing. Unpaid months are recalculated with this rule; paid payments stay frozen.
+- QA to re-test the paid total change (fixed by PR #49).
+- An approved Half Day still blocks Time in for the whole day (found Dec 22). Not fixed here.
+- Not committed, pushed, or opened as a PR.
+

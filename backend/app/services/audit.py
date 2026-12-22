@@ -143,13 +143,17 @@ def payroll_status_row(
     paid: bool,
     total_salary: float | None = None,
     work_dates: list[str] | None = None,
+    period_label: str = "",
 ) -> dict:
     name = str(employee.get("name") or "")
+    label = period_label.strip() or month
     action = "payroll.paid" if paid else "payroll.unpaid"
-    summary = f"Marked {name}'s {month} payroll as {'paid' if paid else 'unpaid'}."
+    summary = f"Marked {name}'s {label} payroll as {'paid' if paid else 'unpaid'}."
     after: dict = {"month": month, "paid": paid}
+    if period_label.strip():
+        after["period"] = period_label.strip()
     if total_salary is not None:
-        summary = f"Paid {name} ₱{total_salary:,.2f} for {month}."
+        summary = f"Paid {name} ₱{total_salary:,.2f} for {label}."
         after["total_salary"] = round(float(total_salary), 2)
     if work_dates:
         after["work_dates"] = list(work_dates)
@@ -159,7 +163,7 @@ def payroll_status_row(
         summary=summary,
         target_type="payroll",
         target_id=f"{employee.get('id')}:{month}",
-        target_label=f"{name} {month}".strip(),
+        target_label=f"{name} {label}".strip(),
         subject_employee_id=str(employee.get("id") or ""),
         subject_name=name,
         before={"month": month, "paid": not paid},
@@ -201,19 +205,33 @@ def time_out_reviewed(user: dict, row: dict) -> None:
     )
 
 
-def payroll_total_row(user: dict, employee: dict, month: str, before_total: float | None, after_total: float) -> dict:
+def payroll_total_row(
+    user: dict,
+    employee: dict,
+    month: str,
+    before_total: float | None,
+    after_total: float,
+    period_label: str = "",
+) -> dict:
     name = str(employee.get("name") or "")
+    label = period_label.strip() or month
+    before = None if before_total is None else {"month": month, "total_salary": round(float(before_total), 2)}
+    after: dict = {"month": month, "total_salary": round(float(after_total), 2)}
+    if period_label.strip():
+        if before is not None:
+            before["period"] = period_label.strip()
+        after["period"] = period_label.strip()
     return _row(
         user,
         action="payroll.total_changed",
-        summary=f"Changed {name}'s {month} payroll total.",
+        summary=f"Changed {name}'s {label} payroll total.",
         target_type="payroll",
         target_id=f"{employee.get('id')}:{month}",
-        target_label=f"{name} {month}".strip(),
+        target_label=f"{name} {label}".strip(),
         subject_employee_id=str(employee.get("id") or ""),
         subject_name=name,
-        before=None if before_total is None else {"month": month, "total_salary": round(float(before_total), 2)},
-        after={"month": month, "total_salary": round(float(after_total), 2)},
+        before=before,
+        after=after,
     )
 
 
@@ -235,7 +253,11 @@ def own_salary_blocked(user: dict, employee: dict, before: dict, attempted: dict
 
 
 def settings_rows(user: dict, before: dict, after: dict) -> list[dict]:
-    changed = _changed(before, after, ("ot_hourly_rate", "holidays", "company_name"))
+    changed = _changed(
+        before,
+        after,
+        ("ot_hourly_rate", "holidays", "company_name", "payday_frequency", "payday_effective_from"),
+    )
     if changed is None:
         return []
     company = str(after.get("company_name") or before.get("company_name") or "Company")

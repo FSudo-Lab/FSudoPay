@@ -31,6 +31,8 @@ Run these files in the Supabase SQL Editor, in order:
 25. `migrations/026_lockdown_roles_and_links.sql` — lock `profiles.role` and `profiles.employee_id`, enforce unique employee login link, force new sign-ups to `employee`, and demote stale admins
 26. `migrations/027_database_ids_and_audited_saves.sql` — the database creates IDs (`e-`, `jr-`, `n-`, `r-`, `ot-`, `a-`) from sequences, and pay changes save with their audit record in one transaction. Run it when the T-034 API is deployed
 27. `migrations/028_hr_overtime_times.sql` — `time_from` and `time_to` on `hr_overtime_requests` (keeping legacy `day_length` readable)
+28. `migrations/029_payouts.sql` — `payouts` table and `record_payout_with_audit` so a month can be paid more than once
+29. `migrations/030_payday_settings.sql` — payday frequency/schedule history on `company_settings`, per-period `period_totals`, and period columns on `payouts`
 
 See `SCHEMA.md` for the table audit. The browser does not talk to Supabase; only the API service role does.
 

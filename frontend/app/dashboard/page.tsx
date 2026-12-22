@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { CalendarDays, Clock, CreditCard, Wallet } from "lucide-react";
+import { CalendarClock, CalendarDays, Clock, CreditCard, Wallet } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
 import { Card, LoadError, LoadingState, PageBanner, StatCard, StatusBadge } from "@/components/ui";
-import { api, type PayrollDetail } from "@/lib/api";
+import { api, type NextPayday, type PayrollDetail } from "@/lib/api";
 import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
 import { formatMonth, formatPeso, MANILA_TIME_ZONE } from "@/lib/format";
@@ -27,6 +27,7 @@ export default function EmployeeDashboard() {
   const [months, setMonths] = useState<string[]>([]);
   const [month, setMonth] = useState<string>("");
   const [data, setData] = useState<PayrollDetail | null>(null);
+  const [nextPayday, setNextPayday] = useState<NextPayday | null>(null);
   const [allData, setAllData] = useState<PayrollDetail[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -40,6 +41,10 @@ export default function EmployeeDashboard() {
         setMonth(m[0] ?? "");
       })
       .catch((e: unknown) => setError(loadErrorMessage(e, "your dashboard")));
+    api
+      .myNextPayday()
+      .then(setNextPayday)
+      .catch(() => {});
   }, [ready, reloadKey]);
 
   useEffect(() => {
@@ -92,6 +97,32 @@ export default function EmployeeDashboard() {
           })}
         </span>
       </div>
+
+      {nextPayday && (
+        <Card className="mb-6 border-violet/25 bg-paper/70">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-violet/10 text-violet">
+                <CalendarClock className="size-5" aria-hidden />
+              </span>
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">Next payday</p>
+                <p className="mt-0.5 text-lg font-semibold text-heading">{nextPayday.payday_label}</p>
+                <p className="text-sm text-muted">Covers {nextPayday.period_label}</p>
+              </div>
+            </div>
+            <div className="text-left sm:text-right">
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">Unpaid so far</p>
+              <p className="mt-0.5 text-xl font-bold tabular-nums text-heading">
+                {formatPeso(nextPayday.unpaid_total)}
+              </p>
+              <p className="text-xs text-muted">
+                {nextPayday.unpaid_days} finished {nextPayday.unpaid_days === 1 ? "day" : "days"}
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
 
       {error && !data ? (
         <Card className="mb-6">

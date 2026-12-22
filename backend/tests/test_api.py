@@ -3432,3 +3432,185 @@ def test_month_paid_before_payouts_counts_as_one_payment():
         _clear_payouts("e-1", month)
         for day in (old_day, new_day):
             _clear_punch("e-1", day)
+
+
+def test_t039_payday_setting_validation_auth_effective_date_and_audit():
+    """T-039: Only HR can save 15/30 payday schedule, starts 1st of next month, audited, exact 28/29/30/31d months."""
+    from app.services import pay_periods
+
+    admin = login("admin@fsudopay.demo")
+    employee = login("employee@fsudopay.demo")
+    saved_settings = {
+        "payday_frequency": store._state["settings"].get("payday_frequency"),
+        "payday_effective_from": store._state["settings"].get("payday_effective_from"),
+        "payday_history": list(store._state["settings"].get("payday_history") or []),
+    }
+    try:
+        assert client.patch("/settings", json={"payday_frequency": "15"}, headers=employee).status_code == 403
+        for bad in ("7", "14", "biweekly", "0", ""):
+            assert client.patch("/settings", json={"payday_frequency": bad}, headers=admin).status_code == 422
+
+        expected_start = pay_periods.next_month_first(clock.today_manila()).isoformat()
+        res15 = client.patch("/settings", json={"payday_frequency": "15"}, headers=admin)
+        assert res15.status_code == 200, res15.text
+        assert res15.json()["payday_frequency"] == "15"
+        assert res15.json()["payday_effective_from"] == expected_start
+
+        res30 = client.patch("/settings", json={"payday_frequency": "30"}, headers=admin)
+        assert res30.status_code == 200, res30.text
+        assert res30.json()["payday_frequency"] == "30"
+        assert res30.json()["payday_effective_from"] == expected_start
+
+        audit_rows = client.get("/audit", params={"action": "settings.updated"}, headers=admin).json()
+        assert any(
+            (r.get("before") or {}).get("payday_frequency") == "15"
+            and (r.get("after") or {}).get("payday_frequency") == "30"
+            for r in audit_rows
+        )
+
+        # Period boundaries across 28, 29 (leap), 30, and 31-day months
+        hist15 = [{"frequency": "15", "effective_from": "2027-01-01"}]
+        for month, last_day in (("2027-02", "28"), ("2028-02", "29"), ("2027-04", "30"), ("2027-01", "31")):
+            p1, p2 = pay_periods.periods_for_month(month, hist15, today=date(2028, 5, 1))
+            assert p1["start_date"] == f"{month}-01" and p1["end_date"] == f"{month}-15" and p1["payday"] == f"{month}-16"
+            assert p2["start_date"] == f"{month}-16" and p2["end_date"] == f"{month}-{last_day}"
+            assert p2["payday"].endswith("-01")
+    finally:
+        store._state["settings"].update(saved_settings)
+        store._save()
+
+
+def test_t039_pay_period_splitting_due_status_early_review_and_email(monkeypatch):
+    """T-039: Jan 1-15 vs Jan 16-31 splitting, Upcoming/Due/Overdue, not-started block, early pay, period-scoped review."""
+    from unittest.mock import patch
+
+    admin = login("admin@fsudopay.demo")
+    month = "2027-01"
+    p1_day1, p1_day2 = "2027-01-04", "2027-01-12"
+    p2_day1, p2_day2 = "2027-01-18", "2027-01-19"
+    saved_settings = {
+        "payday_frequency": store._state["settings"].get("payday_frequency"),
+        "payday_effective_from": store._state["settings"].get("payday_effective_from"),
+        "payday_history": list(store._state["settings"].get("payday_history") or []),
+    }
+    store._state["settings"]["payday_frequency"] = "15"
+    store._state["settings"]["payday_effective_from"] = "2027-01-01"
+    store._state["settings"]["payday_history"] = [{"frequency": "15", "effective_from": "2027-01-01"}]
+    _punch_at("e-1", p1_day1)
+    _punch_at("e-1", p2_day1)
+    _punch_at("e-1", p2_day2)
+    store._state["punches"]["e-1"][p2_day1]["needs_review"] = True
+    try:
+        # On Jan 10: p1 is Upcoming & early (started=True, ended=False); p2 has NOT started -> 422
+        monkeypatch.setattr("app.routers.payroll.today_manila", lambda: date(2027, 1, 10))
+        sum_p1_early = client.get(f"/payroll?month={month}&period={month}-p1", headers=admin).json()
+        assert sum_p1_early["due_status"] == "upcoming"
+        assert sum_p1_early["period_started"] is True
+        assert sum_p1_early["period_ended"] is False
+
+        not_started = client.patch(
+            f"/payroll/e-1/{month}/paid",
+            json={"paid": True, "period": f"{month}-p2"},
+            headers=admin,
+        )
+        assert not_started.status_code == 422, not_started.text
+
+        # Paying p1 early succeeds even though p2 has an unreviewed auto time-out!
+        sent_emails = []
+        with patch("app.routers.payroll.mail.send_paid", side_effect=lambda **kw: sent_emails.append(kw) or True):
+            paid_early = client.patch(
+                f"/payroll/e-1/{month}/paid",
+                json={"paid": True, "period": f"{month}-p1"},
+                headers=admin,
+            )
+        assert paid_early.status_code == 200, paid_early.text
+        assert sent_emails and sent_emails[0]["period_label"] == "January 1–15, 2027"
+
+        # Later day worked in p1 (Jan 12) stays unpaid in p1; Jan 18-19 stays unpaid in p2
+        _punch_at("e-1", p1_day2)
+        monkeypatch.setattr("app.routers.payroll.today_manila", lambda: date(2027, 1, 16))
+        sum_due = client.get(f"/payroll?month={month}&period={month}-p1", headers=admin).json()
+        assert sum_due["due_status"] == "due"
+        e1_p1 = next(r for r in sum_due["rows"] if r["employee_id"] == "e-1")
+        assert [d["work_date"] for d in e1_p1["balance"]["days"]] == [p1_day2]
+
+        # On Jan 18: p1 is Overdue and appears in older_unpaid when viewing p2
+        monkeypatch.setattr("app.routers.payroll.today_manila", lambda: date(2027, 1, 18))
+        sum_p2 = client.get(f"/payroll?month={month}&period={month}-p2", headers=admin).json()
+        assert sum_p2["due_status"] == "upcoming"
+        assert any(item["period_key"] == f"{month}-p1" and item["due_status"] == "overdue" for item in sum_p2["older_unpaid"])
+        e1_p2 = next(r for r in sum_p2["rows"] if r["employee_id"] == "e-1")
+        assert [d["work_date"] for d in e1_p2["balance"]["days"]] == [p2_day1, p2_day2]
+        # Paying p2 is blocked by p2's own unreviewed time-out
+        blocked_p2 = client.patch(
+            f"/payroll/e-1/{month}/paid",
+            json={"paid": True, "period": f"{month}-p2"},
+            headers=admin,
+        )
+        assert blocked_p2.status_code == 409
+    finally:
+        store._state["settings"].update(saved_settings)
+        _clear_payouts("e-1", month)
+        for day in (p1_day1, p1_day2, p2_day1, p2_day2):
+            _clear_punch("e-1", day)
+        store._save()
+
+
+def test_t039_period_edit_total_isolation_drop_on_new_work_and_employee_next_payday(monkeypatch):
+    """T-039: Edit total applies to one period, drops when new work is added, monthly report sums both, next payday works."""
+    admin = login("admin@fsudopay.demo")
+    employee = login("employee@fsudopay.demo")
+    month = "2027-03"
+    p1_day1, p1_day2 = "2027-03-01", "2027-03-02"
+    p2_day1 = "2027-03-17"
+    saved_settings = {
+        "payday_frequency": store._state["settings"].get("payday_frequency"),
+        "payday_effective_from": store._state["settings"].get("payday_effective_from"),
+        "payday_history": list(store._state["settings"].get("payday_history") or []),
+    }
+    store._state["settings"]["payday_frequency"] = "15"
+    store._state["settings"]["payday_effective_from"] = "2027-03-01"
+    store._state["settings"]["payday_history"] = [{"frequency": "15", "effective_from": "2027-03-01"}]
+    _punch_at("e-1", p1_day1)
+    _punch_at("e-1", p2_day1)
+    try:
+        monkeypatch.setattr("app.routers.payroll.today_manila", lambda: date(2027, 3, 10))
+        p2_before = client.get(f"/payroll/e-1?month={month}&period={month}-p2", headers=admin).json()["unpaid_total"]
+
+        # Edit p1 total -> does not affect p2
+        edited = client.patch(
+            f"/payroll/e-1/{month}/total",
+            json={"total_salary": 2500, "period": f"{month}-p1"},
+            headers=admin,
+        )
+        assert edited.status_code == 200, edited.text
+        p1_after = client.get(f"/payroll/e-1?month={month}&period={month}-p1", headers=admin).json()
+        p2_after = client.get(f"/payroll/e-1?month={month}&period={month}-p2", headers=admin).json()
+        assert p1_after["unpaid_total"] == 2500.0
+        assert p1_after["balance"]["override_dropped"] is False
+        assert p2_after["unpaid_total"] == p2_before
+
+        # Employee next payday shows p1 (March 1-15, payday March 16) with unpaid total 2500
+        next_pd = client.get("/me/next-payday", headers=employee).json()
+        assert next_pd["period_key"] == f"{month}-p1"
+        assert next_pd["payday"] == "2027-03-16"
+        assert next_pd["unpaid_total"] == 2500.0
+
+        # Add new finished work to p1 -> edited total is dropped, computed pay returns, override_dropped is True
+        _punch_at("e-1", p1_day2)
+        p1_grown = client.get(f"/payroll/e-1?month={month}&period={month}-p1", headers=admin).json()
+        assert p1_grown["balance"]["override_dropped"] is True
+        assert p1_grown["unpaid_total"] != 2500.0
+
+        # Monthly report (no period param) matches sum of payments + unpaid balances across both periods
+        monthly = client.get(f"/payroll?month={month}", headers=admin).json()
+        e1_month = next(r for r in monthly["rows"] if r["employee_id"] == "e-1")
+        assert round(e1_month["total_salary"], 2) == round(p1_grown["unpaid_total"] + p2_after["unpaid_total"], 2)
+    finally:
+        store._state["settings"].update(saved_settings)
+        store._state.get("period_totals", {}).pop(("e-1", f"{month}-p1"), None)
+        store._state.get("period_totals", {}).pop(("e-1", f"{month}-p2"), None)
+        _clear_payouts("e-1", month)
+        for day in (p1_day1, p1_day2, p2_day1):
+            _clear_punch("e-1", day)
+        store._save()

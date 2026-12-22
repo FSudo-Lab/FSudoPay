@@ -23,11 +23,19 @@ export interface User {
   must_complete_profile?: boolean;
 }
 
+export interface PaydayScheduleEntry {
+  frequency: "15" | "30";
+  effective_from: string;
+}
+
 export interface Settings {
   ot_hourly_rate: number;
   holiday_day_rate: number;
   holidays: string[];
   company_name: string;
+  payday_frequency?: "15" | "30" | null;
+  payday_effective_from?: string | null;
+  payday_history?: PaydayScheduleEntry[];
 }
 
 export interface RequestHours {
@@ -214,12 +222,58 @@ export interface PayrollPart {
   ot_dates: string[];
   holiday_dates: string[];
   days: PayrollDay[];
+  override_dropped?: boolean;
 }
 
 export interface PayrollPayout extends PayrollPart {
   id: string;
   /** Null for a month marked paid before payment dates were saved. */
   paid_at: string | null;
+  period_key?: string;
+  period_label?: string;
+  period_start?: string | null;
+  period_end?: string | null;
+}
+
+export interface PayPeriod {
+  key: string;
+  month: string;
+  start_date: string;
+  end_date: string;
+  payday: string;
+  payday_label: string;
+  label: string;
+  frequency?: "15" | "30" | null;
+  due_status: "upcoming" | "due" | "overdue";
+  started: boolean;
+  ended: boolean;
+}
+
+export interface OlderUnpaidPeriod {
+  period_key: string;
+  month: string;
+  label: string;
+  start_date: string;
+  end_date: string;
+  payday: string;
+  due_status: "upcoming" | "due" | "overdue";
+  unpaid_count: number;
+  unpaid_total: number;
+}
+
+export interface NextPayday {
+  configured: boolean;
+  frequency?: "15" | "30" | null;
+  effective_from?: string | null;
+  period_key: string;
+  period_label: string;
+  start_date: string;
+  end_date: string;
+  payday: string;
+  payday_label: string;
+  due_status: "upcoming" | "due" | "overdue";
+  unpaid_total: number;
+  unpaid_days: number;
 }
 
 export interface PayrollDay {
@@ -251,6 +305,16 @@ export interface PayrollSummary {
   employee_count: number;
   paid_count: number;
   rows: PayrollRow[];
+  period_key?: string;
+  period_label?: string;
+  period_start?: string | null;
+  period_end?: string | null;
+  payday?: string | null;
+  due_status?: "upcoming" | "due" | "overdue" | "";
+  period_started?: boolean;
+  period_ended?: boolean;
+  periods?: PayPeriod[];
+  older_unpaid?: OlderUnpaidPeriod[];
 }
 
 export class ApiError extends Error {
@@ -438,6 +502,7 @@ export const api = {
   months: () => request<string[]>("/months"),
   mySalary: (month?: string) => request<PayrollDetail>(`/me/salary${month ? `?month=${month}` : ""}`),
   mySalaries: () => request<PayrollDetail[]>("/me/salaries", { signal: AbortSignal.timeout(25000) }),
+  myNextPayday: () => request<NextPayday>("/me/next-payday"),
   myTime: () => request<TimePunch>("/me/time"),
   timeHistory: (year: number) => request<TimeLog[]>(`/me/time/history?year=${year}`),
   teamAttendance: (day: string) => request<AttendanceRow[]>(`/attendance?date=${day}`),
@@ -452,20 +517,33 @@ export const api = {
   timeBreak: () => request<TimePunch>("/me/break", { method: "POST" }),
   timeBack: () => request<TimePunch>("/me/back", { method: "POST" }),
   timeOut: () => request<TimePunch>("/me/time-out", { method: "POST" }),
-  payroll: (month?: string) => request<PayrollSummary>(`/payroll${month ? `?month=${month}` : ""}`),
-  payrollDetail: (employeeId: string, month: string) =>
-    request<PayrollDetail>(`/payroll/${employeeId}?month=${month}`),
-  setPaid: (employeeId: string, month: string, paid: boolean) =>
-    request<{ paid: boolean; payout_id?: string; paid_at?: string | null; total_salary?: number }>(`/payroll/${employeeId}/${month}/paid`, {
-      method: "PATCH",
-      body: JSON.stringify({ paid }),
-    }),
-  setMonthTotal: (employeeId: string, month: string, totalSalary: number) =>
-    request<{ employee_id: string; month: string; total_salary: number }>(
+  payrollPeriods: (month?: string) => request<PayPeriod[]>(`/payroll/periods${month ? `?month=${month}` : ""}`),
+  payroll: (month?: string, period?: string) => {
+    const params = new URLSearchParams();
+    if (month) params.set("month", month);
+    if (period) params.set("period", period);
+    const qs = params.toString();
+    return request<PayrollSummary>(`/payroll${qs ? `?${qs}` : ""}`);
+  },
+  payrollDetail: (employeeId: string, month: string, period?: string) => {
+    const params = new URLSearchParams({ month });
+    if (period) params.set("period", period);
+    return request<PayrollDetail>(`/payroll/${employeeId}?${params.toString()}`);
+  },
+  setPaid: (employeeId: string, month: string, paid: boolean, period?: string) =>
+    request<{ paid: boolean; payout_id?: string; paid_at?: string | null; total_salary?: number; period?: string }>(
+      `/payroll/${employeeId}/${month}/paid`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ paid, ...(period ? { period } : {}) }),
+      },
+    ),
+  setMonthTotal: (employeeId: string, month: string, totalSalary: number, period?: string) =>
+    request<{ employee_id: string; month: string; total_salary: number; period?: string }>(
       `/payroll/${employeeId}/${month}/total`,
       {
         method: "PATCH",
-        body: JSON.stringify({ total_salary: totalSalary }),
+        body: JSON.stringify({ total_salary: totalSalary, ...(period ? { period } : {}) }),
       },
     ),
   employees: (status: "active" | "inactive" | "on_leave" | boolean = "active") => {
@@ -529,7 +607,7 @@ export const api = {
   updateEmployee: (id: string, body: { per_day_fee?: number; work_days?: number[]; position?: string; department?: string }) =>
     request<Employee>(`/employees/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   settings: () => request<Settings>("/settings"),
-  updateSettings: (body: { ot_hourly_rate?: number; holidays?: string[]; company_name?: string }) =>
+  updateSettings: (body: { ot_hourly_rate?: number; holidays?: string[]; company_name?: string; payday_frequency?: "15" | "30" }) =>
     request<Settings>("/settings", {
       method: "PATCH",
       body: JSON.stringify(body),

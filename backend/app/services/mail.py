@@ -597,11 +597,13 @@ def paid_html(
     total_salary: str,
     days_worked: str,
     work_time: str,
+    period_label: str = "",
     logo_src: str = f"cid:{_MARK_CID}",
 ) -> str:
+    period_row = ("Pay period", period_label) if period_label else ("Month", month_label)
     extra = _detail_table(
         [
-            ("Month", month_label),
+            period_row,
             ("Total salary", total_salary),
             ("Work days", days_worked),
             ("Work time", work_time),
@@ -630,18 +632,20 @@ def send_paid(
     days_worked: int,
     worked_hours: float,
     company_name: str = "FSudoLab",
+    period_label: str = "",
 ) -> bool:
     company = company_name or "FSudoLab"
     month_label = _month_label(month)
+    covered = period_label.strip() or month_label
     total = f"₱{float(total_salary):,.2f}"
     work_time = _hours_label(worked_hours)
     mark = _mark_png()
     return _deliver(
         email=email,
         name=name,
-        subject=f"Your {month_label} salary was marked as paid",
+        subject=f"Your {covered} salary was marked as paid",
         text=(
-            f"Hi {name.strip()}, {company} marked your {month_label} salary as paid. "
+            f"Hi {name.strip()}, {company} marked your {covered} salary as paid. "
             f"Total salary: {total}. Work days: {days_worked}. Work time: {work_time}. "
             "If you have not received this payment yet, contact HR."
         ),
@@ -652,6 +656,7 @@ def send_paid(
             total_salary=total,
             days_worked=str(days_worked),
             work_time=work_time,
+            period_label=period_label.strip(),
             logo_src=f"cid:{_MARK_CID}" if mark else "",
         ),
     )

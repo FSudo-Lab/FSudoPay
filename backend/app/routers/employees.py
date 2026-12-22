@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from .. import auth, store
 from ..clock import shift_end_minutes, today_manila, validate_overtime_times
-from ..services import audit, mail
+from ..services import audit, mail, pay_periods
 from ..schemas import (
     EmployeeCreate,
     EmployeeInactive,
@@ -780,7 +780,12 @@ def get_settings(_: dict = Depends(auth.current_user)) -> dict:
 
 @router.patch("/settings", response_model=SettingsOut)
 def update_settings(body: SettingsUpdate, user: dict = Depends(auth.require_admin)) -> dict:
-    if body.ot_hourly_rate is None and body.holidays is None and body.company_name is None:
+    if (
+        body.ot_hourly_rate is None
+        and body.holidays is None
+        and body.company_name is None
+        and body.payday_frequency is None
+    ):
         raise HTTPException(422, "Nothing to update")
     if body.holidays is not None:
         for day in body.holidays:
@@ -788,7 +793,21 @@ def update_settings(body: SettingsUpdate, user: dict = Depends(auth.require_admi
                 date.fromisoformat(day)
             except ValueError:
                 raise HTTPException(422, "Holiday dates must look like YYYY-MM-DD")
+    payday_frequency: str | None = None
+    payday_effective_from: str | None = None
+    payday_history: list[dict] | None = None
     before = store.get_settings()
+    if body.payday_frequency is not None:
+        freq = body.payday_frequency.strip()
+        if freq not in pay_periods.PAYDAY_FREQUENCIES:
+            raise HTTPException(422, "Payday frequency must be 15 or 30 days.")
+        payday_frequency = freq
+        payday_history, eff = pay_periods.record_schedule_change(
+            before.get("payday_history"),
+            freq,
+            today=today_manila(),
+        )
+        payday_effective_from = eff.isoformat()
     expected = dict(before)
     if body.ot_hourly_rate is not None:
         expected["ot_hourly_rate"] = body.ot_hourly_rate
@@ -796,10 +815,17 @@ def update_settings(body: SettingsUpdate, user: dict = Depends(auth.require_admi
         expected["holidays"] = sorted({date.fromisoformat(day).isoformat() for day in body.holidays})
     if body.company_name is not None:
         expected["company_name"] = body.company_name.strip()
+    if payday_frequency is not None:
+        expected["payday_frequency"] = payday_frequency
+        expected["payday_effective_from"] = payday_effective_from
+        expected["payday_history"] = payday_history
     return store.save_rates(
         hourly=body.ot_hourly_rate,
         holidays=body.holidays,
         company_name=body.company_name,
+        payday_frequency=payday_frequency,
+        payday_effective_from=payday_effective_from,
+        payday_history=payday_history,
         audit=audit.settings_rows(user, before, expected),
     )
 

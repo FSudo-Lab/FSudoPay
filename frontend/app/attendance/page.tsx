@@ -3,7 +3,7 @@
 import { ChevronDown, ChevronRight, Clock, Coffee, Loader2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
-import { Button, Card, LateBadge, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords } from "@/components/ui";
+import { Button, Card, LateBadge, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, Shimmer, SkeletonRows } from "@/components/ui";
 import { api, type TimeLog, type TimePunch } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
@@ -76,6 +76,8 @@ export default function AttendancePage() {
   const [day, setDay] = useState(() => manilaIsoDate());
   const [punch, setPunch] = useState<TimePunch | null>(null);
   const [history, setHistory] = useState<TimeLog[]>([]);
+  // The year `history` belongs to. Until it matches `year`, show a loader instead of "No time records".
+  const [historyYear, setHistoryYear] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [punchError, setPunchError] = useState<string | null>(null);
   const [punching, setPunching] = useState<null | "in" | "break" | "back" | "out">(null);
@@ -115,14 +117,20 @@ export default function AttendancePage() {
       .then((rows) => {
         if (!active) return;
         setHistory(rows);
+        setHistoryYear(year);
         setError(null);
       })
-      .catch((e: unknown) => active && setError(loadErrorMessage(e, "attendance")));
+      .catch((e: unknown) => {
+        if (!active) return;
+        setError(loadErrorMessage(e, "attendance"));
+        setHistoryYear(year);
+      });
     return () => {
       active = false;
     };
   }, [ready, year, historyTick]);
 
+  const historyLoading = historyYear !== year;
   const records = useMemo(() => withToday(history, punch, today), [history, punch, today]);
   const selected = records.find((row) => row.work_date === day) ?? null;
   const years = Array.from({ length: 5 }, (_, index) => manilaYear() - index);
@@ -359,7 +367,11 @@ export default function AttendancePage() {
       <Card>
         <div>
           <h2 className="text-xl font-semibold text-heading">History</h2>
-          <p className="mt-1 text-sm text-muted">{selected ? dateLabel(day) : `No time record for ${dateLabel(day)}.`}</p>
+          {historyLoading && !selected ? (
+            <Shimmer className="mt-2 h-3.5 w-64 max-w-full" />
+          ) : (
+            <p className="mt-1 text-sm text-muted">{selected ? dateLabel(day) : `No time record for ${dateLabel(day)}.`}</p>
+          )}
           <div className="mt-4 grid grid-cols-2 gap-2 sm:max-w-md sm:gap-3">
             <label className="min-w-0 text-sm text-muted">
               Year
@@ -410,8 +422,12 @@ export default function AttendancePage() {
           </div>
         )}
 
-        {error ? (
-          <LoadError message={error} onRetry={() => setHistoryTick((n) => n + 1)} />
+        {historyLoading ? (
+          <div className="mt-6" aria-busy="true" aria-live="polite" aria-label="Loading time records">
+            <SkeletonRows lines={6} />
+          </div>
+        ) : error ? (
+          <LoadError message={error} onRetry={() => { setHistoryYear(null); setHistoryTick((n) => n + 1); }} />
         ) : records.length === 0 ? (
           <p className="mt-6 text-sm text-muted">No time records for {year}.</p>
         ) : (
@@ -458,7 +474,8 @@ export default function AttendancePage() {
                     <td className="py-3 font-medium text-heading">{shortDate(row.work_date)}</td>
                     <td className="py-3">
                       <span className="inline-flex items-center gap-2 tabular-nums text-muted">
-                        {formatClock(row.time_in)}
+                        {/* Fixed width so every Late badge lines up, whatever the time. */}
+                        <span className="inline-block min-w-[5.25rem] whitespace-nowrap">{formatClock(row.time_in)}</span>
                         {isLateTimeIn(row.time_in) ? <LateBadge /> : null}
                       </span>
                     </td>

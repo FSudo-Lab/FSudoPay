@@ -339,6 +339,13 @@ class PayrollRow(BaseModel):
     holiday_pay: float
     total_salary: float
     paid: bool
+    # A month can be paid more than once. total_salary is the whole month;
+    # balance is what is still unpaid and payouts are the payments already made.
+    paid_total: float = 0
+    unpaid_total: float = 0
+    last_paid_at: str | None = None
+    balance: "PayrollPart | None" = None
+    payouts: list["PayrollPayout"] = Field(default_factory=list)
 
 
 class PayrollDay(BaseModel):
@@ -349,6 +356,38 @@ class PayrollDay(BaseModel):
     breaks: list[BreakSpan] = Field(default_factory=list)
     earnings: float | None = None
     needs_review: bool = False
+
+
+class PayrollPart(BaseModel):
+    """Pay for some of a month's days: the unpaid balance, or one payout."""
+
+    per_day_fee: float = 0
+    ot_hourly_rate: float = 0
+    regular_days: int = 0
+    regular_hours: float = 0
+    worked_hours: float = 0
+    ot_days: int = 0
+    holiday_days: int = 0
+    days_worked: int = 0
+    regular_pay: float = 0
+    ot_pay: float = 0
+    extra_ot_hours: float = 0
+    extra_ot_pay: float = 0
+    holiday_pay: float = 0
+    total_salary: float = 0
+    regular_dates: list[str] = Field(default_factory=list)
+    ot_dates: list[str] = Field(default_factory=list)
+    holiday_dates: list[str] = Field(default_factory=list)
+    days: list[PayrollDay] = Field(default_factory=list)
+
+
+class PayrollPayout(PayrollPart):
+    id: str
+    # None for a month marked paid before payouts were recorded.
+    paid_at: str | None = None
+
+
+PayrollRow.model_rebuild()
 
 
 class PayrollDetail(PayrollRow):

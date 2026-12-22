@@ -37,6 +37,7 @@ SLOW_NETWORK = "The internet connection is slow. Please try again."
 PAGE_SIZE = 1000
 AUTH_PAGE_SIZE = 1000
 MIGRATION_027 = "database/migrations/027_database_ids_and_audited_saves.sql"
+MIGRATION_029 = "database/migrations/029_payouts.sql"
 
 
 class CloudUnavailable(Exception):
@@ -1157,7 +1158,7 @@ class CloudStore:
         employee = self.get_employee(employee_id)
         if employee is None:
             return None
-        if self.is_paid(employee_id, work_date[:7]):
+        if self.day_is_paid(employee_id, work_date):
             return ATTENDANCE_PAID_MESSAGE
         if work_date == today_manila_iso():
             self._auto_close_today()
@@ -1616,9 +1617,13 @@ class CloudStore:
             days.append(work_date)
             punches[work_date] = row
         days.sort()
+        payouts: dict[str, list[dict]] = {}
+        for item in self._payouts(employee_id=employee_id):
+            payouts.setdefault(str(item["month"]), []).append(item)
         return {
             "days": days,
             "punches": punches,
+            "payouts": payouts,
             "snapshots": {
                 str(row["month"]): row["snapshot"]
                 for row in payments
@@ -1688,7 +1693,38 @@ class CloudStore:
                 if isinstance(snap, dict)
             },
             "totals": dict(raw.get("totals") or {}),
+            "payouts": {employee_id: list(rows) for employee_id, rows in (raw.get("payouts") or {}).items()},
         }
+
+    def _payouts(self, *, employee_id: str | None = None, month: str | None = None) -> list[dict]:
+        """Saved payouts. Empty before migration 029 runs, so older paid months still work."""
+
+        def query():
+            q = self.secret.table("payouts").select("id, employee_id, month, paid_at, total_salary, work_dates, snapshot")
+            if employee_id is not None:
+                q = q.eq("employee_id", employee_id)
+            if month is not None:
+                q = q.eq("month", month)
+            return q.order("id")
+
+        try:
+            rows = self._all(query)
+        except Exception as exc:
+            if "payouts" in str(exc) and ("does not exist" in str(exc) or "PGRST205" in str(exc)):
+                return []
+            raise
+        return [
+            {
+                "id": str(row["id"]),
+                "employee_id": str(row["employee_id"]),
+                "month": str(row["month"]),
+                "paid_at": str(row["paid_at"]) if row.get("paid_at") else None,
+                "total_salary": float(row.get("total_salary") or 0),
+                "work_dates": [str(day)[:10] for day in row.get("work_dates") or []],
+                "snapshot": row.get("snapshot") if isinstance(row.get("snapshot"), dict) else {},
+            }
+            for row in rows
+        ]
 
     def _load_month(self, month: str) -> dict:
         start, end = _month_bounds(month)
@@ -1775,24 +1811,97 @@ class CloudStore:
                 for row in payments
                 if row.get("total_override") is not None
             },
+            "payouts": self._payouts_by_employee(self._payouts(month=month)),
+        }
+
+    @staticmethod
+    def _payouts_by_employee(items: list[dict]) -> dict[str, list[dict]]:
+        grouped: dict[str, list[dict]] = {}
+        for item in items:
+            grouped.setdefault(item["employee_id"], []).append(item)
+        return grouped
+
+    def day_is_paid(self, employee_id: str, work_date: str) -> bool:
+        from .store import paid_dates, snapshot_dates
+
+        month = work_date[:7]
+        rows = (
+            self.secret.table("payments")
+            .select("paid, snapshot")
+            .eq("employee_id", employee_id)
+            .eq("month", month)
+            .limit(1)
+            .execute()
+            .data
+            or []
+        )
+        legacy = bool(rows and rows[0].get("paid"))
+        snapshot = rows[0].get("snapshot") if rows else None
+        if legacy and snapshot_dates(snapshot) is None:
+            return True
+        covered = paid_dates(legacy, snapshot, self._payouts(employee_id=employee_id, month=month), [])
+        return date.fromisoformat(work_date[:10]) in covered
+
+    def record_payout(
+        self,
+        employee_id: str,
+        month: str,
+        work_dates: list[str],
+        total_salary: float,
+        snapshot: dict,
+        audit: list[dict] | None = None,
+    ) -> dict | str:
+        from .store import PAYOUT_OVERLAP_MESSAGE
+
+        amount = round(float(total_salary), 2)
+        try:
+            payout_id = self._rpc(
+                "record_payout_with_audit",
+                {
+                    "p_employee_id": employee_id,
+                    "p_month": month,
+                    "p_work_dates": sorted(work_dates),
+                    "p_total": amount,
+                    "p_snapshot": snapshot,
+                    "p_audit": audit or [],
+                },
+            )
+        except Exception as exc:
+            if not _rpc_missing(exc):
+                raise
+            # Before 029 runs: pay the whole month the old way, so Mark Paid keeps working.
+            logger.warning("record_payout_with_audit is missing. Run %s.", MIGRATION_029)
+            self.set_paid(employee_id, month, True, snapshot, audit=audit)
+            return {
+                "id": f"paid-{employee_id}-{month}",
+                "employee_id": employee_id,
+                "month": month,
+                "paid_at": None,
+                "total_salary": amount,
+                "work_dates": sorted(work_dates),
+                "snapshot": snapshot,
+            }
+        if not payout_id:
+            return PAYOUT_OVERLAP_MESSAGE
+        self._forget(f"month:{month}")
+        person = self.get_employee(employee_id)
+        name = person["name"] if person else employee_id
+        self._notify("Salary marked as paid", f"{name} was paid ₱{amount:,.2f} for {month}.", "payroll")
+        saved = next((item for item in self._payouts(employee_id=employee_id, month=month) if item["id"] == str(payout_id)), None)
+        return saved or {
+            "id": str(payout_id),
+            "employee_id": employee_id,
+            "month": month,
+            "paid_at": None,
+            "total_salary": amount,
+            "work_dates": sorted(work_dates),
+            "snapshot": snapshot,
         }
 
     def unpaid_payroll_months(self, employee_id: str) -> list[str]:
-        history = self.employee_history(employee_id)
-        paid_flags = history.get("paid") or {}
-        months = set(self.available_months())
-        worked_months = {
-            day.isoformat()[:7] if isinstance(day, date) else str(day)[:7]
-            for day in history.get("days") or []
-        }
-        unpaid: list[str] = []
-        for month in sorted(months):
-            if month not in worked_months:
-                continue
-            if paid_flags.get(month) or self.is_paid(employee_id, month):
-                continue
-            unpaid.append(month)
-        return unpaid
+        from .store import unpaid_months_from_history
+
+        return unpaid_months_from_history(self.employee_history(employee_id))
 
     def is_paid(self, employee_id: str, month: str) -> bool:
         rows = (

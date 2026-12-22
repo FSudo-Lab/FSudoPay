@@ -419,18 +419,35 @@ def shift_end_minutes(employee: dict | None) -> int:
     return WORKDAY_ENDS[0] * 60 + WORKDAY_ENDS[1]
 
 
+def shift_end_hhmm(employee: dict | None) -> str:
+    total = shift_end_minutes(employee)
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def format_request_overtime_windows(schedule: list[dict] | None) -> str:
+    """Format an employee overtime request's schedule entries in 12-hour format."""
+    rows = [
+        item for item in (schedule or [])
+        if isinstance(item, dict) and str(item.get("time_from") or "").strip() and str(item.get("time_to") or "").strip()
+    ]
+    if not rows:
+        return ""
+    if len(rows) == 1:
+        return format_overtime_window(rows[0]["time_from"], rows[0]["time_to"])
+    return ", ".join(
+        f"{str(item.get('work_date') or '')[:10]}: {format_overtime_window(item['time_from'], item['time_to'])}"
+        for item in rows
+    )
+
+
 def validate_overtime_times(
     time_from: str,
     time_to: str,
     *,
     rest_day: bool,
     shift_end_min: int | None = None,
-    full_day: bool = False,
 ) -> tuple[str, str] | str:
-    """Validate overtime From/To times. Returns normalized (HH:MM, HH:MM) or an error message.
-
-    HR requests use full_day so From can start at 8:00 AM even on a work day or holiday.
-    """
+    """Validate overtime From/To times. Returns normalized (HH:MM, HH:MM) or an error message."""
     start_parts = _parse_hhmm(time_from)
     end_parts = _parse_hhmm(time_to)
     if start_parts is None or end_parts is None:
@@ -447,9 +464,7 @@ def validate_overtime_times(
         return "The end time has to be after the start time."
     if end_min - start_min < OT_MIN_MINUTES:
         return "Overtime must be at least 1 hour long."
-    if full_day:
-        rest_day = False
-    elif not rest_day:
+    if not rest_day:
         min_start = shift_end_min if shift_end_min is not None else WORKDAY_ENDS[0] * 60 + WORKDAY_ENDS[1]
         if start_min < min_start:
             label = format_time_12h(f"{min_start // 60:02d}:{min_start % 60:02d}")

@@ -85,7 +85,12 @@ export function formatOvertimeWindow(item: {
 export function overtimeWindowSpec(
   workDate: string,
   people: OvertimePersonSchedule[],
+  holidays: string[] = [],
 ): OvertimeWindowSpec {
+  const isHoliday = Boolean(workDate && holidays.includes(workDate));
+  if (isHoliday) {
+    return { restDay: true, fromMin: EARLIEST_MIN, maxHours: REST_DAY_MAX_MIN / 60 };
+  }
   const weekday = workDate ? weekdayOfIso(workDate) : null;
   const workdayEnds: number[] = [];
   let hasScheduledPerson = false;
@@ -260,27 +265,25 @@ function TimeSelect({
 export function OvertimeTimeFields({
   workDate,
   people,
+  holidays = [],
   timeFrom,
   timeTo,
   onChange,
   disabled = false,
   idPrefix = "ot",
-  fullDay = false,
 }: {
   workDate: string;
   people: OvertimePersonSchedule[];
+  holidays?: string[];
   timeFrom: string;
   timeTo: string;
   onChange: (nextFrom: string, nextTo: string) => void;
   disabled?: boolean;
   idPrefix?: string;
-  fullDay?: boolean;
 }) {
   const spec = useMemo(
-    () => (fullDay
-      ? { restDay: false, fromMin: EARLIEST_MIN, maxHours: (LATEST_END_MIN - EARLIEST_MIN) / 60 }
-      : overtimeWindowSpec(workDate, people)),
-    [fullDay, workDate, people],
+    () => overtimeWindowSpec(workDate, people, holidays),
+    [workDate, people, holidays],
   );
   const fromOptions = useMemo(() => overtimeFromOptions(spec), [spec]);
   const toOptions = useMemo(() => overtimeToOptions(spec, timeFrom), [spec, timeFrom]);

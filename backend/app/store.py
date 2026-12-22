@@ -29,9 +29,11 @@ from .clock import (
     approved_overtime_windows,
     close_open_punch,
     format_overtime_window,
+    format_request_overtime_windows,
     now_manila_iso,
     parse_punch_time,
     punch_complete,
+    shift_end_hhmm,
     time_in_closed,
     time_in_too_early,
     time_window_closed,
@@ -666,6 +668,7 @@ def _public_employee(emp: dict) -> dict:
     viewed["location"] = str(user.get("location") or "") if user else ""
     viewed["phone"] = str(user.get("phone") or "") if user else ""
     viewed["photo"] = str(user.get("photo") or "") if user else ""
+    viewed["shift_end"] = shift_end_hhmm(emp)
     viewed["role"] = str(user.get("role") or role_for_position(str(emp.get("position") or ""))) if user else role_for_position(str(emp.get("position") or ""))
     return viewed
 
@@ -2282,9 +2285,15 @@ def add_employee_request(
             "decided_at": "",
         }
         _state["employee_requests"].insert(0, item)
+        window = format_request_overtime_windows(hours) if request_type == "overtime" else ""
+        note_body = (
+            f"{employee['name']} requested {request_type} from {start_date} to {end_date} ({window})."
+            if window
+            else f"{employee['name']} requested {request_type} from {start_date} to {end_date}."
+        )
         _push_notification(
             "Request filed",
-            f"{employee['name']} requested {request_type} from {start_date} to {end_date}.",
+            note_body,
             "employee",
         )
         _save()

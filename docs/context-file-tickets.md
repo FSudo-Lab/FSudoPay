@@ -630,3 +630,42 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 - A month marked paid before this change that later gets new work cannot have its total edited, because `set_month_total_with_audit` treats the month as locked.
 - `/me/salaries` builds its context without overtime requests. This was already the case before this change.
 - Committed on the branch. PR is not opened yet.
+
+## T-038 — QA revision: align HR overtime schedule rules, expose shift_end, and show employee OT times in audit/notifications
+
+- Priority: High (QA Failed). Type: Bug. Role: HR & Employee.
+- Ticket branch: `bug/T-038-QA-Revision-Overtime-From-and-To-Times`. Base: `development` at `7723015`.
+- Evidence: QA re-test on `development` failed T-038 after PR #47 (`bug/revision-halday-timeout`) added `fullDay` / `full_day` to HR overtime: HR's form always started at 8:00 AM and ignored the employee's schedule, the server skipped shift-end and 8-hour rest-day checks on HR requests, `shift_end` was not returned by employee/salary APIs, and employee overtime audit log summaries and HR notifications omitted the 12-hour time window.
+
+### Implementation
+
+- Removed `fullDay` from `OvertimeTimeFields` (`frontend/components/overtime-time-fields.tsx`, `frontend/app/admin/requests/page.tsx`) and `full_day` from `validate_overtime_times` (`backend/app/clock.py`, `backend/app/routers/employees.py`) so HR and employee overtime forms and server validation follow the exact same rules:
+  - Work days: `From` starts at the employee's shift end (or latest shift end across selected work-day employees when HR picks multiple) through `9:00 PM`, `To` through `10:00 PM`.
+  - Rest days and company holidays: `From` starts at `8:00 AM` through `9:00 PM`, `To` capped at `min(From + 8 hours, 10:00 PM)`.
+- Added `shift_end_hhmm` (`backend/app/clock.py`) and exposed `shift_end` (default `"17:00"`) on `EmployeeOut` and `PayrollDetail` (`backend/app/schemas.py`, `backend/app/store.py`, `backend/app/cloud_store.py`, `backend/app/services/payroll.py`, `frontend/lib/api.ts`), and wired both `shift_end` and `holidays` into `<OvertimeTimeFields>` on HR (`/admin/requests`) and employee (`/requests`) pages.
+- Added `format_request_overtime_windows` (`backend/app/clock.py`) and included the 12-hour overtime time window in employee OT `request.filed` audit summaries (`backend/app/services/audit.py`) and HR `"Request filed"` notifications (`backend/app/store.py`, `backend/app/cloud_store.py`).
+
+### Files changed
+
+- `backend/app/clock.py` — removes `full_day` bypass from `validate_overtime_times`; adds `shift_end_hhmm` and `format_request_overtime_windows`.
+- `backend/app/routers/employees.py` — enforces shift-end, rest-day, and company-holiday overtime rules identically for both HR and employee endpoints.
+- `backend/app/schemas.py` — adds `shift_end: str = "17:00"` to `EmployeeOut` and `PayrollDetail`.
+- `backend/app/services/payroll.py` — includes `shift_end` in `compute_month`.
+- `backend/app/store.py` and `backend/app/cloud_store.py` — include `shift_end` on serialized employees and append 12-hour OT time windows to `"Request filed"` HR notifications.
+- `backend/app/services/audit.py` — includes 12-hour OT time windows in `request.filed` audit summaries.
+- `backend/tests/test_api.py` — updates T-038 tests to verify HR work-day shift-end enforcement, HR/employee 8-hour rest-day and holiday caps, `shift_end` exposure on `/employees` and `/me/salaries`, and 12-hour OT windows in employee OT notifications and audit summaries.
+- `frontend/components/overtime-time-fields.tsx` — removes `fullDay` prop and adds `holidays` support so holidays follow rest-day 8:00 AM / 8-hour rules.
+- `frontend/lib/api.ts` — adds `shift_end?: string` to `Employee` and `PayrollDetail`.
+- `frontend/app/admin/requests/page.tsx` — removes `fullDay` and passes `holidays` to `<OvertimeTimeFields>`.
+- `frontend/app/requests/page.tsx` — loads `shift_end` and `holidays` and passes both to `<OvertimeTimeFields>`.
+- `docs/context-file-tickets.md` — adds this T-038 QA revision section.
+
+### Verification
+
+- `cd backend; pytest -q` — 99 passed, 0 failed.
+- `cd frontend; npx.cmd tsc --noEmit; npm.cmd run build` — 0 errors, clean production build (25/25 routes).
+- Browser (`http://localhost:3000`, desktop `1280×800` & mobile `390×844`, zero console errors): verified HR modal (`/admin/requests`) starts `From` at `5:00 PM` with `"Up to 5 hours available"` on work day (`2026-12-23`), starts `From` at `8:00 AM` with `"Up to 8 hours available"` and caps `To` at `4:00 PM` on rest day (`2026-12-27`), and matches employee `/requests` identically with zero horizontal overflow on mobile.
+
+### Pending
+
+- None.

@@ -139,6 +139,8 @@ export default function RequestsPage() {
   const [dayTimes, setDayTimes] = useState<Record<string, { from: string; to: string }>>({});
   const [halfDays, setHalfDays] = useState<Record<string, "morning" | "afternoon" | "">>({});
   const [workDays, setWorkDays] = useState<number[]>([0, 1, 2, 3, 4]);
+  const [shiftEnd, setShiftEnd] = useState<string>("17:00");
+  const [holidays, setHolidays] = useState<string[]>([]);
   const [reason, setReason] = useState("");
   const [attachment, setAttachment] = useState<{ name: string; dataUrl: string } | null>(null);
   const [formError, setFormError] = useState("");
@@ -183,7 +185,12 @@ export default function RequestsPage() {
       .then((rows) => {
         const days = rows[0]?.work_days;
         if (Array.isArray(days) && days.length > 0) setWorkDays(days);
+        if (rows[0]?.shift_end) setShiftEnd(rows[0].shift_end);
       })
+      .catch(() => undefined);
+    api
+      .settings()
+      .then((settings) => setHolidays(settings.holidays))
       .catch(() => undefined);
   }, [ready]);
 
@@ -491,7 +498,8 @@ export default function RequestsPage() {
                       <OvertimeTimeFields
                         idPrefix={`emp-ot-${day}`}
                         workDate={day}
-                        people={[{ work_days: workDays }]}
+                        people={[{ work_days: workDays, shift_end: shiftEnd }]}
+                        holidays={holidays}
                         timeFrom={dayTimes[day]?.from ?? ""}
                         timeTo={dayTimes[day]?.to ?? ""}
                         onChange={(nextFrom, nextTo) =>

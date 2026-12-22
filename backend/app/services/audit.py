@@ -1,7 +1,7 @@
 """Build audit records after a change is already saved. Passwords never go in."""
 
 from .. import store
-from ..clock import format_overtime_window
+from ..clock import format_overtime_window, format_request_overtime_windows
 
 AUDIT_ACTIONS = {
     "employee.added",
@@ -256,10 +256,16 @@ def settings_rows(user: dict, before: dict, after: dict) -> list[dict]:
 def request_filed(user: dict, item: dict) -> None:
     facts = _request(item)
     name = str(item.get("name") or user.get("name") or "")
+    window = format_request_overtime_windows(item.get("schedule")) if facts["type"] == "overtime" else ""
+    summary = (
+        f"Filed {_article(facts['type'])} {facts['type']} request ({window})."
+        if window
+        else f"Filed {_article(facts['type'])} {facts['type']} request."
+    )
     _write(
         user,
         action="request.filed",
-        summary=f"Filed {_article(facts['type'])} {facts['type']} request.",
+        summary=summary,
         target_type="request",
         target_id=str(item.get("id") or ""),
         target_label=name,

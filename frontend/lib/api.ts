@@ -119,6 +119,7 @@ export interface Employee {
   phone?: string;
   per_day_fee: number;
   work_days: number[];
+  shift_end?: string;
   created_at: string;
   deleted_at?: string;
   inactive_reason?: string;
@@ -236,6 +237,7 @@ export interface PayrollDetail extends PayrollRow {
   ot_dates: string[];
   holiday_dates: string[];
   work_days: number[];
+  shift_end?: string;
   days?: PayrollDay[];
   department?: string;
   email?: string;

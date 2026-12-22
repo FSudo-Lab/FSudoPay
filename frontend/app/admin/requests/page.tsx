@@ -657,9 +657,9 @@ export default function EmployeeRequests() {
                 idPrefix="hr-ot"
                 workDate={otDate}
                 people={employees.filter((employee) => selectedIds.includes(employee.id))}
+                holidays={holidays}
                 timeFrom={otFrom}
                 timeTo={otTo}
-                fullDay
                 onChange={(nextFrom, nextTo) => {
                   setOtFrom(nextFrom);
                   setOtTo(nextTo);

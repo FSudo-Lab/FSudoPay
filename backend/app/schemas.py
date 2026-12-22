@@ -66,6 +66,7 @@ class EmployeeOut(BaseModel):
     phone: str = ""
     per_day_fee: float
     work_days: list[int]  # Monday = 0 ... Sunday = 6
+    shift_end: str = "17:00"
     created_at: str = ""
     clock_status: str = "out"  # "in" while timed in today, otherwise "out"
     time_in: str | None = None
@@ -395,6 +396,7 @@ class PayrollDetail(PayrollRow):
     ot_dates: list[str]
     holiday_dates: list[str]
     work_days: list[int]
+    shift_end: str = "17:00"
     days: list[PayrollDay] = Field(default_factory=list)
 
 

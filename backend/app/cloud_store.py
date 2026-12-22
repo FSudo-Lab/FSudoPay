@@ -15,7 +15,7 @@ from datetime import date, datetime
 
 from supabase import Client, create_client
 
-from .clock import format_overtime_window, now_manila_iso, today_manila_iso
+from .clock import format_overtime_window, format_request_overtime_windows, now_manila_iso, shift_end_hhmm, today_manila_iso
 
 logger = logging.getLogger(__name__)
 
@@ -481,6 +481,7 @@ class CloudStore:
             "photo": account.get("photo") or "",
             "per_day_fee": float(row["per_day_fee"]),
             "work_days": [int(day) for day in row.get("work_days") or []],
+            "shift_end": shift_end_hhmm(row),
             "created_at": str(created),
             "deleted_at": str(row.get("deleted_at") or ""),
             "inactive_reason": str(row.get("inactive_reason") or ""),
@@ -2156,9 +2157,15 @@ class CloudStore:
             "created_at": now_manila_iso(),
         }
         item["id"] = str(self._insert_new("employee_requests", "r-", item)["id"])
+        window = format_request_overtime_windows(schedule) if request_type == "overtime" else ""
+        note_body = (
+            f"{employee['name']} requested {request_type} from {start_date} to {end_date} ({window})."
+            if window
+            else f"{employee['name']} requested {request_type} from {start_date} to {end_date}."
+        )
         self._notify(
             "Request filed",
-            f"{employee['name']} requested {request_type} from {start_date} to {end_date}.",
+            note_body,
             "employee",
         )
         return self._employee_request(item, employee["name"])

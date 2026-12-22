@@ -86,9 +86,9 @@ export default function AdminPayroll() {
     api
       .months()
       .then((m) => {
-        setMonths(m);
-        if (m[0]) setMonth(m[0]);
-        else setLoading(false);
+        const list = m.length > 0 ? m : [manilaIsoDate().slice(0, 7)];
+        setMonths(list);
+        setMonth(list[0]);
       })
       .catch((e: unknown) => {
         setError(loadErrorMessage(e, "payroll"));

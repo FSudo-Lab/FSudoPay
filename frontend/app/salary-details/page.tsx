@@ -8,7 +8,7 @@ import { Card, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, Pho
 import { api, type NextPayday, type PayrollDetail, type PayrollPart, type PayrollPayout } from "@/lib/api";
 import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatDateTime, formatMonth, formatPeso, formatWorkedHours, manilaYear } from "@/lib/format";
+import { formatDateTime, formatMonth, formatPeso, formatWorkedHours, manilaIsoDate, manilaYear } from "@/lib/format";
 
 export default function SalaryDetails() {
   const { ready } = useRequireRole("employee");
@@ -25,8 +25,9 @@ export default function SalaryDetails() {
     api
       .months()
       .then((m) => {
-        setMonths(m);
-        setMonth(m[0] ?? "");
+        const list = m.length > 0 ? m : [manilaIsoDate().slice(0, 7)];
+        setMonths(list);
+        setMonth(list[0]);
       })
       .catch((e: unknown) => setError(loadErrorMessage(e, "salary")));
     api

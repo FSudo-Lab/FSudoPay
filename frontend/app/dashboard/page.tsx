@@ -9,7 +9,7 @@ import { Card, LoadError, LoadingState, PageBanner, StatCard, StatusBadge } from
 import { api, type NextPayday, type PayrollDetail } from "@/lib/api";
 import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatMonth, formatPeso, MANILA_TIME_ZONE } from "@/lib/format";
+import { formatMonth, formatPeso, manilaIsoDate, MANILA_TIME_ZONE } from "@/lib/format";
 
 function useClock() {
   const [now, setNow] = useState(() => new Date());
@@ -37,8 +37,9 @@ export default function EmployeeDashboard() {
     api
       .months()
       .then((m) => {
-        setMonths(m);
-        setMonth(m[0] ?? "");
+        const list = m.length > 0 ? m : [manilaIsoDate().slice(0, 7)];
+        setMonths(list);
+        setMonth(list[0]);
       })
       .catch((e: unknown) => setError(loadErrorMessage(e, "your dashboard")));
     api

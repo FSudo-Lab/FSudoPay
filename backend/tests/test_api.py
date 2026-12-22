@@ -286,6 +286,18 @@ def _approved_ot(day: str, time_from: str = "17:00", time_to: str = "22:00") -> 
     }
 
 
+def _add_approved_ot(request_id: str, employee_id: str, day: str, time_from: str, time_to: str) -> None:
+    store._state.setdefault("employee_requests", []).append(
+        {"id": request_id, "employee_id": employee_id, **_approved_ot(day, time_from, time_to)}
+    )
+
+
+def _drop_request(request_id: str) -> None:
+    store._state["employee_requests"] = [
+        row for row in store._state.get("employee_requests", []) if row.get("id") != request_id
+    ]
+
+
 def _late_monday_context(emp: dict, overtime: list[dict]) -> dict:
     monday = date(2026, 1, 5)
     punch = {
@@ -331,6 +343,81 @@ def test_overtime_pays_only_the_approved_hours():
     assert row["extra_ot_pay"] == 200.0
     other_day = payroll.compute_month(emp, "2026-01", _late_monday_context(emp, [_approved_ot("2026-01-06")]))
     assert other_day["extra_ot_hours"] == 0.0
+
+
+def _one_day_context(emp: dict, day: date, time_in: str, time_out: str, overtime: list[dict], review: bool = False) -> dict:
+    key = day.isoformat()
+    punch = {
+        "time_in": f"{key}T{time_in}:00+08:00",
+        "time_out": f"{key}T{time_out}:00+08:00",
+        "breaks": [],
+        **({"needs_review": True} if review else {}),
+    }
+    return {
+        "days": {emp["id"]: [day]},
+        "holidays": set(),
+        "hourly": 200.0,
+        "holiday_rate": 2.0,
+        "paid": {},
+        "punches": {emp["id"]: {day: punch}},
+        "overtime": {emp["id"]: overtime},
+    }
+
+
+def test_rest_day_pays_only_the_approved_overtime_hours():
+    emp = {**store.get_employee("e-1"), "work_days": [0, 1, 2, 3, 4]}
+    saturday = date(2026, 1, 10)
+    assert saturday.weekday() == 5
+    # QA example: OT approved 3:00-5:00 PM, timed in at 1:00 PM, out at 5:00 PM -> 2 hours, not 4.
+    row = payroll.compute_month(emp, "2026-01", _one_day_context(emp, saturday, "13:00", "17:00", [_approved_ot("2026-01-10", "15:00", "17:00")]))
+    assert row["ot_days"] == 1
+    assert row["ot_pay"] == 400.0
+    assert row["days"][0]["earnings"] == 400.0
+
+    # Lunch inside the approved time is still unpaid.
+    lunch = payroll.compute_month(emp, "2026-01", _one_day_context(emp, saturday, "08:00", "17:00", [_approved_ot("2026-01-10", "08:00", "17:00")]))
+    assert lunch["ot_pay"] == 8 * 200.0
+
+    # No approved overtime on a rest day: nothing is paid.
+    none = payroll.compute_month(emp, "2026-01", _one_day_context(emp, saturday, "13:00", "17:00", []))
+    assert none["ot_pay"] == 0.0
+    assert none["total_salary"] == 0.0
+
+
+def test_overtime_waits_for_review_after_an_automatic_time_out():
+    emp = store.get_employee("e-1")
+    monday = date(2026, 1, 5)
+    approved = [_approved_ot("2026-01-05", "17:00", "19:00")]
+    # QA example: approved OT to 7:00 PM, timed out automatically at 7:00 PM, "Needs review".
+    flagged = payroll.compute_month(emp, "2026-01", _one_day_context(emp, monday, "08:00", "19:00", approved, review=True))
+    assert flagged["extra_ot_hours"] == 0.0
+    assert flagged["ot_pay"] == 0.0
+    assert flagged["regular_pay"] == round(emp["per_day_fee"], 2)
+    assert flagged["days"][0]["earnings"] == round(emp["per_day_fee"], 2)
+
+    # After HR reviews the day, the 2 approved hours are paid.
+    reviewed = payroll.compute_month(emp, "2026-01", _one_day_context(emp, monday, "08:00", "19:00", approved))
+    assert reviewed["extra_ot_hours"] == 2.0
+    assert reviewed["ot_pay"] == 400.0
+
+    # A rest day timed out automatically pays only the approved time before 5:00 PM until it is reviewed.
+    rest = {**emp, "work_days": [0, 1, 2, 3, 4]}
+    saturday = date(2026, 1, 10)
+    rest_ot = [_approved_ot("2026-01-10", "15:00", "19:00")]
+    held = payroll.compute_month(rest, "2026-01", _one_day_context(rest, saturday, "15:00", "19:00", rest_ot, review=True))
+    assert held["ot_pay"] == 400.0
+    cleared = payroll.compute_month(rest, "2026-01", _one_day_context(rest, saturday, "15:00", "19:00", rest_ot))
+    assert cleared["ot_pay"] == 800.0
+
+
+def test_morning_overtime_on_a_workday_does_not_move_the_automatic_time_out():
+    from app.clock import approved_overtime_close, regular_auto_out_at
+
+    monday = date(2026, 1, 5)
+    morning = [_approved_ot("2026-01-05", "08:00", "10:00")]
+    assert approved_overtime_close(monday, morning) == regular_auto_out_at(monday)
+    evening = [_approved_ot("2026-01-05", "17:00", "20:00")]
+    assert approved_overtime_close(monday, evening).hour == 20
 
 
 def _punch(employee_id: str, day: str) -> None:
@@ -394,6 +481,8 @@ def test_customizing_work_week_moves_days_between_regular_and_ot():
     friday = next(date(year, mon, number) for number in range(1, 8) if date(year, mon, number).weekday() == 4)
     key = friday.isoformat()
     _punch("e-2", key)
+    # Rest-day work is paid only inside approved overtime.
+    _add_approved_ot("ot-work-week", "e-2", key, "08:00", "17:00")
     try:
         before = client.get(f"/payroll?month={month}", headers=admin).json()
         row_before = next(r for r in before["rows"] if r["employee_id"] == "e-2")
@@ -409,6 +498,7 @@ def test_customizing_work_week_moves_days_between_regular_and_ot():
         assert row_after["total_salary"] >= row_before["total_salary"]
     finally:
         _clear_punch("e-2", key)
+        _drop_request("ot-work-week")
         client.patch("/employees/e-2", json={"work_days": [0, 1, 2, 3, 4]}, headers=admin)
 
 
@@ -2135,6 +2225,50 @@ def test_salary_change_keeps_its_audit_record_past_1000_audit_rows():
         client.patch("/employees/e-2", json={"per_day_fee": fee}, headers=admin)
 
 
+def test_hr_can_answer_overtime_from_another_hr_but_not_send_it_to_themselves():
+    admin = login("admin@fsudopay.demo")
+    ids = {}
+    for key, name in (("sender", "Sender OT HR"), ("receiver", "Receiver OT HR")):
+        made = client.post(
+            "/employees",
+            json={
+                "name": name,
+                "position": "Human Resources",
+                "per_day_fee": 800,
+                "email": f"{key}.ot.hr@gmail.com",
+                "password": "SecretPass1",
+                "work_days": [0, 1, 2, 3, 4],
+            },
+            headers=admin,
+        )
+        assert made.status_code == 201, made.text
+        ids[key] = made.json()["id"]
+    sender = login_onboarded("sender.ot.hr@gmail.com", "SecretPass1")
+    receiver = login_onboarded("receiver.ot.hr@gmail.com", "SecretPass1")
+    day = (clock.today_manila() + timedelta(days=7)).isoformat()
+    body = {"work_date": day, "time_from": "17:00", "time_to": "19:00", "reason": "Month-end close"}
+
+    own = client.post("/overtime-requests", json={**body, "employee_ids": [ids["sender"]]}, headers=sender)
+    assert own.status_code == 403, own.text
+    assert "yourself" in own.json()["detail"]
+
+    sent = client.post("/overtime-requests", json={**body, "employee_ids": [ids["receiver"]]}, headers=sender)
+    assert sent.status_code == 201, sent.text
+    request_id = sent.json()["created"][0]["id"]
+
+    mine = client.get("/me/overtime-requests", headers=receiver)
+    assert mine.status_code == 200, mine.text
+    assert [row["id"] for row in mine.json()] == [request_id]
+
+    accepted = client.patch(f"/me/overtime-requests/{request_id}", json={"status": "accepted"}, headers=receiver)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["status"] == "accepted"
+
+    # The sender cannot answer a request that was sent to someone else.
+    other = client.patch(f"/me/overtime-requests/{request_id}", json={"status": "rejected", "decision_note": "No"}, headers=sender)
+    assert other.status_code in {404, 409}, other.text
+
+
 def test_hr_cannot_change_own_salary():
     admin = login("admin@fsudopay.demo")
     ids = {}
@@ -2873,6 +3007,7 @@ def test_backfill_freezes_paid_months_saved_before_snapshots():
         "time_out": f"{day}T17:00:00+08:00",
         "breaks": [],
     }
+    _add_approved_ot("ot-backfill", "e-1", day, "09:00", "17:00")
     was_paid = store._state["payments"].get(("e-1", month), False)
     old_snapshot = store._state.get("payroll_snapshots", {}).pop(("e-1", month), None)
     # Paid before snapshots existed: paid flag only, nothing frozen.
@@ -2907,6 +3042,7 @@ def test_backfill_freezes_paid_months_saved_before_snapshots():
         store._state.get("payroll_snapshots", {}).pop(("e-1", month), None)
         if old_snapshot is not None:
             store._state["payroll_snapshots"][("e-1", month)] = old_snapshot
+        _drop_request("ot-backfill")
 
 
 def test_pending_requests_past_their_date_are_rejected():

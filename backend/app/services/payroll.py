@@ -7,13 +7,15 @@ Rules (from the project notes):
   or lasts 5 hours or more. Recorded breaks already in that hour are not deducted twice.
 - Example: ₱800/day, 9:00 AM–5:00 PM → 8 clock hours − 1 lunch = 7 paid hours → ₱700.
 - Example: ₱800/day, 1 hour on duty → ₱100. A 1-minute punch is a fraction of that, not a full day.
-- A rest day pays `ot_hourly_rate` per paid hour. Extra hours after 5:00 PM on a
-  regular workday pay `ot_hourly_rate` per hour, until 10:00 PM, but only
-  inside an approved overtime request for that day. Unapproved late hours are not paid.
+- A rest day pays `ot_hourly_rate` per paid hour, but only for the time inside an approved
+  overtime request for that day (e.g. OT 3:00-5:00 PM, timed in at 1:00 PM -> 2 hours).
+  Extra hours after 5:00 PM on a regular workday pay `ot_hourly_rate` per hour, until 10:00 PM,
+  also only inside an approved overtime request. Unapproved hours are not paid.
 - A worked holiday pays the same hour fraction at `per_day_fee * holiday_day_rate`.
 - A day counts for pay only when the employee timed in and timed out
   (auto time-out at 5:00 PM, or at the end of an approved overtime request, still counts).
-  An auto time-out is flagged `needs_review` until HR corrects it.
+  An auto time-out is flagged `needs_review` until HR corrects it. Until then, nothing after
+  5:00 PM is paid that day, because the time out may be wrong.
 - Monthly salary = regular pay + OT pay + holiday pay.
 - A month can be paid more than once. Each Mark Paid saves a payout: the finished days not paid yet,
   their frozen breakdown and the paid date. Work after a payout is the month's new unpaid balance.
@@ -34,7 +36,7 @@ from ..clock import (
     shift_end_hhmm,
     punch_day_fee,
     regular_work_hours,
-    shift_hours,
+    rest_day_hours,
     today_manila,
 )
 
@@ -85,7 +87,7 @@ def _breakdown(employee: dict, month: str, context: dict, only: set[date] | None
         regular_pay += hours / FULL_DAY_HOURS * punch_day_fee(punch, current_fee)
     extra_hours = round(extra_hours, 2)
     regular_hours = round(regular_hours, 2)
-    rest_hours = round(sum(shift_hours(_punch_for(day), day) for day in ot_dates), 2)
+    rest_hours = round(sum(rest_day_hours(_punch_for(day), day, _ot_windows(day)) for day in ot_dates), 2)
 
     rest_ot_pay = round(rest_hours * hourly, 2)
     extra_ot_pay = round(extra_hours * hourly, 2)

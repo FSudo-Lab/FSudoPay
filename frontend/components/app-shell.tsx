@@ -286,14 +286,16 @@ export function AppShell({ children }: { children: ReactNode }) {
           .catch(() => {
             if (!ignore) setUnread(unreadSessionRequests());
           });
-        api
-          .requests()
-          .then((rows) => {
-            if (!ignore) setPendingRequests(rows.filter((row) => row.status === "pending").length);
-          })
-          .catch(() => {
-            if (!ignore) setPendingRequests(0);
-          });
+        // Pending employee requests, plus overtime another HR user sent to this HR account.
+        Promise.all([
+          api.requests().catch(() => []),
+          user?.employee_id ? api.myHrOvertime().catch(() => []) : Promise.resolve([]),
+        ]).then(([rows, forMe]) => {
+          if (ignore) return;
+          setPendingRequests(
+            rows.filter((row) => row.status === "pending").length + forMe.filter((row) => row.status === "pending").length,
+          );
+        });
         return;
       }
       api
@@ -311,7 +313,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       ignore = true;
       window.removeEventListener("fsudopay-notifications", load);
     };
-  }, [isAdmin, pathname]);
+  }, [isAdmin, pathname, user?.employee_id]);
 
   useEffect(() => {
     setMenuOpen(false);

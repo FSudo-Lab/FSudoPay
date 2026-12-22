@@ -545,6 +545,35 @@ def _half_day_schedule(start: date, end: date, items: list) -> list[dict]:
     return [by_day[day] for day in expected]
 
 
+def _dates_between(start: date, end: date) -> list[str]:
+    days: list[str] = []
+    cursor = start
+    while cursor <= end:
+        days.append(cursor.isoformat())
+        cursor += timedelta(days=1)
+    return days
+
+
+def _conflict_day(employee_id: str, start: date, end: date) -> str | None:
+    """First day in the range that already has a pending or approved request."""
+    wanted = set(_dates_between(start, end))
+    for row in store.list_employee_requests(employee_id):
+        if str(row.get("status") or "") not in {"pending", "approved"}:
+            continue
+        row_start = date.fromisoformat(str(row.get("start_date") or "")[:10])
+        row_end = date.fromisoformat(str(row.get("end_date") or row.get("start_date") or "")[:10])
+        for day in _dates_between(row_start, row_end):
+            if day in wanted:
+                return day
+    for row in store.list_hr_overtime(employee_id):
+        if str(row.get("status") or "") not in {"pending", "accepted"}:
+            continue
+        work_date = str(row.get("work_date") or "")[:10]
+        if work_date in wanted:
+            return work_date
+    return None
+
+
 def _leave_dates(start: str, end: str) -> tuple[date, date]:
     try:
         start_date = date.fromisoformat(start)
@@ -582,6 +611,9 @@ def create_my_request(body: EmployeeRequestCreate, user: dict = Depends(auth.cur
     employee_id = _employee_id(user)
     employee = store.get_employee(employee_id) if body.type == "overtime" else None
     schedule = _overtime_schedule(body.type, start_date, end_date, body.schedule, employee)
+    conflict = _ready(lambda: _conflict_day(employee_id, start_date, end_date))
+    if conflict:
+        raise HTTPException(409, f"You already have a request on {conflict}.")
     created = _ready(lambda: store.add_employee_request(
         employee_id=employee_id,
         request_type=body.type,
@@ -663,14 +695,22 @@ def create_overtime_requests(body: HrOvertimeCreate, user: dict = Depends(auth.r
     if isinstance(checked, str):
         raise HTTPException(422, checked)
     norm_from, norm_to = checked
+    blocked = [
+        emp_id for emp_id in unique_ids
+        if _ready(lambda emp_id=emp_id: _conflict_day(emp_id, work_date, work_date))
+    ]
+    open_ids = [emp_id for emp_id in unique_ids if emp_id not in blocked]
+    if not open_ids:
+        raise HTTPException(409, "This employee already has a request on that day.")
     result = _ready(lambda: store.add_hr_overtime(
-        employee_ids=unique_ids,
+        employee_ids=open_ids,
         work_date=work_date.isoformat(),
         day_length="",
         time_from=norm_from,
         time_to=norm_to,
         reason=body.reason.strip(),
     ))
+    result["skipped"] = list(dict.fromkeys([*blocked, *result["skipped"]]))
     if result["missing"]:
         raise HTTPException(404, "Employee not found")
     if not result["created"]:

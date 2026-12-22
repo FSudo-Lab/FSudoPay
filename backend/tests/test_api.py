@@ -418,6 +418,9 @@ def test_morning_overtime_on_a_workday_does_not_move_the_automatic_time_out():
     assert approved_overtime_close(monday, morning) == regular_auto_out_at(monday)
     evening = [_approved_ot("2026-01-05", "17:00", "20:00")]
     assert approved_overtime_close(monday, evening).hour == 20
+    # On a rest day, auto time-out follows the approved OT To time even when before 5:00 PM.
+    afternoon = [_approved_ot("2026-01-05", "14:00", "15:00")]
+    assert approved_overtime_close(monday, afternoon, rest_day=True).hour == 15
 
 
 def _punch(employee_id: str, day: str) -> None:
@@ -3613,4 +3616,47 @@ def test_t039_period_edit_total_isolation_drop_on_new_work_and_employee_next_pay
         _clear_payouts("e-1", month)
         for day in (p1_day1, p1_day2, p2_day1):
             _clear_punch("e-1", day)
+        store._save()
+
+
+def test_t038_rest_day_hr_overtime_auto_timeout_before_5pm(monkeypatch):
+    """T-038 QA revision: On a rest day, accepted HR OT ending at 3:00 PM auto-times out at 3:00 PM (not 5:00 PM)."""
+    admin = login("admin@fsudopay.demo")
+    employee = login("employee@fsudopay.demo")
+    monkeypatch.setattr(store, "time_in_too_early", lambda now=None: False)
+    monkeypatch.setattr(store, "time_window_closed", lambda now=None: False)
+
+    today = clock.today_manila()
+    today_str = today.isoformat()
+    emp = store._state["employees"]["e-1"]
+    old_work_days = list(emp["work_days"])
+    saved_hr = list(store._state.get("hr_overtime_requests", []))
+    store._state["hr_overtime_requests"] = [
+        r for r in saved_hr if not (r.get("employee_id") == "e-1" and r.get("work_date") == today_str)
+    ]
+    store._state.get("punches", {}).get("e-1", {}).pop(today_str, None)
+    try:
+        # Make today a rest day for e-1
+        emp["work_days"] = [d for d in range(7) if d != today.weekday()]
+        sent = client.post(
+            "/overtime-requests",
+            json={"employee_ids": ["e-1"], "work_date": today_str, "time_from": "14:00", "time_to": "15:00", "reason": "Rest day cover"},
+            headers=admin,
+        )
+        assert sent.status_code == 201, sent.text
+        req_id = sent.json()["created"][0]["id"]
+        assert client.patch(f"/me/overtime-requests/{req_id}", json={"status": "accepted"}, headers=employee).status_code == 200
+
+        _freeze_manila(monkeypatch, 13, 43)
+        assert client.post("/me/time-in", headers=employee).status_code == 200
+        _freeze_manila(monkeypatch, 14, 55)
+        still_in = client.get("/me/time", headers=employee).json()
+        assert still_in["time_out"] is None
+        _freeze_manila(monkeypatch, 15, 17)
+        closed = client.get("/me/time", headers=employee).json()
+        assert closed["time_out"] and "T15:00:00" in closed["time_out"]
+    finally:
+        emp["work_days"] = old_work_days
+        store._state["hr_overtime_requests"] = saved_hr
+        store._state.get("punches", {}).get("e-1", {}).pop(today_str, None)
         store._save()

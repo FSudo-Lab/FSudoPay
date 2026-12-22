@@ -835,8 +835,17 @@ def _approved_overtime(employee_id: str | None) -> list[dict]:
     return approved
 
 
+def _is_rest_day(employee: dict | None, work_date: date | str) -> bool:
+    work_days = {int(d) for d in ((employee or {}).get("work_days") or [])}
+    if not work_days:
+        return False
+    day = date.fromisoformat(str(work_date)[:10]) if isinstance(work_date, str) else work_date
+    return day.weekday() not in work_days
+
+
 def _auto_close_at(employee_id: str | None, work_date: date | str):
-    return approved_overtime_close(work_date, _approved_overtime(employee_id))
+    emp = _state["employees"].get(employee_id) if employee_id else None
+    return approved_overtime_close(work_date, _approved_overtime(employee_id), rest_day=_is_rest_day(emp, work_date))
 
 
 def time_in_closed_message(close_at: datetime) -> str:
@@ -903,7 +912,8 @@ def time_in_block(employee_id: str | None) -> str | None:
         requests = cloud.approved_overtime_for(employee_id) if employee_id else []
         if requests is None:
             return None
-        close_at = approved_overtime_close(today, requests)
+        emp = cloud.get_employee(employee_id) if employee_id else None
+        close_at = approved_overtime_close(today, requests, rest_day=_is_rest_day(emp, today))
     else:
         with _lock:
             close_at = _auto_close_at(employee_id, today)

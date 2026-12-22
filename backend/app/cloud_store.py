@@ -884,6 +884,26 @@ class CloudStore:
             if row.get("id") and row.get("employee_id")
         }
 
+    def _employee_work_days(self) -> dict[str, set[int]]:
+        try:
+            rows = self._read_all("employees", "id, work_days", "id")
+        except Exception:
+            return {}
+        return {
+            str(row["id"]): {int(day) for day in (row.get("work_days") or [])}
+            for row in rows
+            if row.get("id")
+        }
+
+    @staticmethod
+    def _is_rest_day(work_days: set[int] | None, work_date: str) -> bool:
+        if not work_days:
+            return False
+        try:
+            return date.fromisoformat(str(work_date)[:10]).weekday() not in work_days
+        except ValueError:
+            return False
+
     def _persist_auto_out(
         self,
         table: str,
@@ -891,10 +911,12 @@ class CloudStore:
         row: dict,
         work_date: str,
         requests: list | None = None,
+        *,
+        rest_day: bool = False,
     ) -> None:
         from .clock import approved_overtime_close, close_open_punch
 
-        close_at = approved_overtime_close(work_date, requests or [])
+        close_at = approved_overtime_close(work_date, requests or [], rest_day=rest_day)
         if not close_open_punch(row, work_date, close_at=close_at):
             return
         changes = {"time_out": row["time_out"], "breaks": row.get("breaks") or [], "needs_review": True}
@@ -919,14 +941,17 @@ class CloudStore:
         if overtime is None:
             return
         users = self._user_employee_ids()
+        work_days_by_emp = self._employee_work_days()
         try:
             for row in self._attendance_rows():
+                emp_id = str(row.get("employee_id") or "")
                 self._persist_auto_out(
                     "attendance",
                     "employee_id",
                     row,
                     today,
-                    overtime.get(str(row.get("employee_id") or "")),
+                    overtime.get(emp_id),
+                    rest_day=self._is_rest_day(work_days_by_emp.get(emp_id), today),
                 )
         except Exception:
             pass
@@ -947,6 +972,7 @@ class CloudStore:
                     row,
                     today,
                     overtime.get(employee_id, []) if employee_id else [],
+                    rest_day=self._is_rest_day(work_days_by_emp.get(employee_id), today) if employee_id else False,
                 )
         except Exception:
             pass
@@ -1818,15 +1844,18 @@ class CloudStore:
         overtime = self._approved_overtime_by_employee()
         if overtime is None:
             raise CloudUnavailable("Could not read approved overtime. Try again in a moment.")
+        work_days_by_emp = self._employee_work_days()
         for row in attendance:
             work_date = date.fromisoformat(str(row["work_date"])[:10])
             if row.get("time_in") or row.get("time_out"):
+                emp_id = str(row.get("employee_id") or "")
                 self._persist_auto_out(
                     "attendance",
                     "employee_id",
                     row,
                     work_date.isoformat(),
-                    overtime.get(str(row.get("employee_id") or "")),
+                    overtime.get(emp_id),
+                    rest_day=self._is_rest_day(work_days_by_emp.get(emp_id), work_date.isoformat()),
                 )
             if not punch_complete(row):
                 continue

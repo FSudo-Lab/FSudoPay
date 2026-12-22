@@ -147,12 +147,21 @@ def approved_overtime_windows(work_date: date | str, requests: list[dict] | None
     return merged
 
 
-def approved_overtime_close(work_date: date | str, requests: list[dict] | None) -> datetime:
-    """5:00 PM, or the latest approved overtime end that day, and never after 10:00 PM."""
+def approved_overtime_close(
+    work_date: date | str,
+    requests: list[dict] | None,
+    *,
+    rest_day: bool = False,
+) -> datetime:
+    """5:00 PM on a workday (or later approved OT end); on a rest day, the approved OT end (never after 10:00 PM)."""
     day = _as_date(work_date)
     windows = approved_overtime_windows(day, requests)
     regular = regular_auto_out_at(day)
-    return max(windows[-1][1], regular) if windows else regular
+    if not windows:
+        return regular
+    if rest_day:
+        return windows[-1][1]
+    return max(windows[-1][1], regular)
 
 
 def time_in_closed(work_date: date | str, now: datetime | None = None, close_at: datetime | None = None) -> bool:

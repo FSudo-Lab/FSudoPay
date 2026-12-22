@@ -762,3 +762,31 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 
 - None.
 
+## T-038 — QA revision 2: rest-day auto time-out follows approved OT end time
+
+- Priority: High (QA Failed). Type: Bug. Role: Employee & HR.
+- Ticket branch: `bug/T-038-Rest-Day-Auto-Timeout-Follows-OT-End`. Base: `development` at `7090a22`.
+- Evidence: On a rest day (Tuesday Dec 22), an employee accepted an HR overtime request for 2:00 PM–3:00 PM and timed in at 1:43 PM. Past 3:00 PM (3:17 PM after refresh), the employee was still timed in because `approved_overtime_close()` always clamped the close time to `max(ot_end, 5:00 PM)`.
+
+### Implementation
+
+- Added `rest_day: bool = False` to `approved_overtime_close()` in `backend/app/clock.py`: on a workday it keeps `max(ot_end, 5:00 PM)` so morning OT never shortens a regular shift, while on a rest day (no regular shift) it returns `windows[-1][1]` (the approved OT `To` time, capped at 10:00 PM).
+- Passed `rest_day` from `backend/app/store.py` (`_auto_close_at`, `time_in_block`) and `backend/app/cloud_store.py` (`_persist_auto_out`, `_auto_close_today`, `_load_month`) based on each employee's `work_days`.
+- Added unit and end-to-end API test `test_t038_rest_day_hr_overtime_auto_timeout_before_5pm` in `backend/tests/test_api.py` reproducing the exact QA scenario (rest day, HR OT 2:00–3:00 PM, time in 1:43 PM, still in at 2:55 PM, auto-timed out at 3:00 PM by 3:17 PM).
+
+### Files changed
+
+- `backend/app/clock.py` — adds `rest_day` parameter to `approved_overtime_close`.
+- `backend/app/store.py` — passes `rest_day` in `_auto_close_at` and `time_in_block`.
+- `backend/app/cloud_store.py` — looks up employee `work_days` and passes `rest_day` into `_persist_auto_out` across `_auto_close_today` and `_load_month`.
+- `backend/tests/test_api.py` — adds rest-day auto time-out coverage for OT ending before 5:00 PM.
+- `docs/context-file-tickets.md` — adds this T-038 QA revision 2 section.
+
+### Verification
+
+- `cd backend; pytest -q` — 112 passed, 0 failed.
+
+### Pending
+
+- None.
+

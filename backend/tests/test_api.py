@@ -50,9 +50,10 @@ def login_onboarded(email: str, temp_password: str = "demo1234", new_password: s
 
 
 def pay_current_month(admin: dict, employee_id: str) -> None:
+    """Pay whatever is unpaid this month. A month with nothing unpaid has nothing to pay."""
     month = payroll.default_month()
     res = client.patch(f"/payroll/{employee_id}/{month}/paid", json={"paid": True}, headers=admin)
-    assert res.status_code == 200, res.text
+    assert res.status_code == 200 or (res.status_code == 409 and "Nothing to pay" in res.text), res.text
 
 
 def set_inactive(admin: dict, employee_id: str, reason: str = "Resigned", notes: str = ""):
@@ -344,6 +345,30 @@ def _clear_punch(employee_id: str, day: str) -> None:
     store._state.get("punches", {}).get(employee_id, {}).pop(day, None)
 
 
+def _work_a_day(employee_id: str, month: str | None = None) -> tuple[str, bool]:
+    """Give the employee one finished Monday in the month, so there is pay to mark paid.
+
+    Returns the day and whether it was added (False when that day was already worked).
+    """
+    month = month or payroll.default_month()
+    year, mon = (int(part) for part in month.split("-"))
+    day = next(date(year, mon, number) for number in range(1, 8) if date(year, mon, number).weekday() == 0)
+    key = day.isoformat()
+    existing = store._state.get("punches", {}).get(employee_id, {}).get(key)
+    if existing and existing.get("time_out"):
+        return key, False
+    _punch(employee_id, key)
+    return key, True
+
+
+def _clear_payouts(employee_id: str, month: str) -> None:
+    store._state["payouts"] = [
+        item
+        for item in store._state.get("payouts") or []
+        if not (item.get("employee_id") == employee_id and item.get("month") == month)
+    ]
+
+
 def test_payroll_hides_employees_who_did_not_time_in():
     admin = login("admin@fsudopay.demo")
     month = payroll.default_month()
@@ -493,6 +518,7 @@ def test_add_employee_sends_welcome_email():
     assert restored.status_code == 204, restored.text
     active.assert_called_once()
     assert active.call_args.kwargs["email"] == "mail.hire@gmail.com"
+    _work_a_day(employee_id)
     with patch("app.routers.payroll.mail.send_paid", return_value=True) as paid:
         pay_current_month(admin, employee_id)
     paid.assert_called_once()
@@ -1450,6 +1476,7 @@ def test_past_payroll_keeps_the_old_daily_rate():
 def test_hr_can_override_month_total():
     admin = login("admin@fsudopay.demo")
     month = payroll.default_month()
+    worked, added = _work_a_day("e-1")
     before = client.get(f"/payroll/e-1?month={month}", headers=admin)
     assert before.status_code == 200, before.text
     original = before.json()["total_salary"]
@@ -1472,6 +1499,8 @@ def test_hr_can_override_month_total():
         with store._lock:
             store._state.get("salary_overrides", {}).pop(("e-1", month), None)
             store._save()
+    if added:
+        _clear_punch("e-1", worked)
 
 
 def test_validation():
@@ -1948,6 +1977,7 @@ def test_audit_log_records_changes_and_cannot_be_edited():
     changed = _audit_for("Audit Subject", "employee.role_changed")
     assert changed["before"]["role"] == "employee"
     assert changed["after"]["role"] == "admin"
+    _work_a_day(employee_id)
     pay_current_month(admin, employee_id)
     paid = _audit_for("Audit Subject", "payroll.paid")
     assert paid["after"]["paid"] is True
@@ -2071,16 +2101,17 @@ def test_mark_paid_succeeds_when_the_paid_email_step_fails():
 
     admin = login("admin@fsudopay.demo")
     month = "2030-01"
+    worked, _ = _work_a_day("e-2", month)
     try:
         with patch("app.routers.payroll.mail.send_paid", side_effect=RuntimeError("mail server down")):
             paid = client.patch(f"/payroll/e-2/{month}/paid", json={"paid": True}, headers=admin)
         assert paid.status_code == 200, paid.text
-        assert store.is_paid("e-2", month) is True
+        assert client.get(f"/payroll/e-2?month={month}", headers=admin).json()["paid"] is True
         rows = client.get("/audit", params={"action": "payroll.paid"}, headers=admin).json()
         assert any(row["target_id"] == f"e-2:{month}" for row in rows)
     finally:
-        store._state["payments"].pop(("e-2", month), None)
-        store._state.get("payroll_snapshots", {}).pop(("e-2", month), None)
+        _clear_payouts("e-2", month)
+        _clear_punch("e-2", worked)
 
 
 def test_salary_change_keeps_its_audit_record_past_1000_audit_rows():
@@ -2152,6 +2183,7 @@ def test_hr_cannot_change_own_salary():
     raised = client.patch(f"/employees/{own_id}", json={"per_day_fee": 1500}, headers=other_hr)
     assert raised.status_code == 200, raised.text
     assert raised.json()["per_day_fee"] == 1500
+    _work_a_day(own_id)
     override = client.patch(f"/payroll/{own_id}/{month}/total", json={"total_salary": 1234}, headers=other_hr)
     assert override.status_code == 200, override.text
 
@@ -2205,7 +2237,7 @@ def test_paid_payroll_keeps_its_snapshot():
             headers=admin,
         )
         assert blocked.status_code == 409, blocked.text
-        assert "already paid" in blocked.json()["detail"].lower()
+        assert "nothing is unpaid" in blocked.json()["detail"].lower()
         still = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
         assert still["paid"] is True
         assert still["total_salary"] == before["total_salary"]
@@ -2228,6 +2260,7 @@ def test_paid_payroll_keeps_its_snapshot():
         store._state.get("punches", {}).get("e-2", {}).pop("2026-11-02", None)
         store._state["payments"][("e-1", month)] = False
         store._state.get("payroll_snapshots", {}).pop(("e-1", month), None)
+        _clear_payouts("e-1", month)
         client.patch("/settings", json={"ot_hourly_rate": hourly}, headers=admin)
         client.patch("/employees/e-1", json={"per_day_fee": fee, "work_days": week}, headers=admin)
         client.patch("/employees/e-2", json={"work_days": other_week}, headers=admin)
@@ -2317,6 +2350,32 @@ def test_hr_corrects_auto_timeout_and_payroll_uses_it():
         ]
 
 
+def test_mark_paid_waits_until_auto_timeouts_are_reviewed():
+    admin = login("admin@fsudopay.demo")
+    month = "2031-05"
+    flagged, clean = "2031-05-05", "2031-05-06"  # Monday, Tuesday
+    _punch_at("e-1", clean)
+    _punch_at("e-1", flagged)
+    store._state["punches"]["e-1"][flagged]["needs_review"] = True
+    try:
+        blocked = client.patch(f"/payroll/e-1/{month}/paid", json={"paid": True}, headers=admin)
+        assert blocked.status_code == 409, blocked.text
+        assert "review the automatic time-outs" in blocked.json()["detail"].lower()
+        assert flagged in blocked.json()["detail"]
+        assert clean not in blocked.json()["detail"]
+        assert client.get(f"/payroll/e-1?month={month}", headers=admin).json()["payouts"] == []
+
+        reviewed = client.post(f"/attendance/e-1/{flagged}/reviewed", headers=admin)
+        assert reviewed.status_code == 200, reviewed.text
+        paid = client.patch(f"/payroll/e-1/{month}/paid", json={"paid": True}, headers=admin)
+        assert paid.status_code == 200, paid.text
+    finally:
+        _clear_payouts("e-1", month)
+        for day in (flagged, clean):
+            store._state["punches"]["e-1"].pop(day, None)
+        store._save()
+
+
 def test_hr_marks_auto_timeout_reviewed_even_after_payment():
     admin = login("admin@fsudopay.demo")
     day = "2026-01-06"
@@ -2326,11 +2385,12 @@ def test_hr_marks_auto_timeout_reviewed_even_after_payment():
         "time_in": f"{day}T08:00:00+08:00",
         "time_out": f"{day}T17:00:00+08:00",
         "breaks": [],
-        "needs_review": True,
     }
     try:
         paid = client.patch("/payroll/e-2/2026-01/paid", json={"paid": True}, headers=admin)
         assert paid.status_code == 200, paid.text
+        # Like data paid before the review flag existed: the paid day is flagged afterwards.
+        store._state["punches"]["e-2"][day]["needs_review"] = True
         before = client.get("/payroll/e-2?month=2026-01", headers=admin).json()
         assert next(row for row in before["days"] if row["work_date"] == day)["needs_review"] is True
 
@@ -3106,3 +3166,133 @@ def test_t038_multi_employee_hr_overtime_uses_latest_shift_end():
             e2["shift_end"] = old_e2_shift
         store._state["hr_overtime_requests"] = saved_hr
         store._save()
+
+
+def _punch_at(employee_id: str, day: str, time_out: str = "17:00") -> None:
+    store._state.setdefault("punches", {}).setdefault(employee_id, {})[day] = {
+        "time_in": f"{day}T09:00:00+08:00",
+        "time_out": f"{day}T{time_out}:00+08:00",
+        "breaks": [],
+    }
+
+
+def test_work_after_payment_starts_a_new_unpaid_balance():
+    admin = login("admin@fsudopay.demo")
+    month = "2031-03"
+    first, second, third = "2031-03-03", "2031-03-04", "2031-03-05"  # Monday to Wednesday
+    hourly = client.get("/settings", headers=admin).json()["ot_hourly_rate"]
+    _punch_at("e-1", first)
+    try:
+        paid = client.patch(f"/payroll/e-1/{month}/paid", json={"paid": True}, headers=admin)
+        assert paid.status_code == 200, paid.text
+        first_amount = paid.json()["total_salary"]
+        assert paid.json()["payout_id"].startswith("p-")
+        assert paid.json()["paid_at"]
+
+        again = client.patch(f"/payroll/e-1/{month}/paid", json={"paid": True}, headers=admin)
+        assert again.status_code == 409, again.text
+        assert "nothing to pay" in again.json()["detail"].lower()
+
+        # The employee works again after being paid: that day is a new unpaid balance.
+        _punch_at("e-1", second)
+        row = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        assert row["paid"] is False
+        assert row["paid_total"] == first_amount
+        assert len(row["payouts"]) == 1
+        assert [day["work_date"] for day in row["payouts"][0]["days"]] == [first]
+        assert row["balance"]["days_worked"] == 1
+        assert [day["work_date"] for day in row["balance"]["days"]] == [second]
+        assert row["unpaid_total"] == row["balance"]["total_salary"] > 0
+        assert row["total_salary"] == round(first_amount + row["unpaid_total"], 2)
+        assert row["days_worked"] == 2
+
+        summary = client.get(f"/payroll?month={month}", headers=admin).json()
+        listed = next(item for item in summary["rows"] if item["employee_id"] == "e-1")
+        assert listed["paid"] is False
+        assert summary["total_unpaid"] >= row["unpaid_total"]
+
+        # A paid day is locked; the new unpaid day can still be corrected.
+        locked = client.patch(f"/attendance/e-1/{first}/time-out", json={"time_out": "16:00"}, headers=admin)
+        assert locked.status_code == 409, locked.text
+        _punch_at("e-1", third)
+        fixed = client.patch(f"/attendance/e-1/{third}/time-out", json={"time_out": "16:00"}, headers=admin)
+        assert fixed.status_code == 200, fixed.text
+
+        # HR's edited total applies to the unpaid balance and is cleared once it is paid.
+        edited = client.patch(f"/payroll/e-1/{month}/total", json={"total_salary": 1500}, headers=admin)
+        assert edited.status_code == 200, edited.text
+        before_second = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        assert before_second["unpaid_total"] == 1500
+        assert before_second["paid_total"] == first_amount
+
+        second_pay = client.patch(f"/payroll/e-1/{month}/paid", json={"paid": True}, headers=admin)
+        assert second_pay.status_code == 200, second_pay.text
+        assert second_pay.json()["total_salary"] == 1500
+        after = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        assert after["paid"] is True
+        assert len(after["payouts"]) == 2
+        assert [day["work_date"] for day in after["payouts"][1]["days"]] == [second, third]
+        assert after["paid_total"] == round(first_amount + 1500, 2)
+        assert after["unpaid_total"] == 0
+        assert after["last_paid_at"] == after["payouts"][1]["paid_at"]
+        assert store._state.get("salary_overrides", {}).get(("e-1", month)) is None
+
+        # Payments keep their amounts when rates change later.
+        client.patch("/settings", json={"ot_hourly_rate": hourly + 75}, headers=admin)
+        frozen = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        assert frozen["paid_total"] == after["paid_total"]
+        assert [p["total_salary"] for p in frozen["payouts"]] == [p["total_salary"] for p in after["payouts"]]
+
+        # The employee sees both payments and an empty balance.
+        mine = client.get(f"/me/salary?month={month}", headers=login("employee@fsudopay.demo")).json()
+        assert [p["id"] for p in mine["payouts"]] == [p["id"] for p in after["payouts"]]
+        assert mine["balance"]["days_worked"] == 0
+
+        rows = client.get("/audit", params={"action": "payroll.paid"}, headers=admin).json()
+        mine_rows = [r for r in rows if r["target_id"] == f"e-1:{month}"]
+        assert len(mine_rows) == 2
+        assert any(r["after"].get("work_dates") == [first] for r in mine_rows)
+    finally:
+        client.patch("/settings", json={"ot_hourly_rate": hourly}, headers=admin)
+        _clear_payouts("e-1", month)
+        store._state.get("salary_overrides", {}).pop(("e-1", month), None)
+        for day in (first, second, third):
+            _clear_punch("e-1", day)
+
+
+def test_month_paid_before_payouts_counts_as_one_payment():
+    admin = login("admin@fsudopay.demo")
+    month = "2031-04"
+    old_day, new_day = "2031-04-07", "2031-04-08"  # Monday, Tuesday
+    _punch_at("e-1", old_day)
+    try:
+        legacy = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        snapshot = payroll.paid_snapshot(legacy, legacy["work_days"])
+        store._state["payments"][("e-1", month)] = True
+        store._state.setdefault("payroll_snapshots", {})[("e-1", month)] = snapshot
+
+        paid = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        assert paid["paid"] is True
+        assert len(paid["payouts"]) == 1
+        assert paid["payouts"][0]["paid_at"] is None
+        assert paid["total_salary"] == legacy["total_salary"]
+
+        _punch_at("e-1", new_day)
+        grown = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        assert grown["paid"] is False
+        assert grown["paid_total"] == legacy["total_salary"]
+        assert [day["work_date"] for day in grown["balance"]["days"]] == [new_day]
+
+        pay = client.patch(f"/payroll/e-1/{month}/paid", json={"paid": True}, headers=admin)
+        assert pay.status_code == 200, pay.text
+        done = client.get(f"/payroll/e-1?month={month}", headers=admin).json()
+        assert done["paid"] is True
+        assert len(done["payouts"]) == 2
+        unpaid_months = store.unpaid_payroll_months("e-1")
+        assert month not in unpaid_months
+    finally:
+        store._state["payments"].pop(("e-1", month), None)
+        store._state.get("payroll_snapshots", {}).pop(("e-1", month), None)
+        _clear_payouts("e-1", month)
+        for day in (old_day, new_day):
+            _clear_punch("e-1", day)

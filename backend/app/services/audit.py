@@ -136,10 +136,23 @@ def employee_restored(user: dict, employee: dict) -> None:
     )
 
 
-def payroll_status_row(user: dict, employee: dict, month: str, paid: bool) -> dict:
+def payroll_status_row(
+    user: dict,
+    employee: dict,
+    month: str,
+    paid: bool,
+    total_salary: float | None = None,
+    work_dates: list[str] | None = None,
+) -> dict:
     name = str(employee.get("name") or "")
     action = "payroll.paid" if paid else "payroll.unpaid"
     summary = f"Marked {name}'s {month} payroll as {'paid' if paid else 'unpaid'}."
+    after: dict = {"month": month, "paid": paid}
+    if total_salary is not None:
+        summary = f"Paid {name} ₱{total_salary:,.2f} for {month}."
+        after["total_salary"] = round(float(total_salary), 2)
+    if work_dates:
+        after["work_dates"] = list(work_dates)
     return _row(
         user,
         action=action,
@@ -150,7 +163,7 @@ def payroll_status_row(user: dict, employee: dict, month: str, paid: bool) -> di
         subject_employee_id=str(employee.get("id") or ""),
         subject_name=name,
         before={"month": month, "paid": not paid},
-        after={"month": month, "paid": paid},
+        after=after,
     )
 
 

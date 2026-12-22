@@ -2,6 +2,7 @@
 
 import { ChevronDown, ChevronRight, Clock, Coffee, Loader2, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Button, Card, ErrorNote, LateBadge, LoadError, LoadingState, NeedsReviewBadge, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, SkeletonRows } from "@/components/ui";
 import { api, type AttendanceRow, type TimePunch } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
@@ -63,6 +64,10 @@ export default function HrAttendancePage() {
   const [fixError, setFixError] = useState<string | null>(null);
   const [fixSaving, setFixSaving] = useState(false);
   const [reviewing, setReviewing] = useState(false);
+  // Set when HR clicks "Needs review" on the Payroll page: open that day and that employee's Review dialog.
+  const [reviewTarget, setReviewTarget] = useState<{ day: string; employeeId: string } | null>(null);
+  const [fromPayroll, setFromPayroll] = useState(false);
+  const router = useRouter();
 
   function openFix(row: AttendanceRow) {
     setFixing(row);
@@ -134,6 +139,29 @@ export default function HrAttendancePage() {
       </button>
     );
   }
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const target = params.get("date") ?? "";
+    const employeeId = params.get("review") ?? "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(target)) return;
+    setDay(target);
+    setYear(Number(target.slice(0, 4)));
+    if (employeeId) {
+      setReviewTarget({ day: target, employeeId });
+      setFromPayroll(true);
+    }
+    // A refresh should not open the dialog again.
+    window.history.replaceState(null, "", window.location.pathname);
+  }, []);
+
+  useEffect(() => {
+    if (!reviewTarget || rowsDay !== reviewTarget.day) return;
+    const row = rows.find((item) => item.employee_id === reviewTarget.employeeId);
+    if (row && canFix(row)) openFix(row);
+    setReviewTarget(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewTarget, rowsDay, rows]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000);
@@ -417,6 +445,17 @@ export default function HrAttendancePage() {
         </div>
       )}
 
+      {fromPayroll && (
+        <Card className="mb-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-muted">You opened this day from Payroll. After reviewing, go back to mark the employee as paid.</p>
+            <Button variant="outline" onClick={() => router.push("/admin")}>
+              Back to Payroll
+            </Button>
+          </div>
+        </Card>
+      )}
+
       {error && rows.length > 0 && (
         <div className="mb-6">
           <ErrorNote message={error} />
@@ -587,7 +626,8 @@ export default function HrAttendancePage() {
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
                       <span className="inline-flex items-center gap-2 font-medium text-heading">
-                        <span className="tabular-nums">{formatClock(row.time_in)}</span>
+                        {/* Fixed width so every Late badge lines up, whatever the time. */}
+                        <span className="inline-block min-w-[4.75rem] tabular-nums">{formatClock(row.time_in)}</span>
                         {isLateTimeIn(row.time_in) ? <LateBadge /> : null}
                       </span>
                     </td>

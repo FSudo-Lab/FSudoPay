@@ -1,13 +1,35 @@
 "use client";
 
 import { ChevronDown, Search, X } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, LoadError, LoadingState, NeedsReviewBadge, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, Shimmer, StatCard, StatusBadge, SuccessCheck } from "@/components/ui";
-import { api, notifyNotificationsChanged, type BreakSpan, type PayrollDay, type PayrollDetail, type PayrollRow, type PayrollSummary } from "@/lib/api";
+import { api, notifyNotificationsChanged, type BreakSpan, type PayrollDay, type PayrollDetail, type PayrollPart, type PayrollPayout, type PayrollRow, type PayrollSummary } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { OWN_SALARY_LOCKED, useAuth, useRequireRole } from "@/lib/auth";
-import { formatClock, formatMonth, formatPeso, formatWorkWeek, formatWorkedHours } from "@/lib/format";
+import { formatClock, formatDateTime, formatMonth, formatPeso, formatWorkWeek, formatWorkedHours } from "@/lib/format";
+
+type PayView = "unpaid" | "paid";
+type PaidEntry = { row: PayrollRow; payout: PayrollPayout };
+
+/** What is still unpaid for a row. Older API responses without `balance` count the whole month. */
+function unpaidPart(row: PayrollRow): PayrollPart {
+  if (row.balance) return row.balance;
+  return {
+    ...row,
+    total_salary: row.paid ? 0 : row.total_salary,
+    days_worked: row.paid ? 0 : row.days_worked,
+    regular_dates: [],
+    ot_dates: [],
+    holiday_dates: [],
+    days: [],
+  };
+}
+
+function paidOnLabel(payout: PayrollPayout): string {
+  return payout.paid_at ? formatDateTime(payout.paid_at) : "Date not recorded";
+}
 
 export default function AdminPayroll() {
   const { ready } = useRequireRole("admin");
@@ -23,7 +45,12 @@ export default function AdminPayroll() {
   const [jobFilter, setJobFilter] = useState("all");
   const [pendingPay, setPendingPay] = useState<PayrollRow | null>(null);
   const [payDetail, setPayDetail] = useState<PayrollDetail | null>(null);
+  // Mark as paid waits until HR reviews every automatic time-out in the days being paid.
+  const payNeedsReview = Boolean(payDetail && unpaidPart(payDetail).days.some((row) => row.needs_review));
   const [paidName, setPaidName] = useState<string | null>(null);
+  const [paidAmount, setPaidAmount] = useState<number | null>(null);
+  const [view, setView] = useState<PayView>("unpaid");
+  const [openPayout, setOpenPayout] = useState<PaidEntry | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
@@ -109,7 +136,7 @@ export default function AdminPayroll() {
     }
   }, [jobs, jobFilter]);
 
-  const listed = useMemo(() => {
+  const matching = useMemo(() => {
     if (!summary) return [];
     const needle = query.trim().toLowerCase();
     return summary.rows.filter((row) => {
@@ -119,16 +146,29 @@ export default function AdminPayroll() {
     });
   }, [summary, query, jobFilter]);
 
+  // Unpaid: anyone with finished days not paid yet, including people paid earlier this month who worked again.
+  const listed = useMemo(() => matching.filter((row) => unpaidPart(row).days_worked > 0), [matching]);
+
+  // Paid: one row per payment, newest first.
+  const paidEntries = useMemo<PaidEntry[]>(() => {
+    const entries = matching.flatMap((row) => (row.payouts ?? []).map((payout) => ({ row, payout })));
+    return entries.sort((a, b) => String(b.payout.paid_at ?? "").localeCompare(String(a.payout.paid_at ?? "")));
+  }, [matching]);
+
+  const unpaidCount = useMemo(() => (summary?.rows ?? []).filter((row) => unpaidPart(row).days_worked > 0).length, [summary]);
+  const paymentCount = useMemo(() => (summary?.rows ?? []).reduce((count, row) => count + (row.payouts?.length ?? 0), 0), [summary]);
+
   async function confirmMarkPaid() {
     if (!pendingPay) return;
     const employee = pendingPay;
     setBusyId(employee.employee_id);
     try {
-      await api.setPaid(employee.employee_id, month, true);
+      const saved = await api.setPaid(employee.employee_id, month, true);
       notifyNotificationsChanged();
       await load(month, true);
       setPendingPay(null);
       setPayDetail(null);
+      setPaidAmount(saved.total_salary ?? unpaidPart(employee).total_salary);
       setPaidName(employee.name);
     } catch (e) {
       setError(errorMessage(e, "Could not update payment status."));
@@ -163,8 +203,31 @@ export default function AdminPayroll() {
           </div>
 
           <Card className="overflow-hidden p-0">
-            <div className="flex flex-col gap-3 px-6 pt-5 sm:flex-row sm:items-center sm:justify-between">
-              <h2 className="text-lg font-semibold text-heading">Employees</h2>
+            <div className="flex flex-col gap-3 px-6 pt-5 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex flex-wrap items-center gap-3">
+                <h2 className="text-lg font-semibold text-heading">{view === "unpaid" ? "Employees" : "Payments"}</h2>
+                <div role="group" aria-label="Show unpaid or paid" className="inline-flex rounded-full border border-line bg-paper p-1">
+                  {(
+                    [
+                      ["unpaid", "Unpaid", unpaidCount],
+                      ["paid", "Paid", paymentCount],
+                    ] as const
+                  ).map(([key, label, count]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={view === key}
+                      onClick={() => setView(key)}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 ${
+                        view === key ? "bg-navy text-white shadow-sm shadow-navy/20" : "text-muted hover:text-violet"
+                      }`}
+                    >
+                      {label}
+                      <span className={`rounded-full px-1.5 text-xs tabular-nums ${view === key ? "bg-white/20" : "bg-line/60"}`}>{count}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <span className="relative block">
                   <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" aria-hidden />
@@ -194,36 +257,37 @@ export default function AdminPayroll() {
                 </span>
               </div>
             </div>
-            {listed.length === 0 ? (
+            {view === "paid" ? (
+              <PaidList entries={paidEntries} searching={Boolean(query.trim()) || jobFilter !== "all"} onOpen={setOpenPayout} />
+            ) : listed.length === 0 ? (
               <p className="px-6 py-6 text-sm text-muted">
                 {query.trim() || jobFilter !== "all"
                   ? "No employees match this search."
-                  : "No employees have timed in for this month."}
+                  : summary.rows.length > 0
+                    ? "Everyone is paid for this month. New work after a payment shows here again."
+                    : "No employees have timed in for this month."}
               </p>
             ) : (
             <>
             <PhoneRecords>
               {listed.map((r) => (
-                <PhoneRecord key={r.employee_id} title={r.name} detail={r.position} badge={<StatusBadge paid={r.paid} />}>
+                <PhoneRecord key={r.employee_id} title={r.name} detail={r.position} badge={<StatusBadge paid={false} />}>
                   <PhoneFacts
                     items={[
-                      { label: "Days", value: r.days_worked },
-                      { label: "OT", value: r.ot_days },
-                      { label: "Per day", value: formatPeso(r.per_day_fee) },
-                      { label: "Salary", value: formatPeso(r.total_salary) },
+                      { label: "Days", value: unpaidPart(r).days_worked },
+                      { label: "OT", value: unpaidPart(r).ot_days },
+                      { label: "Per day", value: formatPeso(unpaidPart(r).per_day_fee) },
+                      { label: "Unpaid", value: formatPeso(unpaidPart(r).total_salary) },
+                      ...(r.last_paid_at ? [{ label: "Last paid", value: formatDateTime(r.last_paid_at) }] : []),
                     ]}
                   />
                   <div className="mt-3 flex flex-col gap-2">
                     <Button variant="outline" className="w-full" onClick={() => { setDetail(null); setDetailId(r.employee_id); }}>
                       View details
                     </Button>
-                    {r.paid ? (
-                      <p className="py-2 text-center text-sm font-semibold text-emerald-700">Paid</p>
-                    ) : (
-                      <Button className="w-full" disabled={busyId === r.employee_id} onClick={() => { setPayDetail(null); setPendingPay(r); }}>
-                        Mark as paid
-                      </Button>
-                    )}
+                    <Button className="w-full" disabled={busyId === r.employee_id} onClick={() => { setPayDetail(null); setPendingPay(r); }}>
+                      Mark as paid
+                    </Button>
                   </div>
                 </PhoneRecord>
               ))}
@@ -236,7 +300,7 @@ export default function AdminPayroll() {
                   <th className="px-4 py-4 text-right font-semibold">Days</th>
                   <th className="px-4 py-4 text-right font-semibold">OT</th>
                   <th className="px-4 py-4 text-right font-semibold">Per day</th>
-                  <th className="px-4 py-4 text-right font-semibold">Salary</th>
+                  <th className="px-4 py-4 text-right font-semibold">Unpaid</th>
                   <th className="px-4 py-4 font-semibold">Status</th>
                   <th className="px-6 py-4 text-center font-semibold">Action</th>
                 </tr>
@@ -247,34 +311,29 @@ export default function AdminPayroll() {
                     <td className="px-6 py-4">
                       <p className="font-semibold text-heading">{r.name}</p>
                       <p className="text-xs text-muted">{r.position}</p>
+                      {r.last_paid_at ? <p className="mt-0.5 text-xs text-muted">Last paid {formatDateTime(r.last_paid_at)}</p> : null}
                     </td>
-                    <td className="px-4 py-4 text-right tabular-nums">{r.days_worked}</td>
-                    <td className="px-4 py-4 text-right tabular-nums">{r.ot_days}</td>
-                    <td className="px-4 py-4 text-right tabular-nums">{formatPeso(r.per_day_fee)}</td>
-                    <td className="px-4 py-4 text-right font-semibold tabular-nums text-heading">{formatPeso(r.total_salary)}</td>
+                    <td className="px-4 py-4 text-right tabular-nums">{unpaidPart(r).days_worked}</td>
+                    <td className="px-4 py-4 text-right tabular-nums">{unpaidPart(r).ot_days}</td>
+                    <td className="px-4 py-4 text-right tabular-nums">{formatPeso(unpaidPart(r).per_day_fee)}</td>
+                    <td className="px-4 py-4 text-right font-semibold tabular-nums text-heading">{formatPeso(unpaidPart(r).total_salary)}</td>
                     <td className="px-4 py-4">
-                      <StatusBadge paid={r.paid} />
+                      <StatusBadge paid={false} />
                     </td>
                     <td className="px-6 py-4 text-center">
                       <div className="flex flex-wrap justify-center gap-2">
                         <Button variant="outline" onClick={() => { setDetail(null); setDetailId(r.employee_id); }}>
                           View details
                         </Button>
-                        {r.paid ? (
-                          <span className="inline-flex min-w-28 items-center justify-center px-3 py-2 text-sm font-semibold text-emerald-700">
-                            Paid
-                          </span>
-                        ) : (
-                          <Button
-                            disabled={busyId === r.employee_id}
-                            onClick={() => {
-                              setPayDetail(null);
-                              setPendingPay(r);
-                            }}
-                          >
-                            Mark as paid
-                          </Button>
-                        )}
+                        <Button
+                          disabled={busyId === r.employee_id}
+                          onClick={() => {
+                            setPayDetail(null);
+                            setPendingPay(r);
+                          }}
+                        >
+                          Mark as paid
+                        </Button>
                       </div>
                     </td>
                   </tr>
@@ -303,51 +362,61 @@ export default function AdminPayroll() {
               Mark {pendingPay.name} as paid?
             </h2>
             <p className="mt-1 text-center text-sm text-muted">
-              Confirm you have paid {pendingPay.name} for {formatMonth(pendingPay.month || month)}.
+              Confirm you have paid {pendingPay.name} for the unpaid days below in {formatMonth(pendingPay.month || month)}.
             </p>
+            {(pendingPay.payouts ?? []).length > 0 ? (
+              <p className="mx-auto mt-3 max-w-xl rounded-xl bg-paper px-3 py-2 text-center text-sm text-muted">
+                Already paid this month: {formatPeso(pendingPay.paid_total ?? 0)}
+                {pendingPay.last_paid_at ? `, last on ${formatDateTime(pendingPay.last_paid_at)}` : ""}. Those days are not paid again.
+              </p>
+            ) : null}
             <div className="mt-6 max-h-[70vh] space-y-4 overflow-y-auto text-sm [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               <div className="grid gap-3 sm:grid-cols-2">
                 <section className="rounded-2xl border border-line bg-paper/70 px-4 py-3.5">
-                  <h3 className="font-semibold text-heading">This month</h3>
+                  <h3 className="font-semibold text-heading">To pay now</h3>
                   <dl className="mt-3 space-y-2">
-                    <DetailRow label="Total salary" value={formatPeso(pendingPay.total_salary)} />
+                    <DetailRow label="Amount" value={formatPeso(unpaidPart(pendingPay).total_salary)} />
                     <DetailRow
                       label="Total work hours"
-                      value={formatWorkedHours(pendingPay.worked_hours ?? pendingPay.regular_hours ?? 0)}
+                      value={formatWorkedHours(unpaidPart(pendingPay).worked_hours ?? unpaidPart(pendingPay).regular_hours ?? 0)}
                     />
-                    <DetailRow label="Days worked" value={String(pendingPay.days_worked)} />
+                    <DetailRow label="Days worked" value={String(unpaidPart(pendingPay).days_worked)} />
                     <DetailRow label="Status" value={<StatusBadge paid={false} />} />
                   </dl>
                 </section>
                 <section className="rounded-2xl border border-line bg-paper/70 px-4 py-3.5">
                   <h3 className="font-semibold text-heading">Pay breakdown</h3>
                   <dl className="mt-3 space-y-2">
-                    <DetailRow label="Regular pay" value={formatPeso(pendingPay.regular_pay)} />
-                    <DetailRow label="Overtime pay" value={formatPeso(pendingPay.ot_pay)} />
-                    <DetailRow label="Holiday pay" value={formatPeso(pendingPay.holiday_pay)} />
-                    <DetailRow label="Per day" value={formatPeso(pendingPay.per_day_fee)} />
+                    <DetailRow label="Regular pay" value={formatPeso(unpaidPart(pendingPay).regular_pay)} />
+                    <DetailRow label="Overtime pay" value={formatPeso(unpaidPart(pendingPay).ot_pay)} />
+                    <DetailRow label="Holiday pay" value={formatPeso(unpaidPart(pendingPay).holiday_pay)} />
+                    <DetailRow label="Per day" value={formatPeso(unpaidPart(pendingPay).per_day_fee)} />
                   </dl>
                 </section>
               </div>
               <section className="rounded-2xl border border-line bg-paper/70 p-4">
                 <h3 className="text-center font-semibold text-heading">Attendance</h3>
-                {payDetail && (payDetail.days ?? []).some((row) => row.needs_review) ? (
+                {payNeedsReview ? (
                   <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-center text-sm text-amber-800">
-                    Some days were timed out automatically. Check them on the Attendance page before marking this paid.
+                    Some days were timed out automatically. Review them before marking this paid. Click Needs review to open that day on the Attendance page.
                   </p>
                 ) : null}
                 {payDetail ? (
-                  <DayTable days={payDetail.days ?? []} total={pendingPay.total_salary} />
+                  <DayTable days={unpaidPart(payDetail).days} total={unpaidPart(payDetail).total_salary} reviewFor={pendingPay.employee_id} />
                 ) : (
                   <p className="mt-3 text-center text-muted">Loading attendance…</p>
                 )}
               </section>
             </div>
-            <div className="mt-6 flex justify-end gap-2">
+            <div className="mt-6 flex justify-center gap-3">
               <Button variant="outline" disabled={busyId !== null} onClick={() => setPendingPay(null)}>
                 Cancel
               </Button>
-              <Button disabled={busyId !== null} onClick={() => void confirmMarkPaid()}>
+              <Button
+                disabled={busyId !== null || payNeedsReview}
+                title={payNeedsReview ? "Review the days marked Needs review first." : undefined}
+                onClick={() => void confirmMarkPaid()}
+              >
                 {busyId === pendingPay.employee_id ? "Saving…" : "Mark as paid"}
               </Button>
             </div>
@@ -364,10 +433,13 @@ export default function AdminPayroll() {
           >
             <SuccessCheck />
             <p className="mt-5 text-lg font-semibold text-heading">Marked as paid</p>
-            <p className="mt-2 text-sm text-muted">{paidName} has been paid for {formatMonth(month)}.</p>
+            <p className="mt-2 text-sm text-muted">
+              {paidName} has been paid{paidAmount != null ? ` ${formatPeso(paidAmount)}` : ""} for {formatMonth(month)}.
+            </p>
           </div>
         </div>
       )}
+      {openPayout && <PayoutPanel entry={openPayout} onClose={() => setOpenPayout(null)} />}
       {detailId && (
         <PayrollDetailPanel
           detail={detail}
@@ -408,10 +480,13 @@ function PayrollDetailPanel({
   const [saved, setSaved] = useState(false);
   const { user } = useAuth();
   const ownRecord = Boolean(user?.employee_id) && user?.employee_id === detail?.employee_id;
+  const unpaid = detail ? unpaidPart(detail) : null;
+  const payouts = detail?.payouts ?? [];
+  const nothingUnpaid = !unpaid || unpaid.days_worked === 0;
 
   useEffect(() => {
     if (!detail) return;
-    setTotal(String(detail.total_salary));
+    setTotal(String(unpaidPart(detail).total_salary));
     setEditing(false);
     setEditError(null);
   }, [detail]);
@@ -455,7 +530,7 @@ function PayrollDetailPanel({
               </h2>
               <p className="text-sm text-muted">{detail.position}</p>
               <div className="mt-2 flex justify-center">
-                <StatusBadge paid={detail.paid} />
+                <StatusBadge paid={nothingUnpaid && payouts.length > 0} />
               </div>
             </>
           ) : (
@@ -487,16 +562,16 @@ function PayrollDetailPanel({
                   <DetailRow label="Email" value={detail.email || "No login yet"} />
                   <DetailRow label="Per day" value={formatPeso(detail.per_day_fee)} />
                   <DetailRow label="Work week" value={formatWorkWeek(detail.work_days)} />
-                  <DetailRow label="Status" value={<StatusBadge paid={detail.paid} />} />
+                  <DetailRow label="Paid this month" value={formatPeso(detail.paid_total ?? 0)} />
                 </dl>
               </section>
               <section className="rounded-2xl border border-line bg-paper/70 px-4 py-3.5">
-                <h3 className="font-semibold text-heading">This month</h3>
+                <h3 className="font-semibold text-heading">Unpaid</h3>
                 <p className="text-sm text-muted">{formatMonth(detail.month)}</p>
                 <dl className="mt-3 space-y-2">
-                  <DetailRow label="Regular pay" value={formatPeso(detail.regular_pay)} />
-                  <DetailRow label="Overtime pay" value={formatPeso(detail.ot_pay)} />
-                  <DetailRow label="Holiday pay" value={formatPeso(detail.holiday_pay)} />
+                  <DetailRow label="Regular pay" value={formatPeso(unpaid!.regular_pay)} />
+                  <DetailRow label="Overtime pay" value={formatPeso(unpaid!.ot_pay)} />
+                  <DetailRow label="Holiday pay" value={formatPeso(unpaid!.holiday_pay)} />
                   <DetailRow
                     label="Total salary"
                     value={
@@ -512,7 +587,7 @@ function PayrollDetailPanel({
                           />
                         </span>
                       ) : (
-                        formatPeso(detail.total_salary)
+                        formatPeso(unpaid!.total_salary)
                       )
                     }
                   />
@@ -520,18 +595,43 @@ function PayrollDetailPanel({
               </section>
             </div>
             <section className="rounded-2xl border border-line bg-paper/70 p-4">
-              <h3 className="text-center font-semibold text-heading">Attendance</h3>
-              <DayTable days={detail.days ?? []} total={detail.total_salary} />
+              <h3 className="text-center font-semibold text-heading">{payouts.length > 0 ? "Unpaid days" : "Attendance"}</h3>
+              {nothingUnpaid && payouts.length > 0 ? (
+                <p className="mt-3 text-center text-muted">Every finished day this month is paid.</p>
+              ) : (
+                <DayTable days={unpaid!.days} total={unpaid!.total_salary} reviewFor={detail.employee_id} />
+              )}
             </section>
+            {payouts.length > 0 ? (
+              <section className="rounded-2xl border border-line bg-paper/70 p-4">
+                <h3 className="text-center font-semibold text-heading">Payments this month</h3>
+                <ul className="mt-3 space-y-3">
+                  {payouts.map((payout) => (
+                    <li key={payout.id} className="rounded-xl border border-line bg-white px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="font-semibold text-heading">Paid {paidOnLabel(payout)}</p>
+                          <p className="text-xs text-muted">
+                            {payout.days_worked} {payout.days_worked === 1 ? "day" : "days"}
+                          </p>
+                        </div>
+                        <p className="font-semibold tabular-nums text-heading">{formatPeso(payout.total_salary)}</p>
+                      </div>
+                      <DayTable days={payout.days} total={payout.total_salary} />
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
             {editError && <p className="text-sm text-red-600">{editError}</p>}
             <div className="flex justify-end gap-2">
-              {detail.paid ? (
-                <p className="text-sm text-muted">This payroll is already paid. The amount cannot be changed.</p>
+              {nothingUnpaid && payouts.length > 0 ? (
+                <p className="text-sm text-muted">Nothing is unpaid this month, so there is no total to change.</p>
               ) : ownRecord ? (
                 <p className="text-sm text-muted">{OWN_SALARY_LOCKED}</p>
               ) : editing ? (
                 <>
-                  <Button variant="outline" disabled={saving} onClick={() => { setEditing(false); setTotal(String(detail.total_salary)); setEditError(null); }}>
+                  <Button variant="outline" disabled={saving} onClick={() => { setEditing(false); setTotal(String(unpaid!.total_salary)); setEditError(null); }}>
                     Cancel
                   </Button>
                   <Button disabled={saving} onClick={() => void saveSalary()}>
@@ -564,6 +664,138 @@ function PayrollDetailPanel({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function PaidList({
+  entries,
+  searching,
+  onOpen,
+}: {
+  entries: PaidEntry[];
+  searching: boolean;
+  onOpen: (entry: PaidEntry) => void;
+}) {
+  if (entries.length === 0) {
+    return (
+      <p className="px-6 py-6 text-sm text-muted">
+        {searching ? "No payments match this search." : "No one has been paid for this month yet."}
+      </p>
+    );
+  }
+  return (
+    <>
+      <PhoneRecords>
+        {entries.map((entry) => (
+          <PhoneRecord
+            key={entry.payout.id}
+            title={entry.row.name}
+            detail={entry.row.position}
+            badge={<StatusBadge paid />}
+          >
+            <PhoneFacts
+              items={[
+                { label: "Paid on", value: paidOnLabel(entry.payout) },
+                { label: "Days", value: entry.payout.days_worked },
+                { label: "Amount", value: formatPeso(entry.payout.total_salary) },
+              ]}
+            />
+            <div className="mt-4">
+              <Button variant="outline" className="w-full" onClick={() => onOpen(entry)}>
+                View details
+              </Button>
+            </div>
+          </PhoneRecord>
+        ))}
+      </PhoneRecords>
+      <div className="mt-2 hidden overflow-x-auto md:block">
+        <table className="w-full min-w-[44rem] text-left text-sm">
+          <thead>
+            <tr className="border-b border-line text-xs uppercase tracking-[0.12em] text-muted">
+              <th className="px-6 py-4 font-semibold">Employee</th>
+              <th className="px-4 py-4 font-semibold">Paid on</th>
+              <th className="px-4 py-4 text-right font-semibold">Days</th>
+              <th className="px-4 py-4 text-right font-semibold">Amount</th>
+              <th className="px-4 py-4 font-semibold">Status</th>
+              <th className="px-6 py-4 text-center font-semibold">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {entries.map((entry) => (
+              <tr key={entry.payout.id} className="border-b border-line/70 last:border-0">
+                <td className="px-6 py-4">
+                  <p className="font-semibold text-heading">{entry.row.name}</p>
+                  <p className="text-xs text-muted">{entry.row.position}</p>
+                </td>
+                <td className="px-4 py-4 text-heading">{paidOnLabel(entry.payout)}</td>
+                <td className="px-4 py-4 text-right tabular-nums">{entry.payout.days_worked}</td>
+                <td className="px-4 py-4 text-right font-semibold tabular-nums text-heading">{formatPeso(entry.payout.total_salary)}</td>
+                <td className="px-4 py-4">
+                  <StatusBadge paid />
+                </td>
+                <td className="px-6 py-4 text-center">
+                  <Button variant="outline" onClick={() => onOpen(entry)}>
+                    View details
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+function PayoutPanel({ entry, onClose }: { entry: PaidEntry; onClose: () => void }) {
+  const { row, payout } = entry;
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-navy/70 px-4 py-8 backdrop-blur-sm" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="payout-title"
+        className="w-full max-w-4xl rounded-3xl border border-line bg-white p-6 shadow-xl sm:p-8"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="text-center">
+          <h2 id="payout-title" className="text-lg font-semibold text-heading">
+            {row.name}
+          </h2>
+          <p className="text-sm text-muted">{row.position}</p>
+          <p className="mt-1 text-sm text-muted">Paid {paidOnLabel(payout)}</p>
+        </div>
+        <div className="mt-6 max-h-[65vh] space-y-4 overflow-y-auto text-sm [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <section className="rounded-2xl border border-line bg-paper/70 px-4 py-3.5">
+              <h3 className="font-semibold text-heading">Payment</h3>
+              <dl className="mt-3 space-y-2">
+                <DetailRow label="Amount" value={formatPeso(payout.total_salary)} />
+                <DetailRow label="Days worked" value={String(payout.days_worked)} />
+                <DetailRow label="Work hours" value={formatWorkedHours(payout.worked_hours ?? payout.regular_hours ?? 0)} />
+                <DetailRow label="Status" value={<StatusBadge paid />} />
+              </dl>
+            </section>
+            <section className="rounded-2xl border border-line bg-paper/70 px-4 py-3.5">
+              <h3 className="font-semibold text-heading">Pay breakdown</h3>
+              <dl className="mt-3 space-y-2">
+                <DetailRow label="Regular pay" value={formatPeso(payout.regular_pay)} />
+                <DetailRow label="Overtime pay" value={formatPeso(payout.ot_pay)} />
+                <DetailRow label="Holiday pay" value={formatPeso(payout.holiday_pay)} />
+                <DetailRow label="Per day" value={formatPeso(payout.per_day_fee)} />
+              </dl>
+            </section>
+          </div>
+          <section className="rounded-2xl border border-line bg-paper/70 p-4">
+            <h3 className="text-center font-semibold text-heading">Paid days</h3>
+            <DayTable days={payout.days} total={payout.total_salary} />
+          </section>
+        </div>
+        <div className="mt-6 flex justify-center">
+          <Button onClick={onClose}>Close</Button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -617,7 +849,22 @@ function PayrollDetailSkeleton() {
   );
 }
 
-function DayTable({ days, total }: { days: PayrollDay[]; total: number }) {
+/** Opens that day on the HR Attendance page with the Review dialog for this employee. */
+function ReviewLink({ employeeId, workDate }: { employeeId: string; workDate: string }) {
+  return (
+    <Link
+      href={`/admin/attendance?date=${workDate}&review=${encodeURIComponent(employeeId)}`}
+      title="Open this day on the Attendance page to review it"
+      className="rounded-full transition hover:brightness-95 hover:ring-2 hover:ring-amber-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50"
+    >
+      <NeedsReviewBadge />
+    </Link>
+  );
+}
+
+function DayTable({ days, total, reviewFor }: { days: PayrollDay[]; total: number; reviewFor?: string }) {
+  const badge = (row: PayrollDay) =>
+    !row.needs_review ? null : reviewFor ? <ReviewLink employeeId={reviewFor} workDate={row.work_date} /> : <NeedsReviewBadge />;
   if (days.length === 0) {
     return <p className="mt-3 text-center text-muted">No timed-in days this month.</p>;
   }
@@ -630,7 +877,7 @@ function DayTable({ days, total }: { days: PayrollDay[]; total: number }) {
           <PhoneFacts
             items={[
               { label: "Time in", value: formatClock(row.time_in) },
-              { label: "Time out", value: <>{formatClock(row.time_out)}{row.needs_review ? <span className="ml-2"><NeedsReviewBadge /></span> : null}</> },
+              { label: "Time out", value: <>{formatClock(row.time_out)}{row.needs_review ? <span className="ml-2">{badge(row)}</span> : null}</> },
               { label: "Breaks", value: formatBreaks(row.breaks) },
               { label: "Earnings", value: row.earnings != null ? formatPeso(row.earnings) : "—" },
             ]}
@@ -661,7 +908,7 @@ function DayTable({ days, total }: { days: PayrollDay[]; total: number }) {
               <td className="py-2.5 pr-3 tabular-nums text-heading">
                 <span className="inline-flex items-center gap-2">
                   {formatClock(row.time_out)}
-                  {row.needs_review ? <NeedsReviewBadge /> : null}
+                  {badge(row)}
                 </span>
               </td>
               <td className="py-2.5 pr-3 text-heading">{formatBreaks(row.breaks)}</td>

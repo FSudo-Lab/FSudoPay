@@ -198,10 +198,12 @@ class EmployeeInactive(BaseModel):
 
 class PaidUpdate(BaseModel):
     paid: bool
+    period: str | None = None
 
 
 class TotalUpdate(BaseModel):
     total_salary: float = Field(gt=0, le=10_000_000)
+    period: str | None = None
 
 
 class RequestHours(BaseModel):
@@ -279,17 +281,26 @@ class HrOvertimeBatch(BaseModel):
     skipped: list[str] = Field(default_factory=list)
 
 
+class PaydayScheduleEntry(BaseModel):
+    frequency: str
+    effective_from: str
+
+
 class SettingsOut(BaseModel):
     ot_hourly_rate: float
     holiday_day_rate: float
     holidays: list[str]
     company_name: str
+    payday_frequency: str | None = None
+    payday_effective_from: str | None = None
+    payday_history: list[PaydayScheduleEntry] = Field(default_factory=list)
 
 
 class SettingsUpdate(BaseModel):
     ot_hourly_rate: float | None = Field(default=None, gt=0, le=10000)
     holidays: list[str] | None = None
     company_name: str | None = Field(default=None, min_length=1, max_length=80)
+    payday_frequency: str | None = None
 
 
 class NotificationOut(BaseModel):
@@ -380,12 +391,58 @@ class PayrollPart(BaseModel):
     ot_dates: list[str] = Field(default_factory=list)
     holiday_dates: list[str] = Field(default_factory=list)
     days: list[PayrollDay] = Field(default_factory=list)
+    override_dropped: bool = False
 
 
 class PayrollPayout(PayrollPart):
     id: str
     # None for a month marked paid before payouts were recorded.
     paid_at: str | None = None
+    period_key: str = ""
+    period_label: str = ""
+    period_start: str | None = None
+    period_end: str | None = None
+
+
+class PayPeriodOut(BaseModel):
+    key: str
+    month: str
+    start_date: str
+    end_date: str
+    payday: str
+    payday_label: str
+    label: str
+    frequency: str | None = None
+    due_status: str
+    started: bool
+    ended: bool
+
+
+class OlderUnpaidPeriod(BaseModel):
+    period_key: str
+    month: str
+    label: str
+    start_date: str
+    end_date: str
+    payday: str
+    due_status: str
+    unpaid_count: int
+    unpaid_total: float
+
+
+class NextPaydayOut(BaseModel):
+    configured: bool
+    frequency: str | None = None
+    effective_from: str | None = None
+    period_key: str
+    period_label: str
+    start_date: str
+    end_date: str
+    payday: str
+    payday_label: str
+    due_status: str
+    unpaid_total: float
+    unpaid_days: int
 
 
 PayrollRow.model_rebuild()
@@ -413,3 +470,13 @@ class PayrollSummary(BaseModel):
     employee_count: int
     paid_count: int
     rows: list[PayrollRow]
+    period_key: str = ""
+    period_label: str = ""
+    period_start: str | None = None
+    period_end: str | None = None
+    payday: str | None = None
+    due_status: str = ""
+    period_started: bool = True
+    period_ended: bool = True
+    periods: list[PayPeriodOut] = Field(default_factory=list)
+    older_unpaid: list[OlderUnpaidPeriod] = Field(default_factory=list)

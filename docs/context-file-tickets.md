@@ -710,3 +710,55 @@ Branches follow `feature/T-0NN-Title`, `bug/T-0NN-Title` or `task/T-0NN-Title`, 
 - An approved Half Day still blocks Time in for the whole day (found Dec 22). Not fixed here.
 - Not committed, pushed, or opened as a PR.
 
+## T-039 — Payday Settings
+
+- Priority: High. Type: Feature. Role: HR & Employee.
+- Ticket branch: `feature/T-039-Payday-Settings`. Base: `development` at `c6a5dcf`.
+- Evidence: Payroll was strictly monthly with no configurable payday frequency, no per-period payment splitting, no Upcoming/Due/Overdue due-status indicators, no older-unpaid-period alerts, and no next-payday visibility for employees.
+
+### Implementation
+
+- Added migration `database/migrations/030_payday_settings.sql` adding `payday_frequency` (`'15'` | `'30'`), `payday_effective_from`, and `payday_history` (`jsonb`) on `company_settings`, optional `period_key`/`period_start`/`period_end` on `payouts`, and `public.period_totals` (with `work_dates` snapshot at edit time so new work added before payment drops the edited total automatically).
+- Created `backend/app/services/pay_periods.py` using Philippine time (`Asia/Manila`) for all period boundaries (28/29/30/31-day months), `1st–15th` (payday 16th) / `16th–month end` (payday 1st) for 15-day schedules, whole-month (payday 1st of next month) for 30-day schedules, 1st-of-next-month start dates (`next_month_first`), historical schedule resolution (earlier months/payments/overrides stay unchanged), and `Upcoming` / `Due` / `Overdue` status calculation.
+- Updated `backend/app/store.py`, `backend/app/cloud_store.py`, `backend/app/schemas.py`, `backend/app/services/payroll.py`, `backend/app/services/audit.py`, `backend/app/services/mail.py`, `backend/app/routers/employees.py`, and `backend/app/routers/payroll.py`:
+  - `PATCH /settings` (HR only) accepts `"15"` or `"30"` only, starts on the 1st of next month, and audits old/new `payday_frequency` and `payday_effective_from`.
+  - Added `GET /payroll/periods` (admin) and `GET /me/next-payday` (employee).
+  - Updated `GET /payroll`, `GET /payroll/{employee_id}`, `PATCH /payroll/{employee_id}/{month}/paid`, and `PATCH /payroll/{employee_id}/{month}/total` to accept optional `period`:
+    - Pays only finished, unpaid days in the selected period; rejects periods that haven't started (`422`); allows early payment; checks `needs_review` only inside that period; prevents double payment across all payouts/schedule changes; includes `period_label` in payment emails and audit rows; returns `older_unpaid` periods with unpaid balances.
+    - Per-period edited totals apply to one period only and drop automatically (`override_dropped: true`) when new finished work is added before payment.
+    - Monthly reports (`GET /payroll?month=YYYY-MM` without `period`) continue summing all payouts + all unpaid balances in the month.
+- Updated HR Salary (`frontend/app/admin/salary/page.tsx`) to add the `Payday` card beside `Overtime rate` and `Holidays` (pre-selecting Every 15 days, showing the Philippine labor law note when Every 30 days is picked without blocking save, and previewing start date, first period, and first payday before saving).
+- Updated HR Payroll (`frontend/app/admin/page.tsx`) with pay period selector pills, `Upcoming` / `Due` / `Overdue` badges, older unpaid periods notice with jump links, Mark as paid period details + early-payment warning + not-started guard, per-period Edit salary with dropped-override notice, and period labels on Paid rows.
+- Updated Employee Dashboard (`frontend/app/dashboard/page.tsx`) and Salary Details (`frontend/app/salary-details/page.tsx`) to show the Next payday card (payday date, period covered, unpaid so far) and period labels on Payment history items.
+
+### Files changed
+
+- `database/migrations/030_payday_settings.sql` — adds payday schedule columns, payout period columns, and `period_totals` table.
+- `database/README.md` — documents migrations `029` and `030`.
+- `backend/app/services/pay_periods.py` — pure Asia/Manila pay-period calculation and schedule-history engine.
+- `backend/app/schemas.py` — adds payday settings, period summary, older unpaid, override_dropped, payout period fields, and `NextPaydayOut`.
+- `backend/app/store.py` and `backend/app/cloud_store.py` — persist payday schedule settings, per-period `period_totals`, and payout period metadata.
+- `backend/app/services/payroll.py` — adds `compute_period`, per-period override resolution/drop-on-new-work, and month summation across periods.
+- `backend/app/services/audit.py` — audits payday settings changes and includes period labels on payroll paid/total rows.
+- `backend/app/services/mail.py` — shows pay period covered in the payment confirmation email.
+- `backend/app/routers/employees.py` — validates and saves `payday_frequency` on `PATCH /settings`.
+- `backend/app/routers/payroll.py` — adds `/payroll/periods` and `/me/next-payday`, and wires period-scoped summary, detail, Mark as paid, and Edit salary.
+- `backend/tests/test_api.py` — adds T-039 tests covering validation/auth/audit, 28/29/30/31-day months, period splitting, Upcoming/Due/Overdue, not-started block, early pay, period-scoped auto time-out review, older unpaid notice, per-period edited totals & drop-on-new-work, monthly report totals, email period labels, and `/me/next-payday`.
+- `frontend/lib/api.ts` — mirrors new types and period-aware API calls.
+- `frontend/app/admin/salary/page.tsx` — adds Payday setting card and modal with legal note and schedule preview.
+- `frontend/app/admin/page.tsx` — adds period selector, due badges, older unpaid notice, early-pay warning, not-started guard, and period-scoped Edit salary.
+- `frontend/app/dashboard/page.tsx` and `frontend/app/salary-details/page.tsx` — add Next payday card and period labels on payment history.
+- `frontend/app/admin/audit/page.tsx` — adds audit field labels for payday schedule and pay period.
+- `docs/context-file-tickets.md` — adds this T-039 section.
+
+### Verification
+
+- `cd backend; pytest -q` — 111 passed, 0 failed.
+- `cd frontend; npx.cmd tsc --noEmit; npm.cmd run build` — 0 errors, clean production build (25/25 routes).
+- Ran `database/migrations/030_payday_settings.sql` on Supabase (`FSudoPay/FSudoLab`) and verified all 11 new columns across `company_settings`, `payouts`, and `period_totals`.
+- Verified in browser at `http://localhost:3000` on desktop (`1280×800`) and mobile (`390×844`): HR `/admin/salary` shows `Overtime rate`, `Holidays`, and `Payday` side by side; Payday modal defaults to `Every 15 days` with accurate next-month preview, displays the exact legal note on `Every 30 days` without blocking save; HR `/admin` and employee `/dashboard` + `/salary-details` load with zero console errors and zero horizontal overflow on mobile.
+
+### Pending
+
+- None.
+

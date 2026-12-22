@@ -174,11 +174,32 @@ def _apply(doc: dict) -> None:
                 except (TypeError, ValueError):
                     continue
         payouts = [dict(item) for item in doc.get("payouts") or [] if isinstance(item, dict) and item.get("id")]
+        period_totals: dict[tuple[str, str], dict] = {}
+        for employee_id, periods in (doc.get("period_totals") or {}).items():
+            if not isinstance(periods, dict):
+                continue
+            for pkey, entry in periods.items():
+                if not isinstance(entry, dict):
+                    continue
+                try:
+                    period_totals[(str(employee_id), str(pkey))] = {
+                        "total_override": round(float(entry["total_override"]), 2),
+                        "work_dates": sorted(str(d)[:10] for d in (entry.get("work_dates") or [])),
+                    }
+                except (KeyError, TypeError, ValueError):
+                    continue
+        raw_settings = doc["settings"]
+        raw_freq = raw_settings.get("payday_frequency")
+        raw_eff = raw_settings.get("payday_effective_from")
+        raw_hist = raw_settings.get("payday_history") if isinstance(raw_settings.get("payday_history"), list) else []
         settings = {
-            "ot_hourly_rate": float(doc["settings"]["ot_hourly_rate"]),
-            "holiday_day_rate": float(doc["settings"]["holiday_day_rate"]),
-            "holidays": {date.fromisoformat(day) for day in doc["settings"].get("holidays", [])},
-            "company_name": str(doc["settings"].get("company_name") or "FSudoLab").strip() or "FSudoLab",
+            "ot_hourly_rate": float(raw_settings["ot_hourly_rate"]),
+            "holiday_day_rate": float(raw_settings["holiday_day_rate"]),
+            "holidays": {date.fromisoformat(day) for day in raw_settings.get("holidays", [])},
+            "company_name": str(raw_settings.get("company_name") or "FSudoLab").strip() or "FSudoLab",
+            "payday_frequency": str(raw_freq) if raw_freq in ("15", "30") else None,
+            "payday_effective_from": str(raw_eff)[:10] if raw_eff else None,
+            "payday_history": list(raw_hist),
         }
         notifications = [
             {
@@ -250,6 +271,7 @@ def _apply(doc: dict) -> None:
         "staff_punches": _load_staff_punches(doc.get("staff_punches")),
         "payments": payments,
         "salary_overrides": salary_overrides,
+        "period_totals": period_totals,
         "payroll_snapshots": payroll_snapshots,
         "payouts": payouts,
         "settings": settings,
@@ -267,6 +289,9 @@ def _document() -> dict:
     salary_overrides: dict[str, dict[str, float]] = {}
     for (employee_id, month), amount in sorted(_state.get("salary_overrides", {}).items()):
         salary_overrides.setdefault(employee_id, {})[month] = amount
+    period_totals: dict[str, dict[str, dict]] = {}
+    for (employee_id, pkey), entry in sorted(_state.get("period_totals", {}).items()):
+        period_totals.setdefault(employee_id, {})[pkey] = entry
     payroll_snapshots: dict[str, dict[str, dict]] = {}
     for (employee_id, month), snap in sorted(_state.get("payroll_snapshots", {}).items()):
         payroll_snapshots.setdefault(employee_id, {})[month] = snap
@@ -277,6 +302,9 @@ def _document() -> dict:
             "holiday_day_rate": _state["settings"]["holiday_day_rate"],
             "holidays": sorted(day.isoformat() for day in _state["settings"]["holidays"]),
             "company_name": _state["settings"].get("company_name", "FSudoLab"),
+            "payday_frequency": _state["settings"].get("payday_frequency"),
+            "payday_effective_from": _state["settings"].get("payday_effective_from"),
+            "payday_history": list(_state["settings"].get("payday_history") or []),
         },
         "notifications": list(_state["notifications"]),
         "employee_requests": list(_state["employee_requests"]),
@@ -293,6 +321,7 @@ def _document() -> dict:
         "staff_punches": _state.get("staff_punches", {}),
         "payments": payments,
         "salary_overrides": salary_overrides,
+        "period_totals": period_totals,
         "payroll_snapshots": payroll_snapshots,
         "payouts": list(_state.get("payouts") or []),
     }
@@ -1793,6 +1822,11 @@ def employee_history(employee_id: str) -> dict:
             "hourly": float(_state["settings"]["ot_hourly_rate"]),
             "holiday_rate": 2.0,
             "totals": totals,
+            "period_totals": {
+                pkey: deepcopy(entry)
+                for (emp, pkey), entry in _state.get("period_totals", {}).items()
+                if emp == employee_id
+            },
         }
 
 
@@ -1856,7 +1890,16 @@ def month_context(month: str) -> dict:
                 for (employee_id, paid_month), amount in _state.get("salary_overrides", {}).items()
                 if paid_month == month
             },
+            "period_totals": _period_totals_for_month(_state.get("period_totals") or {}, month),
         }
+
+
+def _period_totals_for_month(raw: dict, month: str) -> dict[str, dict[str, dict]]:
+    grouped: dict[str, dict[str, dict]] = {}
+    for (employee_id, pkey), entry in raw.items():
+        if str(pkey).startswith(month):
+            grouped.setdefault(str(employee_id), {})[str(pkey)] = deepcopy(entry)
+    return grouped
 
 
 # ---- payment status ------------------------------------------------------
@@ -1939,14 +1982,30 @@ def record_payout(
     total_salary: float,
     snapshot: dict,
     audit: list[dict] | None = None,
+    *,
+    period_key: str = "",
+    period_start: str | None = None,
+    period_end: str | None = None,
+    period_label: str = "",
 ) -> dict | str:
     """Save one payment for the listed unpaid days, with its audit rows, and notify.
 
-    HR's edited total for the month is cleared: it belonged to this payment.
+    HR's edited total for the period is cleared: it belonged to this payment.
     Returns the payout, or PAYOUT_OVERLAP_MESSAGE when a listed day is already paid.
     """
     if (cloud := _cloud()) is not None:
-        return cloud.record_payout(employee_id, month, work_dates, total_salary, snapshot, audit=audit)
+        return cloud.record_payout(
+            employee_id,
+            month,
+            work_dates,
+            total_salary,
+            snapshot,
+            audit=audit,
+            period_key=period_key,
+            period_start=period_start,
+            period_end=period_end,
+            period_label=period_label,
+        )
     with _lock:
         if any(_day_is_paid(employee_id, day) for day in work_dates):
             return PAYOUT_OVERLAP_MESSAGE
@@ -1955,6 +2014,15 @@ def record_payout(
             for item in _state.get("payouts") or []
             if str(item.get("id") or "").startswith("p-") and str(item["id"])[2:].isdigit()
         ]
+        snap = dict(snapshot)
+        if period_key:
+            snap["period_key"] = period_key
+        if period_label:
+            snap["period_label"] = period_label
+        if period_start:
+            snap["period_start"] = period_start
+        if period_end:
+            snap["period_end"] = period_end
         payout = {
             "id": f"p-{(max(numbers) if numbers else 0) + 1}",
             "employee_id": employee_id,
@@ -1962,16 +2030,23 @@ def record_payout(
             "paid_at": now_manila_iso(),
             "total_salary": round(float(total_salary), 2),
             "work_dates": sorted(work_dates),
-            "snapshot": snapshot,
+            "period_key": period_key or month,
+            "period_start": period_start,
+            "period_end": period_end,
+            "period_label": period_label,
+            "snapshot": snap,
         }
         _state.setdefault("payouts", []).append(payout)
-        _state.setdefault("salary_overrides", {}).pop((employee_id, month), None)
+        if not period_key or period_key == month:
+            _state.setdefault("salary_overrides", {}).pop((employee_id, month), None)
+        _state.setdefault("period_totals", {}).pop((employee_id, period_key or month), None)
         _append_audit(audit)
         emp = _state["employees"].get(employee_id)
         name = emp["name"] if emp else employee_id
+        covered = period_label or month
         _push_notification(
             "Salary marked as paid",
-            f"{name} was paid ₱{payout['total_salary']:,.2f} for {month}.",
+            f"{name} was paid ₱{payout['total_salary']:,.2f} for {covered}.",
             "payroll",
         )
         _save()
@@ -2032,6 +2107,59 @@ def set_month_total(
         return {"employee_id": employee_id, "month": month, "total_salary": amount}
 
 
+def set_period_total(
+    employee_id: str,
+    month: str,
+    period_key: str,
+    total_salary: float,
+    work_dates: list[str],
+    *,
+    period_label: str = "",
+    audit: list[dict] | None = None,
+) -> dict | None:
+    """Save HR's edited total for one pay period, recording the unpaid work_dates snapshot."""
+    if (cloud := _cloud()) is not None:
+        return cloud.set_period_total(
+            employee_id,
+            month,
+            period_key,
+            total_salary,
+            work_dates,
+            period_label=period_label,
+            audit=audit,
+        )
+    with _lock:
+        emp = _state["employees"].get(employee_id)
+        if emp is None:
+            return None
+        if period_key == month and _state["payments"].get((employee_id, month)):
+            return {"employee_id": employee_id, "month": month, "period": period_key, "locked": True}
+        amount = round(float(total_salary), 2)
+        _state.setdefault("period_totals", {})[(employee_id, period_key)] = {
+            "total_override": amount,
+            "work_dates": sorted(str(d)[:10] for d in work_dates),
+        }
+        _append_audit(audit)
+        label = period_label or period_key
+        _push_notification(
+            "Salary updated",
+            f"{emp['name']}'s total salary for {label} was changed to ₱{amount:,.2f}.",
+            "payroll",
+        )
+        _save()
+        return {"employee_id": employee_id, "month": month, "period": period_key, "total_salary": amount}
+
+
+def clear_period_total(employee_id: str, period_key: str) -> None:
+    if (cloud := _cloud()) is not None:
+        cloud.clear_period_total(employee_id, period_key)
+        return
+    with _lock:
+        removed = _state.setdefault("period_totals", {}).pop((employee_id, period_key), None)
+        if removed is not None:
+            _save()
+
+
 # ---- settings ------------------------------------------------------------
 def get_ot_hourly_rate() -> float:
     if (cloud := _cloud()) is not None:
@@ -2063,10 +2191,21 @@ def save_rates(
     hourly: float | None = None,
     holidays: list[str] | None = None,
     company_name: str | None = None,
+    payday_frequency: str | None = None,
+    payday_effective_from: str | None = None,
+    payday_history: list[dict] | None = None,
     audit: list[dict] | None = None,
 ) -> dict:
     if (cloud := _cloud()) is not None:
-        return cloud.save_rates(hourly=hourly, holidays=holidays, company_name=company_name, audit=audit)
+        return cloud.save_rates(
+            hourly=hourly,
+            holidays=holidays,
+            company_name=company_name,
+            payday_frequency=payday_frequency,
+            payday_effective_from=payday_effective_from,
+            payday_history=payday_history,
+            audit=audit,
+        )
     with _lock:
         if hourly is not None:
             _state["settings"]["ot_hourly_rate"] = hourly
@@ -2075,17 +2214,31 @@ def save_rates(
             _state["settings"]["holidays"] = {date.fromisoformat(day) for day in holidays}
         if company_name is not None:
             _state["settings"]["company_name"] = company_name.strip()
+        if payday_frequency is not None:
+            _state["settings"]["payday_frequency"] = payday_frequency
+        if payday_effective_from is not None:
+            _state["settings"]["payday_effective_from"] = payday_effective_from
+        if payday_history is not None:
+            _state["settings"]["payday_history"] = list(payday_history)
         _append_audit(audit)
         _save()
         return _settings_view()
 
 
 def _settings_view() -> dict:
+    from .services.pay_periods import normalize_history
+
+    freq = _state["settings"].get("payday_frequency")
+    eff = _state["settings"].get("payday_effective_from")
+    hist = normalize_history(_state["settings"].get("payday_history"), freq, eff)
     return {
         "ot_hourly_rate": _state["settings"]["ot_hourly_rate"],
         "holiday_day_rate": 2.0,
         "holidays": sorted(day.isoformat() for day in _state["settings"]["holidays"]),
         "company_name": _state["settings"].get("company_name", "FSudoLab"),
+        "payday_frequency": freq,
+        "payday_effective_from": eff,
+        "payday_history": hist,
     }
 
 

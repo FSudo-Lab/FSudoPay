@@ -1,14 +1,40 @@
 "use client";
 
-import { ChevronDown, Search, X } from "lucide-react";
+import { AlertTriangle, ChevronDown, Search, X } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { YearMonthSelect } from "@/components/month-select";
 import { Button, Card, ErrorNote, LoadError, LoadingState, NeedsReviewBadge, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, Shimmer, StatCard, StatusBadge, SuccessCheck } from "@/components/ui";
-import { api, notifyNotificationsChanged, type BreakSpan, type PayrollDay, type PayrollDetail, type PayrollPart, type PayrollPayout, type PayrollRow, type PayrollSummary } from "@/lib/api";
+import { api, notifyNotificationsChanged, type BreakSpan, type PayPeriod, type PayrollDay, type PayrollDetail, type PayrollPart, type PayrollPayout, type PayrollRow, type PayrollSummary } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { OWN_SALARY_LOCKED, useAuth, useRequireRole } from "@/lib/auth";
-import { formatClock, formatDateTime, formatMonth, formatPeso, formatWorkWeek, formatWorkedHours } from "@/lib/format";
+import { formatClock, formatDateTime, formatMonth, formatPeso, formatWorkWeek, formatWorkedHours, manilaIsoDate } from "@/lib/format";
+
+function DueStatusBadge({ status }: { status?: "upcoming" | "due" | "overdue" | "" }) {
+  if (!status) return <StatusBadge paid={false} />;
+  const styles =
+    status === "overdue"
+      ? "bg-red-50 text-red-700 border-red-200"
+      : status === "due"
+        ? "bg-amber-50 text-amber-800 border-amber-200"
+        : "bg-paper text-muted border-line";
+  const label = status === "overdue" ? "Overdue" : status === "due" ? "Due" : "Upcoming";
+  return (
+    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${styles}`}>
+      {label}
+    </span>
+  );
+}
+
+function defaultPeriodFor(periods: PayPeriod[]): string {
+  if (periods.length === 0) return "";
+  if (periods.length === 1) return periods[0].key;
+  const today = manilaIsoDate();
+  const containing = periods.find((p) => p.start_date <= today && today <= p.end_date);
+  if (containing) return containing.key;
+  const started = [...periods].reverse().find((p) => p.started);
+  return (started ?? periods[0]).key;
+}
 
 type PayView = "unpaid" | "paid";
 type PaidEntry = { row: PayrollRow; payout: PayrollPayout };
@@ -35,6 +61,8 @@ export default function AdminPayroll() {
   const { ready } = useRequireRole("admin");
   const [months, setMonths] = useState<string[]>([]);
   const [month, setMonth] = useState<string>("");
+  const [periods, setPeriods] = useState<PayPeriod[]>([]);
+  const [period, setPeriod] = useState<string>("");
   const [summary, setSummary] = useState<PayrollSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -58,9 +86,9 @@ export default function AdminPayroll() {
     api
       .months()
       .then((m) => {
-        setMonths(m);
-        if (m[0]) setMonth(m[0]);
-        else setLoading(false);
+        const list = m.length > 0 ? m : [manilaIsoDate().slice(0, 7)];
+        setMonths(list);
+        setMonth(list[0]);
       })
       .catch((e: unknown) => {
         setError(loadErrorMessage(e, "payroll"));
@@ -68,10 +96,14 @@ export default function AdminPayroll() {
       });
   }, [ready, reloadKey]);
 
-  const load = useCallback(async (m: string, quiet = false) => {
+  const load = useCallback(async (m: string, p?: string, quiet = false) => {
     if (!quiet) setLoading(true);
     try {
-      setSummary(await api.payroll(m));
+      const next = await api.payroll(m, p || undefined);
+      setSummary(next);
+      if (next.periods && next.periods.length > 0) {
+        setPeriods(next.periods);
+      }
       setError(null);
     } catch (e) {
       setError(loadErrorMessage(e, "payroll"));
@@ -81,8 +113,43 @@ export default function AdminPayroll() {
   }, []);
 
   useEffect(() => {
-    if (ready && month) load(month);
-  }, [ready, month, load]);
+    if (!ready || !month) return;
+    let ignore = false;
+    api
+      .payrollPeriods(month)
+      .then((list) => {
+        if (ignore) return;
+        setPeriods(list);
+        const chosen = period && list.some((item) => item.key === period) ? period : defaultPeriodFor(list);
+        if (chosen !== period) setPeriod(chosen);
+        void load(month, chosen);
+      })
+      .catch(() => {
+        if (!ignore) void load(month);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [ready, month]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function selectMonth(nextMonth: string) {
+    setPeriod("");
+    setMonth(nextMonth);
+  }
+
+  function selectPeriod(nextPeriod: string) {
+    setPeriod(nextPeriod);
+    if (month) void load(month, nextPeriod);
+  }
+
+  function jumpToPeriod(targetMonth: string, targetPeriod: string) {
+    setPeriod(targetPeriod);
+    if (targetMonth === month) {
+      void load(targetMonth, targetPeriod);
+    } else {
+      setMonth(targetMonth);
+    }
+  }
 
   useEffect(() => {
     if (!paidName) return;
@@ -97,7 +164,7 @@ export default function AdminPayroll() {
     }
     let ignore = false;
     api
-      .payrollDetail(pendingPay.employee_id, month)
+      .payrollDetail(pendingPay.employee_id, month, period || undefined)
       .then((row) => {
         if (!ignore) setPayDetail(row);
       })
@@ -107,13 +174,13 @@ export default function AdminPayroll() {
     return () => {
       ignore = true;
     };
-  }, [pendingPay, month]);
+  }, [pendingPay, month, period]);
 
   useEffect(() => {
     if (!detailId || !month) return;
     let ignore = false;
     api
-      .payrollDetail(detailId, month)
+      .payrollDetail(detailId, month, period || undefined)
       .then((row) => {
         if (!ignore) setDetail(row);
       })
@@ -123,7 +190,7 @@ export default function AdminPayroll() {
     return () => {
       ignore = true;
     };
-  }, [detailId, month]);
+  }, [detailId, month, period]);
 
   const jobs = useMemo(() => {
     if (!summary) return [];
@@ -163,9 +230,9 @@ export default function AdminPayroll() {
     const employee = pendingPay;
     setBusyId(employee.employee_id);
     try {
-      const saved = await api.setPaid(employee.employee_id, month, true);
+      const saved = await api.setPaid(employee.employee_id, month, true, period || undefined);
       notifyNotificationsChanged();
-      await load(month, true);
+      await load(month, period || undefined, true);
       setPendingPay(null);
       setPayDetail(null);
       setPaidAmount(saved.total_salary ?? unpaidPart(employee).total_salary);
@@ -177,11 +244,66 @@ export default function AdminPayroll() {
     }
   }
 
+  const activePeriodLabel = summary?.period_label || formatMonth(summary?.month || month);
+  const periodNotStarted = summary?.period_started === false;
+  const periodEarly = summary?.period_started !== false && summary?.period_ended === false;
+  const olderUnpaid = summary?.older_unpaid ?? [];
+
   return (
     <>
-      <PageBanner art="payroll" title="Payroll" subtitle="Monthly pay, overtime, and who is still unpaid.">
-        {months.length > 0 && <YearMonthSelect months={months} value={month} onChange={setMonth} />}
+      <PageBanner art="payroll" title="Payroll" subtitle="Pay periods, overtime, and who is still unpaid.">
+        {months.length > 0 && <YearMonthSelect months={months} value={month} onChange={selectMonth} />}
       </PageBanner>
+
+      {periods.length > 1 && (
+        <div className="mb-4 flex flex-wrap items-center gap-2" role="group" aria-label="Pay period">
+          {periods.map((item) => {
+            const active = (period || summary?.period_key) === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                aria-pressed={active}
+                onClick={() => selectPeriod(item.key)}
+                className={`inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-violet/50 ${
+                  active
+                    ? "border-navy bg-navy text-white shadow-sm shadow-navy/20"
+                    : "border-line bg-white text-heading hover:border-violet/40 hover:text-violet"
+                }`}
+              >
+                <span>{item.label}</span>
+                <span className={`text-xs font-normal ${active ? "text-white/80" : "text-muted"}`}>
+                  Payday {item.payday_label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {olderUnpaid.length > 0 && (
+        <div className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-700" aria-hidden />
+            <div className="min-w-0 flex-1">
+              <p className="font-semibold">Older pay periods still have unpaid days</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {olderUnpaid.map((item) => (
+                  <button
+                    key={item.period_key}
+                    type="button"
+                    onClick={() => jumpToPeriod(item.month, item.period_key)}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-white px-3 py-1 text-xs font-semibold text-heading transition hover:border-violet hover:text-violet"
+                  >
+                    <span>{item.label}</span>
+                    <span className="text-muted">· {item.unpaid_count} unpaid ({formatPeso(item.unpaid_total)})</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {error && summary && (
         <div className="mb-6">
@@ -196,7 +318,7 @@ export default function AdminPayroll() {
       ) : summary && (
         <div className="space-y-6">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <StatCard accent label="Total payroll" value={formatPeso(summary.total_payroll)} hint={formatMonth(summary.month)} />
+            <StatCard accent label="Total payroll" value={formatPeso(summary.total_payroll)} hint={activePeriodLabel} />
             <StatCard label="Paid" value={formatPeso(summary.total_paid)} />
             <StatCard label="Unpaid" value={formatPeso(summary.total_unpaid)} />
             <StatCard label="Employees paid" value={`${summary.paid_count} / ${summary.employee_count}`} />
@@ -271,7 +393,7 @@ export default function AdminPayroll() {
             <>
             <PhoneRecords>
               {listed.map((r) => (
-                <PhoneRecord key={r.employee_id} title={r.name} detail={r.position} badge={<StatusBadge paid={false} />}>
+                <PhoneRecord key={r.employee_id} title={r.name} detail={r.position} badge={<DueStatusBadge status={summary.due_status} />}>
                   <PhoneFacts
                     items={[
                       { label: "Days", value: unpaidPart(r).days_worked },
@@ -318,7 +440,7 @@ export default function AdminPayroll() {
                     <td className="px-4 py-4 text-right tabular-nums">{formatPeso(unpaidPart(r).per_day_fee)}</td>
                     <td className="px-4 py-4 text-right font-semibold tabular-nums text-heading">{formatPeso(unpaidPart(r).total_salary)}</td>
                     <td className="px-4 py-4">
-                      <StatusBadge paid={false} />
+                      <DueStatusBadge status={summary.due_status} />
                     </td>
                     <td className="px-6 py-4 text-center">
                       <div className="flex flex-wrap justify-center gap-2">
@@ -362,8 +484,17 @@ export default function AdminPayroll() {
               Mark {pendingPay.name} as paid?
             </h2>
             <p className="mt-1 text-center text-sm text-muted">
-              Confirm you have paid {pendingPay.name} for the unpaid days below in {formatMonth(pendingPay.month || month)}.
+              Confirm you have paid {pendingPay.name} for the unpaid days below in {activePeriodLabel}.
             </p>
+            {periodNotStarted ? (
+              <p className="mx-auto mt-3 max-w-xl rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-center text-sm text-red-700">
+                This pay period hasn&apos;t started yet and cannot be paid.
+              </p>
+            ) : periodEarly ? (
+              <p className="mx-auto mt-3 max-w-xl rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-center text-sm text-amber-900">
+                This pay period hasn&apos;t ended yet. You can still pay finished days now — any days worked later will stay unpaid in this period.
+              </p>
+            ) : null}
             {(pendingPay.payouts ?? []).length > 0 ? (
               <p className="mx-auto mt-3 max-w-xl rounded-xl bg-paper px-3 py-2 text-center text-sm text-muted">
                 Already paid this month: {formatPeso(pendingPay.paid_total ?? 0)}
@@ -375,6 +506,7 @@ export default function AdminPayroll() {
                 <section className="rounded-2xl border border-line bg-paper/70 px-4 py-3.5">
                   <h3 className="font-semibold text-heading">To pay now</h3>
                   <dl className="mt-3 space-y-2">
+                    <DetailRow label="Period" value={activePeriodLabel} />
                     <DetailRow label="Amount" value={formatPeso(unpaidPart(pendingPay).total_salary)} />
                     <DetailRow
                       label="Total work hours"
@@ -413,8 +545,14 @@ export default function AdminPayroll() {
                 Cancel
               </Button>
               <Button
-                disabled={busyId !== null || payNeedsReview}
-                title={payNeedsReview ? "Review the days marked Needs review first." : undefined}
+                disabled={busyId !== null || payNeedsReview || periodNotStarted}
+                title={
+                  periodNotStarted
+                    ? "This pay period hasn't started yet."
+                    : payNeedsReview
+                      ? "Review the days marked Needs review first."
+                      : undefined
+                }
                 onClick={() => void confirmMarkPaid()}
               >
                 {busyId === pendingPay.employee_id ? "Saving…" : "Mark as paid"}
@@ -434,7 +572,7 @@ export default function AdminPayroll() {
             <SuccessCheck />
             <p className="mt-5 text-lg font-semibold text-heading">Marked as paid</p>
             <p className="mt-2 text-sm text-muted">
-              {paidName} has been paid{paidAmount != null ? ` ${formatPeso(paidAmount)}` : ""} for {formatMonth(month)}.
+              {paidName} has been paid{paidAmount != null ? ` ${formatPeso(paidAmount)}` : ""} for {activePeriodLabel}.
             </p>
           </div>
         </div>
@@ -443,13 +581,15 @@ export default function AdminPayroll() {
       {detailId && (
         <PayrollDetailPanel
           detail={detail}
+          periodKey={period || undefined}
+          periodLabel={activePeriodLabel}
           onClose={() => {
             setDetailId(null);
             setDetail(null);
           }}
           onSalarySaved={async () => {
-            await load(month, true);
-            setDetail(await api.payrollDetail(detailId, month));
+            await load(month, period || undefined, true);
+            setDetail(await api.payrollDetail(detailId, month, period || undefined));
           }}
         />
       )}
@@ -466,10 +606,14 @@ function feeDigits(value: string): string {
 
 function PayrollDetailPanel({
   detail,
+  periodKey,
+  periodLabel,
   onClose,
   onSalarySaved,
 }: {
   detail: PayrollDetail | null;
+  periodKey?: string;
+  periodLabel?: string;
   onClose: () => void;
   onSalarySaved: () => Promise<void>;
 }) {
@@ -501,7 +645,7 @@ function PayrollDetailPanel({
     setSaving(true);
     setEditError(null);
     try {
-      await api.setMonthTotal(detail.employee_id, detail.month, amount);
+      await api.setMonthTotal(detail.employee_id, detail.month, amount, periodKey);
       notifyNotificationsChanged();
       await onSalarySaved();
       setEditing(false);
@@ -567,7 +711,12 @@ function PayrollDetailPanel({
               </section>
               <section className="rounded-2xl border border-line bg-paper/70 px-4 py-3.5">
                 <h3 className="font-semibold text-heading">Unpaid</h3>
-                <p className="text-sm text-muted">{formatMonth(detail.month)}</p>
+                <p className="text-sm text-muted">{periodLabel || formatMonth(detail.month)}</p>
+                {unpaid?.override_dropped ? (
+                  <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    More work was added after the total was edited, so the edited total was dropped and pay returned to the computed amount.
+                  </p>
+                ) : null}
                 <dl className="mt-3 space-y-2">
                   <DetailRow label="Regular pay" value={formatPeso(unpaid!.regular_pay)} />
                   <DetailRow label="Overtime pay" value={formatPeso(unpaid!.ot_pay)} />
@@ -696,6 +845,7 @@ function PaidList({
           >
             <PhoneFacts
               items={[
+                ...(entry.payout.period_label ? [{ label: "Period", value: entry.payout.period_label }] : []),
                 { label: "Paid on", value: paidOnLabel(entry.payout) },
                 { label: "Days", value: entry.payout.days_worked },
                 { label: "Amount", value: formatPeso(entry.payout.total_salary) },
@@ -726,7 +876,10 @@ function PaidList({
               <tr key={entry.payout.id} className="border-b border-line/70 last:border-0">
                 <td className="px-6 py-4">
                   <p className="font-semibold text-heading">{entry.row.name}</p>
-                  <p className="text-xs text-muted">{entry.row.position}</p>
+                  <p className="text-xs text-muted">
+                    {entry.row.position}
+                    {entry.payout.period_label ? ` · ${entry.payout.period_label}` : ""}
+                  </p>
                 </td>
                 <td className="px-4 py-4 text-heading">{paidOnLabel(entry.payout)}</td>
                 <td className="px-4 py-4 text-right tabular-nums">{entry.payout.days_worked}</td>

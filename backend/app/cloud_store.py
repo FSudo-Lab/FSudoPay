@@ -1639,6 +1639,7 @@ class CloudStore:
                 for row in payments
                 if row.get("total_override") is not None
             },
+            "period_totals": self._period_totals(employee_id=employee_id),
         }
 
     def get_days_worked(self, employee_id: str, month: str) -> list[date]:
@@ -1694,8 +1695,44 @@ class CloudStore:
                 if isinstance(snap, dict)
             },
             "totals": dict(raw.get("totals") or {}),
+            "period_totals": {
+                employee_id: {pkey: dict(entry) for pkey, entry in periods.items()}
+                for employee_id, periods in (raw.get("period_totals") or {}).items()
+            },
             "payouts": {employee_id: list(rows) for employee_id, rows in (raw.get("payouts") or {}).items()},
         }
+
+    def _period_totals(self, *, employee_id: str | None = None, month: str | None = None) -> dict:
+        """Per-period edited totals. Empty before migration 030 runs."""
+        def query():
+            q = self.secret.table("period_totals").select("employee_id, period_key, total_override, work_dates")
+            if employee_id is not None:
+                q = q.eq("employee_id", employee_id)
+            if month is not None:
+                q = q.like("period_key", f"{month}%")
+            return q.order("employee_id").order("period_key")
+
+        try:
+            rows = self._all(query)
+        except Exception as exc:
+            if "period_totals" in str(exc) and ("does not exist" in str(exc) or "PGRST205" in str(exc)):
+                return {}
+            raise
+        if employee_id is not None and month is None:
+            return {
+                str(row["period_key"]): {
+                    "total_override": round(float(row["total_override"]), 2),
+                    "work_dates": sorted(str(d)[:10] for d in (row.get("work_dates") or [])),
+                }
+                for row in rows
+            }
+        grouped: dict[str, dict[str, dict]] = {}
+        for row in rows:
+            grouped.setdefault(str(row["employee_id"]), {})[str(row["period_key"])] = {
+                "total_override": round(float(row["total_override"]), 2),
+                "work_dates": sorted(str(d)[:10] for d in (row.get("work_dates") or [])),
+            }
+        return grouped
 
     def _payouts(self, *, employee_id: str | None = None, month: str | None = None) -> list[dict]:
         """Saved payouts. Empty before migration 029 runs, so older paid months still work."""
@@ -1722,6 +1759,10 @@ class CloudStore:
                 "paid_at": str(row["paid_at"]) if row.get("paid_at") else None,
                 "total_salary": float(row.get("total_salary") or 0),
                 "work_dates": [str(day)[:10] for day in row.get("work_dates") or []],
+                "period_key": str((row.get("snapshot") or {}).get("period_key") or ""),
+                "period_label": str((row.get("snapshot") or {}).get("period_label") or ""),
+                "period_start": (row.get("snapshot") or {}).get("period_start"),
+                "period_end": (row.get("snapshot") or {}).get("period_end"),
                 "snapshot": row.get("snapshot") if isinstance(row.get("snapshot"), dict) else {},
             }
             for row in rows
@@ -1812,6 +1853,7 @@ class CloudStore:
                 for row in payments
                 if row.get("total_override") is not None
             },
+            "period_totals": self._period_totals(month=month),
             "payouts": self._payouts_by_employee(self._payouts(month=month)),
         }
 
@@ -1851,10 +1893,24 @@ class CloudStore:
         total_salary: float,
         snapshot: dict,
         audit: list[dict] | None = None,
+        *,
+        period_key: str = "",
+        period_start: str | None = None,
+        period_end: str | None = None,
+        period_label: str = "",
     ) -> dict | str:
         from .store import PAYOUT_OVERLAP_MESSAGE
 
         amount = round(float(total_salary), 2)
+        snap = dict(snapshot)
+        if period_key:
+            snap["period_key"] = period_key
+        if period_label:
+            snap["period_label"] = period_label
+        if period_start:
+            snap["period_start"] = period_start
+        if period_end:
+            snap["period_end"] = period_end
         try:
             payout_id = self._rpc(
                 "record_payout_with_audit",
@@ -1863,7 +1919,7 @@ class CloudStore:
                     "p_month": month,
                     "p_work_dates": sorted(work_dates),
                     "p_total": amount,
-                    "p_snapshot": snapshot,
+                    "p_snapshot": snap,
                     "p_audit": audit or [],
                 },
             )
@@ -1872,7 +1928,7 @@ class CloudStore:
                 raise
             # Before 029 runs: pay the whole month the old way, so Mark Paid keeps working.
             logger.warning("record_payout_with_audit is missing. Run %s.", MIGRATION_029)
-            self.set_paid(employee_id, month, True, snapshot, audit=audit)
+            self.set_paid(employee_id, month, True, snap, audit=audit)
             return {
                 "id": f"paid-{employee_id}-{month}",
                 "employee_id": employee_id,
@@ -1880,14 +1936,31 @@ class CloudStore:
                 "paid_at": None,
                 "total_salary": amount,
                 "work_dates": sorted(work_dates),
-                "snapshot": snapshot,
+                "period_key": period_key or month,
+                "period_label": period_label,
+                "period_start": period_start,
+                "period_end": period_end,
+                "snapshot": snap,
             }
         if not payout_id:
             return PAYOUT_OVERLAP_MESSAGE
+        if period_key or period_start or period_end:
+            try:
+                self.secret.table("payouts").update(
+                    {
+                        "period_key": period_key or month,
+                        "period_start": period_start,
+                        "period_end": period_end,
+                    }
+                ).eq("id", str(payout_id)).execute()
+            except Exception:
+                pass
+        self.clear_period_total(employee_id, period_key or month)
         self._forget(f"month:{month}")
         person = self.get_employee(employee_id)
         name = person["name"] if person else employee_id
-        self._notify("Salary marked as paid", f"{name} was paid ₱{amount:,.2f} for {month}.", "payroll")
+        covered = period_label or month
+        self._notify("Salary marked as paid", f"{name} was paid ₱{amount:,.2f} for {covered}.", "payroll")
         saved = next((item for item in self._payouts(employee_id=employee_id, month=month) if item["id"] == str(payout_id)), None)
         return saved or {
             "id": str(payout_id),
@@ -1896,8 +1969,62 @@ class CloudStore:
             "paid_at": None,
             "total_salary": amount,
             "work_dates": sorted(work_dates),
-            "snapshot": snapshot,
+            "period_key": period_key or month,
+            "period_label": period_label,
+            "period_start": period_start,
+            "period_end": period_end,
+            "snapshot": snap,
         }
+
+    def set_period_total(
+        self,
+        employee_id: str,
+        month: str,
+        period_key: str,
+        total_salary: float,
+        work_dates: list[str],
+        *,
+        period_label: str = "",
+        audit: list[dict] | None = None,
+    ) -> dict | None:
+        current = self.get_employee(employee_id)
+        if current is None:
+            return None
+        if period_key == month and self.is_paid(employee_id, month):
+            return {"employee_id": employee_id, "month": month, "period": period_key, "locked": True}
+        amount = round(float(total_salary), 2)
+        try:
+            self.secret.table("period_totals").upsert(
+                {
+                    "employee_id": employee_id,
+                    "period_key": period_key,
+                    "total_override": amount,
+                    "work_dates": sorted(str(d)[:10] for d in work_dates),
+                    "updated_at": now_manila_iso(),
+                },
+                on_conflict="employee_id,period_key",
+            ).execute()
+            self._record_audit_rows(audit)
+        except Exception as exc:
+            if "period_totals" in str(exc) and ("does not exist" in str(exc) or "PGRST205" in str(exc)):
+                return self.set_month_total(employee_id, month, amount, audit=audit)
+            raise
+        self._forget(f"month:{month}")
+        label = period_label or period_key
+        self._notify(
+            "Salary updated",
+            f"{current['name']}'s total salary for {label} was changed to ₱{amount:,.2f}.",
+            "payroll",
+        )
+        return {"employee_id": employee_id, "month": month, "period": period_key, "total_salary": amount}
+
+    def clear_period_total(self, employee_id: str, period_key: str) -> None:
+        try:
+            self.secret.table("period_totals").delete().eq("employee_id", employee_id).eq("period_key", period_key).execute()
+        except Exception:
+            pass
+        if len(period_key) >= 7:
+            self._forget(f"month:{period_key[:7]}")
 
     def unpaid_payroll_months(self, employee_id: str) -> list[str]:
         from .store import unpaid_months_from_history
@@ -2047,13 +2174,21 @@ class CloudStore:
         return {**raw, "holidays": list(raw["holidays"])}
 
     def _load_settings(self) -> dict:
+        from .services.pay_periods import normalize_history
+
         rows = self.secret.table("company_settings").select("*").limit(1).execute().data or []
         row = rows[0] if rows else {}
+        freq = row.get("payday_frequency")
+        eff = str(row["payday_effective_from"])[:10] if row.get("payday_effective_from") else None
+        hist = normalize_history(row.get("payday_history"), freq, eff)
         return {
             "ot_hourly_rate": float(row.get("ot_hourly_rate") or 0),
             "holiday_day_rate": 2.0,
             "holidays": self.list_holidays(),
             "company_name": row.get("company_name") or "FSudoLab",
+            "payday_frequency": str(freq) if freq in ("15", "30") else None,
+            "payday_effective_from": eff,
+            "payday_history": hist,
         }
 
     def save_rates(
@@ -2062,6 +2197,9 @@ class CloudStore:
         hourly: float | None = None,
         holidays: list[str] | None = None,
         company_name: str | None = None,
+        payday_frequency: str | None = None,
+        payday_effective_from: str | None = None,
+        payday_history: list[dict] | None = None,
         audit: list[dict] | None = None,
     ) -> dict:
         changes: dict = {"holiday_day_rate": 2.0}
@@ -2085,6 +2223,13 @@ class CloudStore:
                 if days:
                     self.secret.table("holidays").insert([{"holiday_date": day} for day in days]).execute()
             self._record_audit_rows(audit)
+        if payday_frequency is not None:
+            payday_patch = {
+                "payday_frequency": payday_frequency,
+                "payday_effective_from": payday_effective_from,
+                "payday_history": payday_history or [],
+            }
+            self.secret.table("company_settings").update(payday_patch).eq("id", True).execute()
         self._forget("settings")
         self._forget("holidays")
         self._forget("month:")

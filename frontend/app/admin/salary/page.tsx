@@ -1,19 +1,55 @@
 "use client";
 
-import { Banknote, CalendarDays, ChevronDown, ChevronRight, Search, X } from "lucide-react";
+import { Banknote, CalendarClock, CalendarDays, ChevronDown, ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button, Card, ErrorNote, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, SuccessCheck } from "@/components/ui";
 import { api, type Employee } from "@/lib/api";
 import { errorMessage, loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatPeso, manilaYear } from "@/lib/format";
+import { formatPeso, manilaIsoDate, manilaYear } from "@/lib/format";
 import { formatHolidayDate, holidaysForYear, holidayOn, type Holiday } from "@/lib/holidays";
+
+const PAYDAY_30_NOTE =
+  "Philippine law generally requires pay at least twice a month, no more than 16 days apart. Check with your accountant before using this.";
+
+function paydayPreview(frequency: "15" | "30"): { startDate: string; firstPeriod: string; firstPayday: string } {
+  const [y, m] = manilaIsoDate().split("-").map(Number);
+  const nextYear = m === 12 ? y + 1 : y;
+  const nextMonth = m === 12 ? 1 : m + 1;
+  const lastDay = new Date(nextYear, nextMonth, 0).getDate();
+  const fmt = (year: number, month: number, day: number) =>
+    new Date(year, month - 1, day).toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
+  const monthName = new Date(nextYear, nextMonth - 1, 1).toLocaleDateString("en-PH", { month: "long" });
+  if (frequency === "15") {
+    return {
+      startDate: fmt(nextYear, nextMonth, 1),
+      firstPeriod: `${monthName} 1–15, ${nextYear}`,
+      firstPayday: fmt(nextYear, nextMonth, 16),
+    };
+  }
+  const afterYear = nextMonth === 12 ? nextYear + 1 : nextYear;
+  const afterMonth = nextMonth === 12 ? 1 : nextMonth + 1;
+  return {
+    startDate: fmt(nextYear, nextMonth, 1),
+    firstPeriod: `${monthName} 1–${lastDay}, ${nextYear}`,
+    firstPayday: fmt(afterYear, afterMonth, 1),
+  };
+}
+
+function formatIsoLong(iso: string): string {
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  if (!y || !m || !d) return iso;
+  return new Date(y, m - 1, d).toLocaleDateString("en-PH", { month: "long", day: "numeric", year: "numeric" });
+}
 
 export default function AdminSalary() {
   const { ready } = useRequireRole("admin");
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [hourlyRate, setHourlyRate] = useState("200");
   const [holidays, setHolidays] = useState<string[]>([]);
+  const [savedPayday, setSavedPayday] = useState<"15" | "30" | null>(null);
+  const [paydayEffectiveFrom, setPaydayEffectiveFrom] = useState<string | null>(null);
+  const [paydayChoice, setPaydayChoice] = useState<"15" | "30">("15");
   const [pickedDate, setPickedDate] = useState("");
   const [holidayYear, setHolidayYear] = useState(() => manilaYear());
   const [error, setError] = useState<string | null>(null);
@@ -21,10 +57,10 @@ export default function AdminSalary() {
   const [listTick, setListTick] = useState(0);
   const [job, setJob] = useState("all");
   const [loading, setLoading] = useState(true);
-  const [open, setOpen] = useState<null | "overtime" | "holidays">(null);
+  const [open, setOpen] = useState<null | "overtime" | "holidays" | "payday">(null);
   const [saving, setSaving] = useState(false);
   const [holidayQuery, setHolidayQuery] = useState("");
-  const [saved, setSaved] = useState<null | "overtime" | "holidays">(null);
+  const [saved, setSaved] = useState<null | "overtime" | "holidays" | "payday">(null);
 
   const jobs = useMemo(
     () => [...new Set(employees.map((employee) => employee.position))].sort((a, b) => a.localeCompare(b)),
@@ -65,6 +101,10 @@ export default function AdminSalary() {
         if (!active) return;
         setHourlyRate(String(s.ot_hourly_rate));
         setHolidays(Array.isArray(s.holidays) ? s.holidays : []);
+        const freq = s.payday_frequency === "15" || s.payday_frequency === "30" ? s.payday_frequency : null;
+        setSavedPayday(freq);
+        setPaydayEffectiveFrom(s.payday_effective_from ?? null);
+        setPaydayChoice(freq ?? "15");
       })
       .catch((e: unknown) => active && setError(loadErrorMessage(e, "salary settings")));
     api
@@ -106,7 +146,7 @@ export default function AdminSalary() {
     };
   }, [open, saved]);
 
-  async function saveSettings(kind: "overtime" | "holidays") {
+  async function saveSettings(kind: "overtime" | "holidays" | "payday") {
     const hourly = Number(hourlyRate);
     if (kind === "overtime" && (!Number.isFinite(hourly) || hourly <= 0 || hourly > 10000)) {
       setError("Enter a rate per hour greater than ₱0.");
@@ -114,7 +154,16 @@ export default function AdminSalary() {
     }
     setSaving(true);
     try {
-      await api.updateSettings({ ot_hourly_rate: hourly, holidays });
+      const updated = await api.updateSettings(
+        kind === "payday"
+          ? { payday_frequency: paydayChoice }
+          : { ot_hourly_rate: hourly, holidays },
+      );
+      if (kind === "payday") {
+        const freq = updated.payday_frequency === "15" || updated.payday_frequency === "30" ? updated.payday_frequency : paydayChoice;
+        setSavedPayday(freq);
+        setPaydayEffectiveFrom(updated.payday_effective_from ?? null);
+      }
       setError(null);
       setOpen(null);
       setSaved(kind);
@@ -127,6 +176,10 @@ export default function AdminSalary() {
 
   const hourly = Number(hourlyRate);
   const hourlyLabel = Number.isFinite(hourly) && hourly > 0 ? `${formatPeso(hourly)} per hour` : "Set the overtime rate";
+  const paydayHint = savedPayday
+    ? `Every ${savedPayday} days${paydayEffectiveFrom ? ` · starts ${formatIsoLong(paydayEffectiveFrom)}` : ""}`
+    : "Not set · monthly payroll";
+  const preview = useMemo(() => paydayPreview(paydayChoice), [paydayChoice]);
 
   return (
     <>
@@ -135,7 +188,7 @@ export default function AdminSalary() {
       <div className="space-y-6">
         {error && <ErrorNote message={error} />}
 
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-3">
           <SettingsLaunch
             icon={<Banknote className="size-5" />}
             title="Overtime rate"
@@ -149,6 +202,16 @@ export default function AdminSalary() {
             onClick={() => {
               setHolidayQuery("");
               setOpen("holidays");
+            }}
+          />
+          <SettingsLaunch
+            icon={<CalendarClock className="size-5" />}
+            title="Payday"
+            hint={paydayHint}
+            onClick={() => {
+              setPaydayChoice(savedPayday ?? "15");
+              setError(null);
+              setOpen("payday");
             }}
           />
         </div>
@@ -412,6 +475,97 @@ export default function AdminSalary() {
         </Modal>
       )}
 
+      {open === "payday" && (
+        <Modal title="Payday" wide onClose={() => !saving && setOpen(null)}>
+          <p className="-mt-3 text-center text-sm text-muted">
+            Choose how often the company pays. Applies to all employees.
+          </p>
+
+          <fieldset className="mt-5 space-y-3">
+            <legend className="sr-only">Payday frequency</legend>
+            {(
+              [
+                {
+                  value: "15" as const,
+                  title: "Every 15 days",
+                  desc: "Periods are 1st–15th (paid 16th) and 16th–month end (paid 1st).",
+                },
+                {
+                  value: "30" as const,
+                  title: "Every 30 days",
+                  desc: "Period is the whole calendar month (paid 1st of the next month).",
+                },
+              ]
+            ).map((opt) => {
+              const checked = paydayChoice === opt.value;
+              return (
+                <label
+                  key={opt.value}
+                  className={`flex cursor-pointer items-start gap-3 rounded-2xl border px-4 py-3.5 transition ${
+                    checked ? "border-violet bg-violet/5" : "border-line bg-white hover:border-violet/40"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="payday-frequency"
+                    value={opt.value}
+                    checked={checked}
+                    onChange={() => setPaydayChoice(opt.value)}
+                    className="mt-1 size-4 accent-violet"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-heading">{opt.title}</span>
+                    <span className="mt-0.5 block text-xs text-muted">{opt.desc}</span>
+                  </span>
+                </label>
+              );
+            })}
+          </fieldset>
+
+          {paydayChoice === "30" && (
+            <p className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-900">
+              {PAYDAY_30_NOTE}
+            </p>
+          )}
+
+          <div className="mt-5 rounded-2xl border border-line bg-paper px-4 py-3.5 text-sm">
+            <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">Schedule preview</p>
+            <dl className="mt-2.5 space-y-1.5">
+              <div className="flex items-baseline justify-between gap-4">
+                <dt className="text-muted">Starts on</dt>
+                <dd className="font-semibold text-heading">{preview.startDate}</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-4">
+                <dt className="text-muted">First period</dt>
+                <dd className="font-semibold text-heading">{preview.firstPeriod}</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-4">
+                <dt className="text-muted">First payday</dt>
+                <dd className="font-semibold text-heading">{preview.firstPayday}</dd>
+              </div>
+            </dl>
+            <p className="mt-2.5 text-xs text-muted">
+              Earlier months, payments, and edited totals do not change.
+            </p>
+          </div>
+
+          {error && (
+            <div className="mt-4">
+              <ErrorNote message={error} />
+            </div>
+          )}
+
+          <div className="mt-6 grid grid-cols-2 gap-3">
+            <Button type="button" variant="outline" className="w-full justify-center" disabled={saving} onClick={() => setOpen(null)}>
+              Cancel
+            </Button>
+            <Button type="button" className="w-full justify-center" disabled={saving} onClick={() => void saveSettings("payday")}>
+              {saving ? "Saving…" : "Save payday"}
+            </Button>
+          </div>
+        </Modal>
+      )}
+
       {saved && (
         <div className="fixed inset-0 z-[70] grid place-items-center bg-navy/70 px-6 backdrop-blur-sm" onClick={() => setSaved(null)}>
           <div
@@ -423,12 +577,14 @@ export default function AdminSalary() {
           >
             <SuccessCheck />
             <p className="mt-5 text-lg font-semibold text-heading">
-              {saved === "holidays" ? "Holidays saved" : "Overtime rate saved"}
+              {saved === "holidays" ? "Holidays saved" : saved === "payday" ? "Payday saved" : "Overtime rate saved"}
             </p>
             <p className="mt-2 text-sm text-muted">
               {saved === "holidays"
                 ? "Holiday dates for payroll were updated."
-                : "The overtime hourly rate was updated."}
+                : saved === "payday"
+                  ? `Payday schedule (${paydayChoice === "15" ? "every 15 days" : "every 30 days"}) starts ${paydayEffectiveFrom ? formatIsoLong(paydayEffectiveFrom) : "next month"}.`
+                  : "The overtime hourly rate was updated."}
             </p>
           </div>
         </div>

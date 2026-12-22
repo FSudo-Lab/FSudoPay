@@ -1,19 +1,21 @@
 "use client";
 
+import { CalendarClock } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AppShell, FullPageLoading } from "@/components/app-shell";
 import { MonthSelect } from "@/components/month-select";
 import { Card, LoadError, LoadingState, PageBanner, PhoneFacts, PhoneRecord, PhoneRecords, StatCard, StatusBadge } from "@/components/ui";
-import { api, type PayrollDetail, type PayrollPart, type PayrollPayout } from "@/lib/api";
+import { api, type NextPayday, type PayrollDetail, type PayrollPart, type PayrollPayout } from "@/lib/api";
 import { loadErrorMessage } from "@/lib/errors";
 import { useRequireRole } from "@/lib/auth";
-import { formatDateTime, formatMonth, formatPeso, formatWorkedHours, manilaYear } from "@/lib/format";
+import { formatDateTime, formatMonth, formatPeso, formatWorkedHours, manilaIsoDate, manilaYear } from "@/lib/format";
 
 export default function SalaryDetails() {
   const { ready } = useRequireRole("employee");
   const [months, setMonths] = useState<string[]>([]);
   const [month, setMonth] = useState<string>("");
   const [data, setData] = useState<PayrollDetail | null>(null);
+  const [nextPayday, setNextPayday] = useState<NextPayday | null>(null);
   const [yearData, setYearData] = useState<PayrollDetail[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -23,10 +25,15 @@ export default function SalaryDetails() {
     api
       .months()
       .then((m) => {
-        setMonths(m);
-        setMonth(m[0] ?? "");
+        const list = m.length > 0 ? m : [manilaIsoDate().slice(0, 7)];
+        setMonths(list);
+        setMonth(list[0]);
       })
       .catch((e: unknown) => setError(loadErrorMessage(e, "salary")));
+    api
+      .myNextPayday()
+      .then(setNextPayday)
+      .catch(() => {});
   }, [ready, reloadKey]);
 
   useEffect(() => {
@@ -75,6 +82,32 @@ export default function SalaryDetails() {
       <PageBanner art="payroll" title="Salary Details" subtitle="Your pay, overtime, and what has already been paid.">
         {months.length > 0 && <MonthSelect months={months} value={month} onChange={setMonth} />}
       </PageBanner>
+
+      {nextPayday && (
+        <Card className="mb-6 border-violet/25 bg-paper/70">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-violet/10 text-violet">
+                <CalendarClock className="size-5" aria-hidden />
+              </span>
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">Next payday</p>
+                <p className="mt-0.5 text-lg font-semibold text-heading">{nextPayday.payday_label}</p>
+                <p className="text-sm text-muted">Covers {nextPayday.period_label}</p>
+              </div>
+            </div>
+            <div className="text-left sm:text-right">
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">Unpaid so far</p>
+              <p className="mt-0.5 text-xl font-bold tabular-nums text-heading">
+                {formatPeso(nextPayday.unpaid_total)}
+              </p>
+              <p className="text-xs text-muted">
+                {nextPayday.unpaid_days} finished {nextPayday.unpaid_days === 1 ? "day" : "days"}
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
 
       {error && !data ? (
         <Card className="mb-6">
@@ -433,6 +466,7 @@ function PaymentItem({ payout, otHours }: { payout: PayrollPayout; otHours: numb
             {payout.paid_at ? `Paid ${formatDateTime(payout.paid_at)}` : "Paid (date not recorded)"}
           </p>
           <p className="text-sm text-muted">
+            {payout.period_label ? `${payout.period_label} · ` : ""}
             {payout.days_worked} day{payout.days_worked !== 1 ? "s" : ""}
           </p>
         </div>

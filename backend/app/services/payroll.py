@@ -162,18 +162,47 @@ def _breakdown(employee: dict, month: str, context: dict, only: set[date] | None
         "holiday_dates": [d.isoformat() for d in holiday_worked],
         "shift_end": shift_end_hhmm(employee),
         "days": days,
+        "override_dropped": False,
     }
     return row
 
 
-def compute_month(employee: dict, month: str, context: dict | None = None) -> dict:
-    """The whole month (paid and unpaid), plus `balance` (still unpaid) and `payouts` (already paid)."""
-    if context is None:
-        context = store.month_context(month)
+def _resolve_period_override(
+    employee_id: str,
+    period_key: str,
+    unpaid_finished: set[date],
+    context: dict,
+    legacy_override: float | None,
+) -> tuple[float | None, bool]:
+    """Return (override_amount, override_dropped) for one pay period."""
+    entry = ((context.get("period_totals") or {}).get(employee_id) or {}).get(period_key)
+    if isinstance(entry, dict) and entry.get("total_override") is not None:
+        saved_dates = {str(d)[:10] for d in (entry.get("work_dates") or [])}
+        current_dates = {d.isoformat() for d in unpaid_finished}
+        if current_dates - saved_dates:
+            return None, True
+        return float(entry["total_override"]), False
+    if legacy_override is not None:
+        return float(legacy_override), False
+    return None, False
+
+
+def _payout_in_period(item: dict, period: dict) -> bool:
+    pkey = str(item.get("period_key") or (item.get("snapshot") or {}).get("period_key") or "").strip()
+    if pkey:
+        return pkey == period["key"]
+    start = period["start_date"]
+    end = period["end_date"]
+    dates = [str(d)[:10] for d in (item.get("work_dates") or [])]
+    if dates:
+        return any(start <= d <= end for d in dates)
+    return True
+
+
+def _collect_month_payouts(employee: dict, month: str, context: dict, review_now: dict[str, bool]) -> tuple[list[dict], set[date], float | None]:
+    """Return (all_month_payouts, all_covered_dates, remaining_legacy_override)."""
     employee_id = employee["id"]
     override = (context.get("totals") or {}).get(employee_id)
-    review_now = _review_flags(employee, month, context)
-
     payouts: list[dict] = []
     covered: set[date] = set()
     if context["paid"].get(employee_id):
@@ -186,19 +215,97 @@ def compute_month(employee: dict, month: str, context: dict | None = None) -> di
         else:
             legacy_dates = None
         if legacy_dates is None:
-            # Paid before snapshots: every finished day of the month belongs to that payment.
             legacy = _breakdown(employee, month, context, None, override)
             legacy_dates = {date.fromisoformat(day["work_date"]) for day in legacy["days"]}
         covered |= legacy_dates
-        payouts.append(_payout_out({"id": f"paid-{employee_id}-{month}", "paid_at": None}, legacy, review_now))
-        override = None  # The edited total belonged to that older payment.
+        payouts.append(
+            _payout_out(
+                {
+                    "id": f"paid-{employee_id}-{month}",
+                    "paid_at": None,
+                    "work_dates": sorted(d.isoformat() for d in legacy_dates),
+                },
+                legacy,
+                review_now,
+            )
+        )
+        override = None
     for item in sorted((context.get("payouts") or {}).get(employee_id, []), key=lambda p: str(p.get("paid_at") or "")):
         covered |= {date.fromisoformat(str(day)[:10]) for day in item.get("work_dates") or []}
         payouts.append(_payout_out(item, item.get("snapshot") or {}, review_now))
+    return payouts, covered, override
+
+
+def compute_period(employee: dict, month: str, context: dict | None, period: dict) -> dict:
+    """Pay for one employee within a single pay period `[period.start_date, period.end_date]`."""
+    if context is None:
+        context = store.month_context(month)
+    employee_id = employee["id"]
+    review_now = _review_flags(employee, month, context)
+    all_payouts, covered, legacy_override = _collect_month_payouts(employee, month, context, review_now)
+    start = date.fromisoformat(period["start_date"])
+    end = date.fromisoformat(period["end_date"])
+    period_payouts = [p for p in all_payouts if _payout_in_period(p, period)]
+
+    punches = (context.get("punches") or {}).get(employee_id, {})
+
+    def _finished(day: date) -> bool:
+        row = punches.get(day) or punches.get(day.isoformat())
+        return punch_complete(row if isinstance(row, dict) else None)
+
+    worked_in_period = {d for d in context["days"].get(employee_id, []) if start <= d <= end and _finished(d)}
+    unpaid_days = {d for d in worked_in_period if d not in covered}
+    use_legacy = legacy_override if period["key"] == month else None
+    override, override_dropped = _resolve_period_override(employee_id, period["key"], unpaid_days, context, use_legacy)
+    balance = _breakdown(employee, month, context, unpaid_days, override)
+    balance["override_dropped"] = override_dropped
+    row = _combine(balance, period_payouts)
+    row["balance"] = balance
+    row["payouts"] = period_payouts
+    row["paid_total"] = round(sum(float(p["total_salary"]) for p in period_payouts), 2)
+    row["unpaid_total"] = round(float(balance["total_salary"]), 2) if balance["days_worked"] else 0.0
+    row["paid"] = bool(period_payouts) and not balance["days_worked"]
+    dated = [str(p["paid_at"]) for p in period_payouts if p.get("paid_at")]
+    row["last_paid_at"] = max(dated) if dated else None
+    return row
+
+
+def compute_month(employee: dict, month: str, context: dict | None = None) -> dict:
+    """The whole month (paid and unpaid), plus `balance` (still unpaid) and `payouts` (already paid)."""
+    if context is None:
+        context = store.month_context(month)
+    employee_id = employee["id"]
+    review_now = _review_flags(employee, month, context)
+    payouts, covered, legacy_override = _collect_month_payouts(employee, month, context, review_now)
 
     worked = {d for d in context["days"].get(employee_id, [])}
     unpaid_days = {d for d in worked if d not in covered}
-    balance = _breakdown(employee, month, context, unpaid_days, override)
+    emp_period_totals = (context.get("period_totals") or {}).get(employee_id) or {}
+    if emp_period_totals:
+        from . import pay_periods
+
+        settings = store.get_settings()
+        month_periods = pay_periods.periods_for_month(month, settings.get("payday_history"))
+        period_balances = []
+        any_dropped = False
+        for p in month_periods:
+            p_start = date.fromisoformat(p["start_date"])
+            p_end = date.fromisoformat(p["end_date"])
+            p_unpaid = {d for d in unpaid_days if p_start <= d <= p_end}
+            if not p_unpaid:
+                continue
+            ov, dropped = _resolve_period_override(
+                employee_id, p["key"], p_unpaid, context, legacy_override if p["key"] == month else None
+            )
+            any_dropped = any_dropped or dropped
+            period_balances.append(_breakdown(employee, month, context, p_unpaid, ov))
+        if period_balances:
+            balance = _combine(period_balances[0], period_balances[1:]) if len(period_balances) > 1 else period_balances[0]
+            balance["override_dropped"] = any_dropped
+        else:
+            balance = _breakdown(employee, month, context, set(), None)
+    else:
+        balance = _breakdown(employee, month, context, unpaid_days, legacy_override)
     row = _combine(balance, payouts)
     row["balance"] = balance
     row["payouts"] = payouts
@@ -277,6 +384,12 @@ def _payout_out(item: dict, breakdown: dict, review_now: dict[str, bool]) -> dic
         out["work_days"] = [int(day) for day in breakdown["work_days"]]
     out["id"] = str(item.get("id") or "")
     out["paid_at"] = str(item["paid_at"]) if item.get("paid_at") else None
+    out["period_key"] = str(item.get("period_key") or breakdown.get("period_key") or "")
+    out["period_label"] = str(item.get("period_label") or breakdown.get("period_label") or "")
+    out["period_start"] = item.get("period_start") or breakdown.get("period_start")
+    out["period_end"] = item.get("period_end") or breakdown.get("period_end")
+    if item.get("work_dates"):
+        out["work_dates"] = [str(d)[:10] for d in item["work_dates"]]
     if item.get("total_salary") is not None:
         out["total_salary"] = round(float(item["total_salary"]), 2)
     return out

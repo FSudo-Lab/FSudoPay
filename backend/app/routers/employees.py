@@ -510,6 +510,7 @@ def _overtime_schedule(request_type: str, start: date, end: date, items: list, e
     expected = _request_days(start, end, "Overtime can cover at most 31 days")
     work_days = {int(d) for d in ((employee or {}).get("work_days") or [])}
     shift_end = shift_end_minutes(employee)
+    holidays = store.holiday_dates()
     by_day: dict[str, dict] = {}
     for item in items:
         try:
@@ -517,7 +518,7 @@ def _overtime_schedule(request_type: str, start: date, end: date, items: list, e
             day = day_obj.isoformat()
         except ValueError:
             raise HTTPException(422, "Overtime dates must look like YYYY-MM-DD") from None
-        rest_day = bool(work_days) and day_obj.weekday() not in work_days
+        rest_day = day_obj in holidays or (bool(work_days) and day_obj.weekday() not in work_days)
         checked = validate_overtime_times(item.time_from, item.time_to, rest_day=rest_day, shift_end_min=shift_end)
         if isinstance(checked, str):
             raise HTTPException(422, checked)
@@ -690,8 +691,23 @@ def create_overtime_requests(body: HrOvertimeCreate, user: dict = Depends(auth.r
     employees = [store.get_employee(emp_id) for emp_id in unique_ids]
     if any(emp is None for emp in employees):
         raise HTTPException(404, "Employee not found")
-    # HR can ask someone in from 8:00 AM, including a holiday or a rest day.
-    checked = validate_overtime_times(time_from, time_to, rest_day=False, full_day=True)
+    holidays = store.holiday_dates()
+    is_holiday = work_date in holidays
+    workday_ends: list[int] = []
+    if not is_holiday:
+        for emp in employees:
+            work_days = {int(d) for d in (emp.get("work_days") or [])}
+            if not work_days or work_date.weekday() in work_days:
+                workday_ends.append(shift_end_minutes(emp))
+    if is_holiday or not workday_ends:
+        checked = validate_overtime_times(time_from, time_to, rest_day=True)
+    else:
+        checked = validate_overtime_times(
+            time_from,
+            time_to,
+            rest_day=False,
+            shift_end_min=max(workday_ends),
+        )
     if isinstance(checked, str):
         raise HTTPException(422, checked)
     norm_from, norm_to = checked

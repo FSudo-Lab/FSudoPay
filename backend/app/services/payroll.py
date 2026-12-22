@@ -28,6 +28,7 @@ from ..clock import (
     day_earnings,
     extra_ot_hours,
     punch_complete,
+    shift_end_hhmm,
     punch_day_fee,
     regular_work_hours,
     shift_hours,
@@ -156,6 +157,7 @@ def compute_month(employee: dict, month: str, context: dict | None = None) -> di
         "regular_dates": [d.isoformat() for d in regular_dates],
         "ot_dates": [d.isoformat() for d in ot_dates],
         "holiday_dates": [d.isoformat() for d in holiday_worked],
+        "shift_end": shift_end_hhmm(employee),
         "days": days,
     }
     return _apply_paid_snapshot(row, context, employee["id"])
